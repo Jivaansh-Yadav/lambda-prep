@@ -1,5 +1,5 @@
 {
-  "grandTotal": 7742,
+  "grandTotal": 7795,
   "bySource": {
     "cisce": {
       "icse-9": {
@@ -109,23 +109,23 @@
       "icse-10": {
         "subjects": {
           "Featured": 6,
-          "Biology": 587,
-          "Chemistry": 598,
+          "Biology": 594,
+          "Chemistry": 605,
           "Commercial Applications": 29,
           "Commercial Studies": 44,
           "Computer Applications": 194,
           "Economic Applications": 5,
-          "Economics": 91,
-          "English Language": 650,
-          "Geography": 527,
-          "Hindi": 325,
-          "History & Civics": 534,
-          "Literature in English": 638,
-          "Mathematics": 850,
-          "Physics": 585
+          "Economics": 94,
+          "English Language": 661,
+          "Geography": 536,
+          "Hindi": 328,
+          "History & Civics": 542,
+          "Literature in English": 633,
+          "Mathematics": 854,
+          "Physics": 590
         },
-        "misc": 437,
-        "total": 6100
+        "misc": 438,
+        "total": 6153
       },
       "isc-11": {
         "subjects": {
