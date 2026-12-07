@@ -815,6 +815,37 @@
 .admin-category-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .admin-category-title { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; color: var(--foreground); flex: 1; min-width: 0; }
 
+/* Clickable tile body — the icon, title and chevron are one button so the
+   whole tile still opens its section, while the ⓘ control beside it stays a
+   separate button (a button inside a button is invalid HTML and breaks
+   keyboard activation of both). */
+.admin-category-card-action {
+  display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0;
+  padding: 0; border: 0; background: none; color: inherit; font: inherit;
+  text-align: left; cursor: pointer;
+}
+.admin-category-card-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: 8px; }
+
+/* The ⓘ that opens a card's details. Small, quiet, always in the same corner
+   so it reads as a property of the card rather than of its data. */
+.admin-card-info {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; width: 26px; height: 26px; border-radius: 999px;
+  border: 1px solid color-mix(in oklch, var(--foreground) 20%, transparent);
+  background: color-mix(in oklch, var(--card) 55%, transparent);
+  color: var(--muted-foreground); cursor: pointer;
+  transition: color .15s ease, border-color .15s ease, background .15s ease;
+}
+.admin-card-info:hover { color: var(--foreground); border-color: var(--foreground); background: var(--card); }
+.admin-card-info:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Dialog copy: lead sentences carry the foreground weight (InfoNote), so the
+   body needs only rhythm, not per-paragraph styling. */
+.admin-info-body > * + * { margin-top: 10px; }
+.admin-info-body ul, .admin-info-body ol { margin: 0; padding-left: 20px; list-style: disc; }
+.admin-info-body ol { list-style: decimal; }
+.admin-info-body li + li { margin-top: 4px; }
+
 /* Analytics accents (show-only): flatter single-stop tint, thinner
    border — reads as calmer, informational. */
 .admin-category-card-indigo { background: linear-gradient(160deg, oklch(0.96 0.02 265), var(--card) 75%); border-color: oklch(0.88 0.04 265); }

@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useGoBack } from '@/hooks/use-go-back';
 import {
   CartesianGrid,
@@ -31,6 +32,7 @@ import {
   FolderOpen,
   GitCommit,
   HeartHandshake,
+  Info,
   Link2,
   Loader2,
   Mail,
@@ -561,8 +563,27 @@ function AdminPage() {
             {result?.configured && totals ? (
               <>
                 <Card>
-                  <CardHeader>
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
                     <CardTitle>Traffic — {rangeLabel}</CardTitle>
+                    <CardInfo title="Traffic">
+                      {trackedHost && (
+                        <InfoNote lead={`Counting ${trackedHost} only.`}>
+                          Other sites in the same Cloudflare account are never queried, so their traffic cannot
+                          leak into these numbers.
+                        </InfoNote>
+                      )}
+                      <InfoNote lead={`Times are ${SITE_TIMEZONE_LABEL}, not the reader's timezone.`}>
+                        The labels therefore read the same for everyone. Cloudflare's buckets start on the UTC
+                        hour, which is :30 in IST, so the ticks keep the minutes instead of rounding to a whole
+                        hour.
+                      </InfoNote>
+                      <InfoNote lead="Every range is read in 7-day slices.">
+                        Cloudflare downsamples any single query wider than about a week, which used to make
+                        14d/30d under-count the same days 7d reported in full — so the ranges now agree with
+                        each other. All time means everything Cloudflare still retains (about six months): the
+                        dataset rejects anything older, so the floor of the picker is that same limit.
+                      </InfoNote>
+                    </CardInfo>
                   </CardHeader>
                   <CardContent>
                     <div className="h-80 sm:h-96">
@@ -591,30 +612,31 @@ function AdminPage() {
                       </ResponsiveContainer>
                     )}
                     </div>
-                    {trackedHost && (
-                      <p className="mt-3 text-xs text-muted-foreground">
-                        Counting <span className="font-mono text-foreground">{trackedHost}</span> only — other
-                        Cloudflare sites are excluded.
-                      </p>
-                    )}
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Times on this axis are {SITE_TIMEZONE_LABEL}, not your device's timezone, so the labels read
-                      the same for everyone. Cloudflare's buckets start on the UTC hour, which is :30 in IST — the
-                      ticks keep the minutes rather than rounding to a whole hour.
-                    </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Every range is read in 7-day slices. Cloudflare downsamples any single query wider than about a
-                      week, which used to make 14d/30d under-count the same days 7d reported in full — so the ranges now
-                      agree with each other. <strong className="font-medium text-foreground">All time</strong> means
-                      everything Cloudflare still retains (about six months): the dataset rejects anything older, so the
-                      floor of the picker is that same limit.
-                    </p>
                   </CardContent>
                 </Card>
 
                 <Card className="mt-6">
-                  <CardHeader>
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
                     <CardTitle>Page views by section — {rangeLabel}</CardTitle>
+                    <CardInfo title="Page views by section">
+                      <InfoNote lead="Page views are every load of a page in that section.">
+                        That is the number to compare sections by. Visits only count the load that started a
+                        session — a visitor who lands from a shared link and then clicks through the site adds
+                        page views but no visits, so comparing sections by visits made{' '}
+                        <span className="font-mono">/resources</span> look smaller than it is.
+                      </InfoNote>
+                      <InfoNote lead="Class hubs are counted as a resource surface.">
+                        The home page's class cards open{' '}
+                        <span className="font-mono">/classes/&lt;class&gt;</span> and the subject resource lists
+                        live there, even though the path does not start with{' '}
+                        <span className="font-mono">/resources</span>.
+                      </InfoNote>
+                      <InfoNote lead="Class, subject and chapter choices are query strings.">
+                        A path like <span className="font-mono">?class=...&amp;subject=...</span> is dropped by
+                        Cloudflare's path dimension, so a finer breakdown is not available from this data
+                        source alone.
+                      </InfoNote>
+                    </CardInfo>
                   </CardHeader>
                   <CardContent>
                     {/* Two sections is a comparison, not a distribution: a
@@ -624,22 +646,6 @@ function AdminPage() {
                       <p className="mb-3 text-sm text-muted-foreground">No page views recorded for these sections yet.</p>
                     )}
                     <SectionViewsTable sections={result.sections} />
-                    <p className="mt-4 text-xs text-muted-foreground">
-                      <strong className="font-medium text-foreground">Page views</strong> are every load of a page in
-                      that section, which is the number to compare sections by.{' '}
-                      <strong className="font-medium text-foreground">Visits</strong> only count the load that started a
-                      session — a visitor who lands from a shared link and then clicks through the site adds page views
-                      but no visits, so comparing sections by visits made{' '}
-                      <span className="font-mono">/resources</span> look smaller than it is.
-                    </p>
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      <span className="font-mono">/classes/&lt;class&gt;</span> is counted as{' '}
-                      <em>Class hubs</em>: the home page's class cards open there and the subject resource lists live on
-                      it, so it is a resource surface even though the path does not start with{' '}
-                      <span className="font-mono">/resources</span>. Class, subject and chapter choices are query
-                      strings (e.g. <span className="font-mono">?class=...&amp;subject=...</span>), which Cloudflare's
-                      path dimension drops, so a finer breakdown isn't available from this data source alone.
-                    </p>
                   </CardContent>
                 </Card>
               </>
@@ -741,12 +747,44 @@ function AdminPage() {
           value={totals ? totals.pageLoads.toLocaleString() : '—'}
           accent="indigo"
           icon={<TrendingUp size={20} />}
+          details={{
+            title: 'Page loads',
+            body: (
+              <>
+                <InfoNote lead="Every page load Cloudflare recorded on the tracked host during the window named on the tile.">
+                  A load is counted each time a page is requested — including reloads and clicks between
+                  sections — so this is the busiest number on the dashboard, and the same one Cloudflare's own
+                  Traffic view shows.
+                </InfoNote>
+                <InfoNote lead="Read in 7-day slices.">
+                  Cloudflare downsamples any single query wider than about a week, which is what used to make the
+                  14-day and 30-day totals under-count days the 7-day view reported in full. Other sites in the
+                  same Cloudflare account are never queried.
+                </InfoNote>
+              </>
+            ),
+          }}
         />
         <KpiCard
           label={`Visits (${rangeShortLabel})`}
           value={totals ? totals.visits.toLocaleString() : '—'}
           accent="violet"
           icon={<Users size={20} />}
+          details={{
+            title: 'Visits',
+            body: (
+              <>
+                <InfoNote lead="Sessions Cloudflare recorded in the same window.">
+                  A visit starts when a page load arrives from outside the site — a search result, a shared
+                  link, a typed address — and lasts up to 30 minutes of activity.
+                </InfoNote>
+                <InfoNote lead="Clicking around inside the site adds page loads but not visits.">
+                  That is why this number is always the smaller of the two, and why sections reached by
+                  clicking through are measured by page views instead.
+                </InfoNote>
+              </>
+            ),
+          }}
         />
         <LatestCommitCard />
         <CategoryCard
@@ -754,6 +792,18 @@ function AdminPage() {
           icon={<Activity size={20} />}
           title="Deep analytics"
           onClick={() => setOpenSection('analytics')}
+          details={
+            <>
+              <InfoNote lead="Cloudflare traffic, the section breakdown, Web Analytics (RUM), campaign tags and Doxxmarks exits.">
+                Every panel on the page shares one window picker, including all time — about six months, the
+                edge of what Cloudflare still retains — and a custom date span.
+              </InfoNote>
+              <InfoNote lead="Refresh re-reads Cloudflare live,">
+                dropping that window's cached numbers first, so a second look the same minute is not a cached
+                answer.
+              </InfoNote>
+            </>
+          }
         />
       </div>
 
@@ -797,24 +847,71 @@ function AdminPage() {
           icon={<FolderOpen size={20} />}
           title="Manage resources"
           onClick={() => setOpenSection('manage')}
+          details={
+            <>
+              <InfoNote lead="Browse the live Google Drive folder the site publishes from.">
+                Files can be uploaded into the current folder, renamed and deleted here, and the dataset
+                workflow that regenerates the committed JSON starts from this page too.
+              </InfoNote>
+              <InfoNote lead="Drive and the site are not the same thing.">
+                A change to Drive is not live until the dataset workflow has run and its commit has deployed,
+                which is why the two steps sit next to each other.
+              </InfoNote>
+            </>
+          }
         />
         <CategoryCard
           accent="amber"
           icon={<Star size={20} />}
           title="Resource stats"
           onClick={() => setOpenSection('stats')}
+          details={
+            <>
+              <InfoNote lead="Ratings, comments, views and shares for each resource file.">
+                Each tile opens the full table, sortable by any column, for the window picked on that page.
+              </InfoNote>
+              <InfoNote lead="The four counts are not gathered the same way.">
+                Views are stored in IST day buckets, so a window is rounded to whole days — 24h means today so
+                far. Shares only keep a running total, so their count is all-time while the window decides
+                which files are listed.
+              </InfoNote>
+            </>
+          }
         />
         <CategoryCard
           accent="rose"
           icon={<HeartHandshake size={20} />}
           title="Contributed resources"
           onClick={() => setOpenSection('contributions')}
+          details={
+            <>
+              <InfoNote lead="Every submission from the public /contribute form, newest first.">
+                Open a row to check the file or link it points at, then approve or reject it.
+              </InfoNote>
+              <InfoNote lead="Approving does not publish anything by itself.">
+                The file still has to be folded into the real resource folders via Manage resources, and the
+                dataset workflow re-run, before students can find it.
+              </InfoNote>
+            </>
+          }
         />
         <CategoryCard
           accent="teal"
           icon={<Mail size={20} />}
           title="Contact messages"
           onClick={() => setOpenSection('messages')}
+          details={
+            <>
+              <InfoNote lead="Every message sent through the footer's “Send us a message” popup.">
+                Messages are grouped by unread, read and archived, and the tab counts update as you work
+                through them.
+              </InfoNote>
+              <InfoNote lead="Opening a message marks it read.">
+                Archiving keeps it out of the unread queue without deleting anything, so a follow-up can
+                always be found again.
+              </InfoNote>
+            </>
+          }
         />
       </div>
     </div>
@@ -913,16 +1010,124 @@ function RangeSelect<T extends string>({
   );
 }
 
+/**
+ * Every card's explanation, behind one ⓘ button in its header.
+ *
+ * Admin cards used to carry their caveats as footnotes under the data: what a
+ * number counts, which credential produced it, why two figures disagree. That
+ * is the right information to have and the wrong thing to read every visit —
+ * it buried the data and pushed the useful part of a card below the fold. The
+ * convention here is the one readers already expect from software: an info
+ * control in the card's top-right corner opens the same prose in a dialog, and
+ * the card body keeps only the numbers. Nothing is deleted, only relocated.
+ *
+ * Rendered as a sibling of the card's own content instead of absolutely
+ * positioned, so it lines up with the header's other actions (refresh buttons,
+ * window pickers) at every width.
+ */
+function CardInfo({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  // Closing puts the caret back on the ⓘ that opened the dialog — the same
+  // return-of-focus every native dialog does, and the reason the trigger is
+  // ref'd rather than left alone.
+  const close = () => {
+    setOpen(false);
+    requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="admin-card-info"
+        onClick={() => setOpen(true)}
+        aria-label={`About ${title}`}
+        aria-haspopup="dialog"
+        title={`About ${title}`}
+      >
+        <Info size={15} />
+      </button>
+      {open &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+            onClick={close}
+            role="presentation"
+          >
+            <div
+              className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-lg border bg-background p-6 shadow-lg"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label={`About ${title}`}
+            >
+              <div className="mb-3 flex items-start justify-between gap-4">
+                <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
+                  <Info size={16} className="shrink-0 text-muted-foreground" />
+                  {title}
+                </h3>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={close}
+                  className="rounded-sm p-1 text-muted-foreground hover:text-foreground"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="admin-info-body overflow-auto text-sm leading-relaxed text-muted-foreground">
+                {children}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** A paragraph of card detail: a lead sentence in foreground weight, then the
+ * supporting explanation. Used inside CardInfo so every dialog reads the same
+ * way instead of one card's copy being bolded ad hoc. */
+function InfoNote({ lead, children }: { lead: string; children?: React.ReactNode }) {
+  return (
+    <p>
+      <strong className="font-medium text-foreground">{lead}</strong>
+      {children ? <> {children}</> : null}
+    </p>
+  );
+}
+
 function KpiCard({
   label,
   value,
   accent,
   icon,
+  details,
 }: {
   label: string;
   value: string;
   accent: Accent;
   icon: React.ReactNode;
+  /** Title + body for this tile's ⓘ dialog. Omitted by tiles that have
+   * nothing to explain. */
+  details?: { title: string; body: React.ReactNode };
 }) {
   return (
     <div className={`admin-category-card admin-kpi-card admin-category-card-${accent}`}>
@@ -931,6 +1136,7 @@ function KpiCard({
         <span className="admin-kpi-label">{label}</span>
         <span className="admin-kpi-value">{value}</span>
       </span>
+      {details && <CardInfo title={details.title}>{details.body}</CardInfo>}
     </div>
   );
 }
@@ -1078,8 +1284,22 @@ function RumAnalyticsSection({
 
   return (
     <Card className="mt-6">
-      <CardHeader>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
         <CardTitle>Web Analytics (RUM) — {label}</CardTitle>
+        <CardInfo title="Web Analytics (RUM)">
+          <InfoNote lead="A different Cloudflare dataset from the traffic chart above.">
+            The zone chart counts requests; this one is measured by the Web Analytics beacon running in the
+            page. It is account-scoped and read with its own credential, which is why the two can disagree.
+          </InfoNote>
+          <InfoNote lead="It only sees browsers that ran the beacon.">
+            A visitor whose browser or an extension blocks it is missing here, so these totals usually sit
+            below the zone's page loads — a gap that grows when the beacon is not in the deployed HTML.
+          </InfoNote>
+          <InfoNote lead="The five lists arrive ranked by visits.">
+            The Most visits / A–Z switch re-orders all five together; five separate controls inside a
+            five-column grid would cost more room than the lists themselves.
+          </InfoNote>
+        </CardInfo>
       </CardHeader>
       <CardContent>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -1190,8 +1410,26 @@ function CampaignSourcesSection({
 
   return (
     <Card className="mt-6">
-      <CardHeader>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
         <CardTitle>Campaign sources — {label}</CardTitle>
+        <CardInfo title="Campaign sources">
+          <InfoNote lead="Counted by this app, not by Cloudflare.">
+            Reddit, Discord, Slack and Gmail send no referrer, and the Web Analytics dataset drops query
+            strings, so these numbers come from the landing URL's own utm tags — one row per session per
+            distinct set of tags.
+          </InfoNote>
+          <InfoNote lead="A link only appears here if it carries a source tag.">
+            Share something like{' '}
+            <span className="break-all font-mono text-xs">
+              ?utm_source=reddit&amp;utm_medium=post&amp;utm_campaign=class10
+            </span>{' '}
+            and the session is attributed on arrival; untagged shares stay anonymous.
+          </InfoNote>
+          <InfoNote lead="This is the only panel that can see off-site arrivals by name.">
+            Cloudflare sees the request but not where a Reddit or Discord click really came from, so compare
+            this table against the zone's page loads when a campaign looks quiet.
+          </InfoNote>
+        </CardInfo>
       </CardHeader>
       <CardContent>
         <p className="text-sm text-muted-foreground">
@@ -1254,12 +1492,6 @@ function CampaignSourcesSection({
             </Table>
           </div>
         )}
-
-        <p className="mt-4 text-xs text-muted-foreground">
-          Counted by this app, not by Cloudflare: Reddit, Discord, Slack and Gmail send no referrer, and the Web
-          Analytics dataset drops query strings, so these numbers come from the landing URL&apos;s own utm tags —
-          one row per session per distinct set of tags.
-        </p>
 
         {beaconGap && (
           <div className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
@@ -1343,6 +1575,19 @@ function DoxxmarksExitsSection({
     <Card className="mt-6">
       <CardHeader>
         <CardTitle>Sent to Doxxmarks — {label}</CardTitle>
+        <CardInfo title="Sent to Doxxmarks">
+          <InfoNote lead="Counted by this app, not by Cloudflare.">
+            A click that opens another site in a new tab never reaches this site's page views, so the click
+            itself is recorded here — one row per session, so a repeat click in the same tab is not counted
+            twice.
+          </InfoNote>
+          <InfoNote lead="Every link carries utm tags.">
+            <span className="font-mono">utm_source=lambda-prep</span> plus an entry-specific{' '}
+            <span className="font-mono">utm_medium</span> — <span className="font-mono">lp</span> for the
+            landing page, header, quick search and 404 page, <span className="font-mono">class-hub</span> for
+            the Open Doxxmarks action on a class page — so Doxxmarks' own analytics sees the same arrivals.
+          </InfoNote>
+        </CardInfo>
       </CardHeader>
       <CardContent>
         <p className="text-sm text-muted-foreground">
@@ -1356,11 +1601,6 @@ function DoxxmarksExitsSection({
         {result.rows.length === 0 ? (
           <div className="mt-4 space-y-2 text-sm text-muted-foreground">
             <p>No Doxxmarks clicks in this window yet.</p>
-            <p className="text-xs">
-              Buttons on the landing page, the header, quick search and the 404 page record entry{' '}
-              <span className="font-mono">lp</span>; the Open Doxxmarks action on a class page records{' '}
-              <span className="font-mono">class-hub</span>.
-            </p>
           </div>
         ) : (
           <div className="mt-4 overflow-x-auto">
@@ -1408,14 +1648,6 @@ function DoxxmarksExitsSection({
             </Table>
           </div>
         )}
-
-        <p className="mt-4 text-xs text-muted-foreground">
-          Counted by this app, not by Cloudflare: a click that opens another site in a new tab never reaches this
-          site&apos;s page views. Each link carries <span className="font-mono">utm_source=lambda-prep</span> and an
-          entry-specific <span className="font-mono">utm_medium</span> (<span className="font-mono">lp</span> or{' '}
-          <span className="font-mono">class-hub</span>), so Doxxmarks&apos; own analytics can see the same arrivals.
-          One row per session, so a repeat click in the same tab is not counted twice.
-        </p>
       </CardContent>
     </Card>
   );
@@ -1453,22 +1685,23 @@ function CategoryCard({
   icon,
   title,
   onClick,
+  details,
 }: {
   accent: Accent;
   icon: React.ReactNode;
   title: string;
   onClick: () => void;
+  details: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`admin-category-card admin-category-card-clickable admin-category-card-${accent}`}
-    >
-      <span className="admin-category-icon">{icon}</span>
-      <span className="admin-category-title">{title}</span>
-      <ChevronRight size={18} className="admin-category-chevron" />
-    </button>
+    <div className={`admin-category-card admin-category-card-clickable admin-category-card-${accent}`}>
+      <button type="button" onClick={onClick} className="admin-category-card-action">
+        <span className="admin-category-icon">{icon}</span>
+        <span className="admin-category-title">{title}</span>
+        <ChevronRight size={18} className="admin-category-chevron" />
+      </button>
+      <CardInfo title={title}>{details}</CardInfo>
+    </div>
   );
 }
 
@@ -1551,6 +1784,15 @@ function LatestCommitCard() {
           </>
         )}
       </span>
+      <CardInfo title="Latest commit">
+        <InfoNote lead="The newest commit on the deployed branch, read through the GitHub API with the token already stored in Neon.">
+          No separate deploy credential is involved, and only commit metadata is fetched — the card can
+          therefore be a minute or two ahead of what the site is actually serving.
+        </InfoNote>
+        <InfoNote lead="The sha links to the commit on GitHub.">
+          The relative time is when the commit was authored, not when its deploy finished.
+        </InfoNote>
+      </CardInfo>
     </div>
   );
 }
@@ -1811,10 +2053,6 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm font-medium text-foreground">Update resource datasets</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Re-crawls Drive, regenerates the committed JSON datasets, and commits the result — via the{' '}
-            <span className="font-mono">{meta?.workflowFile ?? 'update-resources.yml'}</span> GitHub Actions workflow.
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void loadOverview()} disabled={loadingOverview}>
@@ -1824,6 +2062,22 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
           <Button size="sm" onClick={() => setShowConfirm(true)} disabled={triggering || isRunning}>
             {triggering ? 'Starting…' : isRunning ? 'Running…' : 'Update resource datasets'}
           </Button>
+          <CardInfo title="Update resource datasets">
+            <InfoNote lead="Re-crawls Drive, regenerates the committed JSON datasets and commits the result.">
+              It runs as the{' '}
+              <span className="font-mono">{meta?.workflowFile ?? 'update-resources.yml'}</span> GitHub Actions
+              workflow, so it keeps running if this page is closed.
+            </InfoNote>
+            <InfoNote lead="Progress is step-level while a run is in flight.">
+              GitHub only exposes step status during the run, so the tracker reads the workflow's{' '}
+              <span className="font-mono">[Category]</span> steps to show which part is working. Logs arrive
+              after it finishes — open the run on GitHub for those.
+            </InfoNote>
+            <InfoNote lead="A run cannot be stopped from here.">
+              It can take several minutes, and the site keeps serving the previous datasets until the new
+              commit deploys.
+            </InfoNote>
+          </CardInfo>
         </div>
       </div>
 
@@ -2123,7 +2377,7 @@ function ManageResourcesCard() {
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-end gap-2">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-end gap-2">
         <div className="flex items-center gap-2">
           <input
             ref={fileInputRef}
@@ -2145,12 +2399,23 @@ function ManageResourcesCard() {
             {loading ? 'Refreshing…' : 'Refresh'}
           </Button>
         </div>
+        <CardInfo title="Manage resources">
+          <InfoNote lead="This lists the live Google Drive folder, not the committed JSON datasets.">
+            What you see here is what Drive holds right now; what students see is whatever the last dataset
+            build committed and deployed.
+          </InfoNote>
+          <InfoNote lead="Upload fills the folder you are currently in.">
+            Renames and deletes are applied to Drive immediately. Uploads need a real Google account with
+            Editor access on the folder — the read-only service account cannot write, which is what the amber
+            warning means when it appears.
+          </InfoNote>
+          <InfoNote lead="Publishing is a second step.">
+            Run Update resource datasets after a change: it re-crawls this folder, regenerates the datasets and
+            commits them, so the site only catches up once that commit has deployed.
+          </InfoNote>
+        </CardInfo>
       </CardHeader>
       <CardContent>
-        <p className="mb-4 text-xs text-muted-foreground">
-          Lists files live from the configured Google Drive folder — not from the committed JSON datasets.
-        </p>
-
         {uploadError && <p className="mb-4 text-sm text-destructive">{uploadError}</p>}
 
         <DatasetWorkflowPanel
@@ -2455,6 +2720,19 @@ function ResourceStatsCard() {
           <Button variant="outline" size="sm" onClick={() => void load(range)} disabled={loading}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </Button>
+          <CardInfo title="Activity">
+            <InfoNote lead="Counting files with activity in the selected window.">
+              Views come from IST day buckets, so the window is rounded to whole days — 24h means today so
+              far, not the last twenty-four hours.
+            </InfoNote>
+            <InfoNote lead="Shares keep a running total only.">
+              Their count is therefore all-time, while the window decides which files are listed. Ratings,
+              comments and views are counted strictly inside the window.
+            </InfoNote>
+            <InfoNote lead="Each tile opens its full table.">
+              Rows sort by any column, and a file's class and board are printed under its name.
+            </InfoNote>
+          </CardInfo>
         </div>
       </CardHeader>
       <CardContent>
@@ -2494,9 +2772,7 @@ function ResourceStatsCard() {
 
         {state?.configured && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Counting files with activity in the selected window ({rangeLabel}). Views come from day
-            buckets, so the window is rounded to whole IST days (24h means today so far). Shares keep a
-            running total only, so their count is all-time — the window decides which files are listed.
+            Window: {rangeLabel} · day-bucketed.
           </p>
         )}
       </CardContent>
@@ -2942,17 +3218,27 @@ function ContributedResourcesCard() {
             </button>
           ))}
         </div>
-        <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load()} disabled={loading}>
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load()} disabled={loading}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </Button>
+          <CardInfo title="Contributed resources">
+            <InfoNote lead="Every submission from the public /contribute form.">
+              Open a row to review the file or link it points at, then approve or reject it; the tab counts
+              update straight away.
+            </InfoNote>
+            <InfoNote lead="Approving does not publish it.">
+              The file still has to be folded into the real resource folders via Manage resources, and Update
+              resource datasets re-run, before students can find it.
+            </InfoNote>
+            <InfoNote lead="Rejecting keeps the row.">
+              Nothing is deleted, so a submission that is only the wrong format can be revisited instead of
+              lost.
+            </InfoNote>
+          </CardInfo>
+        </div>
       </CardHeader>
       <CardContent>
-        <p className="mb-4 text-xs text-muted-foreground">
-          Every submission from the public <span className="font-mono">/contribute</span> form — review the
-          file or link, then approve or reject. Approving doesn't publish it automatically; fold it into the
-          real resource folders via Manage resources, then re-run Update resource datasets.
-        </p>
-
         {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
         {state && !state.configured && (
@@ -3147,16 +3433,23 @@ function ContactMessagesCard() {
             </button>
           ))}
         </div>
-        <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load()} disabled={loading}>
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load()} disabled={loading}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </Button>
+          <CardInfo title="Contact messages">
+            <InfoNote lead="Every message sent through the footer's “Send us a message” popup.">
+              The tabs split them by unread, read and archived, and the counts move as you work through the
+              list.
+            </InfoNote>
+            <InfoNote lead="Opening a message marks it read.">
+              Archiving keeps it out of the unread queue without deleting it, so a follow-up can always be
+              found again.
+            </InfoNote>
+          </CardInfo>
+        </div>
       </CardHeader>
       <CardContent>
-        <p className="mb-4 text-xs text-muted-foreground">
-          Every submission from the footer's "Send us a message" popup. Opening a message marks it read;
-          archive it once you've followed up.
-        </p>
-
         {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
         {state && !state.configured && (
