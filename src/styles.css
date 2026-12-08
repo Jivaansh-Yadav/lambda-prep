@@ -815,16 +815,20 @@
 .admin-category-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .admin-category-title { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; color: var(--foreground); flex: 1; min-width: 0; }
 
-/* Clickable tile body — the icon, title and chevron are one button so the
-   whole tile still opens its section, while the ⓘ control beside it stays a
-   separate button (a button inside a button is invalid HTML and breaks
-   keyboard activation of both). */
+/* Clickable tile body — the icon, title and chevron are one button, and that
+   button *is* the tile: the padding moves off the card and onto it, and the
+   card stretches its single child, so a click anywhere inside the border
+   (including where the old padding was dead space) opens the section. The
+   focus ring sits inside the border for the same reason — an offset ring
+   would draw outside the tile this button now fills. */
+.admin-category-card-clickable { padding: 0; align-items: stretch; }
 .admin-category-card-action {
-  display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0;
-  padding: 0; border: 0; background: none; color: inherit; font: inherit;
-  text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; width: 100%;
+  padding: 14px 18px; border: 0; border-radius: inherit; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
-.admin-category-card-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: 8px; }
+.admin-category-card-action:focus-visible { outline: 2px solid var(--ring); outline-offset: -4px; }
 
 /* The ⓘ that opens a card's details. Small, quiet, always in the same corner
    so it reads as a property of the card rather than of its data. */
@@ -897,12 +901,15 @@
 /* Trailing chevron, clickable cards only — a small affordance that slides
    right on hover to reinforce "this opens something", absent from the
    show-only Analytics tiles entirely. */
-.admin-category-card-clickable { padding-right: 16px; }
 .admin-category-chevron { flex-shrink: 0; align-self: center; color: var(--muted-foreground); transition: transform .18s ease, color .18s ease; }
 .admin-category-card-clickable:hover .admin-category-chevron { transform: translateX(3px); color: var(--foreground); }
 
 @media (max-width: 480px) {
   .admin-category-card { padding: 12px 14px; gap: 10px; }
+  /* The clickable tile's padding lives on its button (see
+     .admin-category-card-action); the card keeps none, at every width. */
+  .admin-category-card-clickable { padding: 0; }
+  .admin-category-card-action { padding: 12px 14px; gap: 10px; }
   .admin-category-icon { width: 36px; height: 36px; }
   .admin-category-icon svg { width: 18px; height: 18px; }
   .admin-category-title { font-size: 14.5px; }
