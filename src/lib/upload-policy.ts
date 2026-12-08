@@ -18,11 +18,12 @@
 /**
  * Largest file a contribution may attach. Uploads stream from the browser
  * straight to Drive, so this is policy rather than a Worker memory limit —
- * no request body of this size ever passes through the Worker.
+ * no request body of this size ever passes through the Worker. Anything
+ * larger is turned away with a pointer to the Drive-link route instead.
  */
-export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
-/** `MAX_UPLOAD_BYTES` for copy: "200 MB". */
+/** `MAX_UPLOAD_BYTES` for copy: "50 MB". */
 export const MAX_UPLOAD_LABEL = `${MAX_UPLOAD_BYTES / (1024 * 1024)} MB`;
 
 /** The formats the UI advertises, mapped to the MIME Drive should store. */

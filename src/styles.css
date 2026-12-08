@@ -1818,6 +1818,17 @@ body.pseudo-fullscreen-open { overflow: hidden; }
 /* Field-level message after a failed submit; replaces the neutral hint so the
    two never stack. */
 .contribute-hint.is-error { color: var(--destructive); font-weight: 500; align-items: flex-start; }
+/* "Over 50 MB? Share your own Drive link" — sits under the dropzone as the
+   escape hatch for files bigger than the upload cap. */
+.contribute-size-note {
+  font-size: 12.5px; color: var(--muted-foreground); margin-top: 8px; line-height: 1.5;
+}
+.contribute-size-note-link {
+  font: inherit; color: var(--foreground); text-decoration: underline;
+  text-underline-offset: 2px; cursor: pointer; background: none; border: 0; padding: 0;
+}
+.contribute-size-note-link:hover { color: var(--primary); }
+.contribute-size-note-link:disabled { cursor: default; opacity: .6; text-decoration: none; }
 /* Any control the form has rejected, not just the Contribute ones. */
 input[aria-invalid="true"],
 textarea[aria-invalid="true"],

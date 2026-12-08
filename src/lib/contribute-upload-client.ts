@@ -19,19 +19,10 @@
 // ---------------------------------------------------------------------
 
 /** Drive's resumable protocol accepts any multiple of 256 KiB for all but
- * the last chunk. 4 MiB keeps small files to a couple of requests while a
- * retry still has a meaningful amount to skip; past 64 MiB each chunk gets
- * its own CORS preflight, so a bigger chunk saves dozens of round-trips.
- * The result is always a multiple of 256 KiB. */
-const SMALL_CHUNK_SIZE = 4 * 1024 * 1024;
-const LARGE_CHUNK_SIZE = 16 * 1024 * 1024;
-const LARGE_FILE_THRESHOLD = 64 * 1024 * 1024;
-
-/** Chunk size for one upload — derived from the file alone, so a resumed
- * attempt slices the file on exactly the same boundaries. */
-export function chunkSizeFor(total: number): number {
-  return total > LARGE_FILE_THRESHOLD ? LARGE_CHUNK_SIZE : SMALL_CHUNK_SIZE;
-}
+ * the last chunk. 4 MiB keeps a 50 MB file to a dozen-odd requests while a
+ * retry still has a meaningful amount to skip. Exported because the resume
+ * point the server hands back must be a multiple of it. */
+export const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024;
 
 /** Status Google returns for a chunk it stored but hasn't completed yet. */
 const CHUNK_ACCEPTED = 308;
@@ -105,7 +96,6 @@ export async function uploadFileToDriveSession({
   maxRetries = 3,
 }: UploadOptions): Promise<void> {
   const total = file.size;
-  const chunkSize = chunkSizeFor(total);
   let offset = Math.min(Math.max(resumeFrom, 0), total);
   // Progress can only be reported per chunk, so keep a running total and a
   // simple moving average of throughput for the "8.4 MB/s" line.
@@ -128,7 +118,7 @@ export async function uploadFileToDriveSession({
   report(offset);
 
   while (offset < total) {
-    const end = Math.min(offset + chunkSize, total);
+    const end = Math.min(offset + UPLOAD_CHUNK_SIZE, total);
     const isFinalChunk = end === total;
     const chunk = file.slice(offset, end);
 

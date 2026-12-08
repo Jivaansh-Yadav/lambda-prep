@@ -136,7 +136,7 @@ function ContributePage() {
       return;
     }
     if (next.size > MAX_UPLOAD_BYTES) {
-      setErrorMessage(`That file is too large (max ${MAX_UPLOAD_LABEL}). Try sharing a Drive link instead.`);
+      setErrorMessage(`That file is over ${MAX_UPLOAD_LABEL} — share your own Drive link instead.`);
       return;
     }
     if (next.size === 0) {
@@ -576,6 +576,21 @@ function ContributePage() {
               )}
             </div>
             <FieldError id="contribute-file-error" message={errors.file} />
+            <p className="contribute-size-note">
+              Over {MAX_UPLOAD_LABEL}?{' '}
+              <button
+                type="button"
+                className="contribute-size-note-link"
+                disabled={isBusy}
+                onClick={() => {
+                  setErrorMessage(null);
+                  setMethod('link');
+                }}
+              >
+                Share your own Drive link
+              </button>{' '}
+              instead.
+            </p>
             </>
           ) : (
             <div className="contribute-link-field">
