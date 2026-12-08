@@ -34,7 +34,7 @@ Two rows, four cards each, colour-coded by intent.
 
 Each card opens a full-width section (`?section=manage|stats|contributions|messages|analytics`) rather than a modal, so a long table is scrollable on a phone and the URL is shareable.
 
-**Every card explains itself behind an ⓘ.** Each tile and each panel carries a small info control in its header — top-right on the dashboard tiles, in the header's action row on the section cards — that opens the card's notes in a dialog: what the number counts, which credential produced it, why two figures disagree. The card body keeps only data: charts, tables, tiles. Closing (button, backdrop, or Escape) returns focus to the ⓘ, and the dialog renders in a portal so the tiles' hover transform cannot shrink it. Setup notices (Cloudflare not configured, Drive not configured) and empty states stay inline — they are a fix path, not background reading.
+**Section cards explain themselves behind an ⓘ.** Every panel inside a section carries a small info control in its header's action row that opens the card's notes in a dialog: what the number counts, which credential produced it, why two figures disagree. The card body keeps only data: charts, tables, tiles. Closing (button, backdrop, or Escape) returns focus to the ⓘ, and the dialog renders in a portal so a hovered tile's transform cannot shrink it. The dashboard tiles carry no ⓘ — at a glance they are numbers and entry points, and the same notes are one click away on the section they open.
 
 ## Analytics pipeline
 

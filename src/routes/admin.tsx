@@ -747,44 +747,12 @@ function AdminPage() {
           value={totals ? totals.pageLoads.toLocaleString() : '—'}
           accent="indigo"
           icon={<TrendingUp size={20} />}
-          details={{
-            title: 'Page loads',
-            body: (
-              <>
-                <InfoNote lead="Every page load Cloudflare recorded on the tracked host during the window named on the tile.">
-                  A load is counted each time a page is requested — including reloads and clicks between
-                  sections — so this is the busiest number on the dashboard, and the same one Cloudflare's own
-                  Traffic view shows.
-                </InfoNote>
-                <InfoNote lead="Read in 7-day slices.">
-                  Cloudflare downsamples any single query wider than about a week, which is what used to make the
-                  14-day and 30-day totals under-count days the 7-day view reported in full. Other sites in the
-                  same Cloudflare account are never queried.
-                </InfoNote>
-              </>
-            ),
-          }}
         />
         <KpiCard
           label={`Visits (${rangeShortLabel})`}
           value={totals ? totals.visits.toLocaleString() : '—'}
           accent="violet"
           icon={<Users size={20} />}
-          details={{
-            title: 'Visits',
-            body: (
-              <>
-                <InfoNote lead="Sessions Cloudflare recorded in the same window.">
-                  A visit starts when a page load arrives from outside the site — a search result, a shared
-                  link, a typed address — and lasts up to 30 minutes of activity.
-                </InfoNote>
-                <InfoNote lead="Clicking around inside the site adds page loads but not visits.">
-                  That is why this number is always the smaller of the two, and why sections reached by
-                  clicking through are measured by page views instead.
-                </InfoNote>
-              </>
-            ),
-          }}
         />
         <LatestCommitCard />
         <CategoryCard
@@ -792,18 +760,6 @@ function AdminPage() {
           icon={<Activity size={20} />}
           title="Deep analytics"
           onClick={() => setOpenSection('analytics')}
-          details={
-            <>
-              <InfoNote lead="Cloudflare traffic, the section breakdown, Web Analytics (RUM), campaign tags and Doxxmarks exits.">
-                Every panel on the page shares one window picker, including all time — about six months, the
-                edge of what Cloudflare still retains — and a custom date span.
-              </InfoNote>
-              <InfoNote lead="Refresh re-reads Cloudflare live,">
-                dropping that window's cached numbers first, so a second look the same minute is not a cached
-                answer.
-              </InfoNote>
-            </>
-          }
         />
       </div>
 
@@ -847,71 +803,24 @@ function AdminPage() {
           icon={<FolderOpen size={20} />}
           title="Manage resources"
           onClick={() => setOpenSection('manage')}
-          details={
-            <>
-              <InfoNote lead="Browse the live Google Drive folder the site publishes from.">
-                Files can be uploaded into the current folder, renamed and deleted here, and the dataset
-                workflow that regenerates the committed JSON starts from this page too.
-              </InfoNote>
-              <InfoNote lead="Drive and the site are not the same thing.">
-                A change to Drive is not live until the dataset workflow has run and its commit has deployed,
-                which is why the two steps sit next to each other.
-              </InfoNote>
-            </>
-          }
         />
         <CategoryCard
           accent="amber"
           icon={<Star size={20} />}
           title="Resource stats"
           onClick={() => setOpenSection('stats')}
-          details={
-            <>
-              <InfoNote lead="Ratings, comments, views and shares for each resource file.">
-                Each tile opens the full table, sortable by any column, for the window picked on that page.
-              </InfoNote>
-              <InfoNote lead="The four counts are not gathered the same way.">
-                Views are stored in IST day buckets, so a window is rounded to whole days — 24h means today so
-                far. Shares only keep a running total, so their count is all-time while the window decides
-                which files are listed.
-              </InfoNote>
-            </>
-          }
         />
         <CategoryCard
           accent="rose"
           icon={<HeartHandshake size={20} />}
           title="Contributed resources"
           onClick={() => setOpenSection('contributions')}
-          details={
-            <>
-              <InfoNote lead="Every submission from the public /contribute form, newest first.">
-                Open a row to check the file or link it points at, then approve or reject it.
-              </InfoNote>
-              <InfoNote lead="Approving does not publish anything by itself.">
-                The file still has to be folded into the real resource folders via Manage resources, and the
-                dataset workflow re-run, before students can find it.
-              </InfoNote>
-            </>
-          }
         />
         <CategoryCard
           accent="teal"
           icon={<Mail size={20} />}
           title="Contact messages"
           onClick={() => setOpenSection('messages')}
-          details={
-            <>
-              <InfoNote lead="Every message sent through the footer's “Send us a message” popup.">
-                Messages are grouped by unread, read and archived, and the tab counts update as you work
-                through them.
-              </InfoNote>
-              <InfoNote lead="Opening a message marks it read.">
-                Archiving keeps it out of the unread queue without deleting anything, so a follow-up can
-                always be found again.
-              </InfoNote>
-            </>
-          }
         />
       </div>
     </div>
@@ -1119,15 +1028,11 @@ function KpiCard({
   value,
   accent,
   icon,
-  details,
 }: {
   label: string;
   value: string;
   accent: Accent;
   icon: React.ReactNode;
-  /** Title + body for this tile's ⓘ dialog. Omitted by tiles that have
-   * nothing to explain. */
-  details?: { title: string; body: React.ReactNode };
 }) {
   return (
     <div className={`admin-category-card admin-kpi-card admin-category-card-${accent}`}>
@@ -1136,7 +1041,6 @@ function KpiCard({
         <span className="admin-kpi-label">{label}</span>
         <span className="admin-kpi-value">{value}</span>
       </span>
-      {details && <CardInfo title={details.title}>{details.body}</CardInfo>}
     </div>
   );
 }
@@ -1685,13 +1589,11 @@ function CategoryCard({
   icon,
   title,
   onClick,
-  details,
 }: {
   accent: Accent;
   icon: React.ReactNode;
   title: string;
   onClick: () => void;
-  details: React.ReactNode;
 }) {
   return (
     <div className={`admin-category-card admin-category-card-clickable admin-category-card-${accent}`}>
@@ -1700,7 +1602,6 @@ function CategoryCard({
         <span className="admin-category-title">{title}</span>
         <ChevronRight size={18} className="admin-category-chevron" />
       </button>
-      <CardInfo title={title}>{details}</CardInfo>
     </div>
   );
 }
@@ -1784,15 +1685,6 @@ function LatestCommitCard() {
           </>
         )}
       </span>
-      <CardInfo title="Latest commit">
-        <InfoNote lead="The newest commit on the deployed branch, read through the GitHub API with the token already stored in Neon.">
-          No separate deploy credential is involved, and only commit metadata is fetched — the card can
-          therefore be a minute or two ahead of what the site is actually serving.
-        </InfoNote>
-        <InfoNote lead="The sha links to the commit on GitHub.">
-          The relative time is when the commit was authored, not when its deploy finished.
-        </InfoNote>
-      </CardInfo>
     </div>
   );
 }
