@@ -43,7 +43,7 @@ This file is the SSR entry (`tanstackStart.server.entry = "server"` in `vite.con
 The CSP itself is scoped to what the app really uses:
 
 - `frame-src` — `drive.google.com` and `docs.google.com` (embedded PDFs).
-- `connect-src` — `'self'` plus `cloudflareinsights.com` for the RUM beacon.
+- `connect-src` — `'self'`, `cloudflareinsights.com` for the RUM beacon, and `www.googleapis.com` for the contribute form's browser-to-Drive upload.
 - `script-src` — `static.cloudflareinsights.com`; `img-src` — `drive.google.com` thumbnails.
 
 ## Routing
@@ -82,6 +82,19 @@ Because the datasets ship as ES modules they are code-split with the route that 
 Server functions (`createServerFn` in `src/lib/*-server.ts`) handle everything that must not trust the client: ratings, views, downloads, shares, contributions, comments, contact, admin, Drive, GitHub and Cloudflare calls.
 
 The Trending strip is the one thing on a resource page that is not in those JSON files: `getTrendingFiles` reads the `resource_daily_views` table (see [Database](Database)) and `class-trending.tsx` renders nothing at all when the last week was quiet, so a class with no traffic keeps exactly the page it had before the strip existed.
+
+### Contribute uploads go browser → Drive directly
+
+`/contribute` does not post the file to this app. Three steps, and only the first and last touch our server:
+
+1. `createContributionUploadSession` validates the submission (details, extension, size, per-IP limit) and asks Drive for a **resumable upload session** — metadata only, no bytes. It returns the session URI, a correlation token, and the stamped file name. The destination folder, MIME type and name are fixed here and cannot be changed later by the client.
+2. The browser PUTs the file to that URI in 4 MiB chunks (`lib/contribute-upload-client.ts`, `XMLHttpRequest` — `fetch` cannot report upload progress). Intermediate chunks answer `308` *with* CORS headers, so a failed chunk is retried and the transfer resumes instead of restarting. The **final** chunk's `200` has no CORS headers, so the browser cannot read its body — a fully-written final chunk is therefore treated as sent and the server decides the truth.
+3. `submitContributionUploaded` asks Drive how the session ended (`Content-Range: bytes */<total>`). `200` returns the finished file's metadata, which is checked against what was minted — inside the Contributions folder, byte size equal to the declared size, matching `contributionToken` in `appProperties`, allowed extension — before a row is written. A `308` returns the durable byte offset, which the client uses to resume once; `404/410` falls back to a name lookup.
+
+Two consequences worth keeping in mind:
+
+- The **Worker never buffers the file**. The 50 MB cap is policy now, not a memory limit, and a submission costs one transfer instead of two.
+- A finished-but-unconfirmed upload (browser closed between the last chunk and step 3) is an orphan. `sweepOrphanedContributionUploads` runs alongside session creation, trashing files older than 24 h that carry the contribution name stamp and that no `resource_contributions` row claims.
 
 ## The layout shell and the docked footer
 

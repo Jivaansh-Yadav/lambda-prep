@@ -16,7 +16,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { classes, getSubjects, pageHead } from '@/lib/lambda-prep';
-import { submitContributionLink, submitContributionUpload } from '@/lib/contribute-server';
+import {
+  createContributionUploadSession,
+  submitContributionLink,
+  submitContributionUploaded,
+} from '@/lib/contribute-server';
+import { uploadFileToDriveSession, type UploadProgress } from '@/lib/contribute-upload-client';
 import { UPLOAD_ACCEPT, allowedExtensionList, resolveUploadType } from '@/lib/upload-policy';
 import {
   CONTRIBUTION_FIELD_LABELS,
@@ -51,12 +56,21 @@ const FIELD_CONTROL_IDS: Record<ContributionField, string> = {
 };
 
 type Method = 'upload' | 'link';
-type SubmitState = 'idle' | 'submitting' | 'done' | 'error';
+/** `uploading` and `verifying` split the wait the old single `submitting`
+ * state hid: the first is bytes leaving the browser (measurable), the
+ * second is the server checking the finished upload with Google. */
+type SubmitState = 'idle' | 'submitting' | 'uploading' | 'verifying' | 'done' | 'error';
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Throughput for the progress line — "8.4 MB/s". */
+function formatSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '';
+  return `${formatBytes(Math.round(bytesPerSecond))}/s`;
 }
 
 /** The asterisk on a required label. `aria-required` on the control carries
@@ -93,6 +107,11 @@ function ContributePage() {
 
   const [submitState, setSubmitState] = useState<SubmitState>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // Bytes-sent telemetry for the browser -> Drive transfer. Null whenever
+  // nothing is in flight, so the panel mounts only when it has something
+  // true to say.
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  const isBusy = submitState === 'submitting' || submitState === 'uploading' || submitState === 'verifying';
   // Errors only appear once the contributor has tried to submit, so an
   // untouched form is not pre-scolded — but every field re-validates on
   // each keystroke after that, so a message disappears as soon as it is fixed.
@@ -104,12 +123,19 @@ function ContributePage() {
   const resolvedSubject = isOtherSubject ? customSubject.trim() : subject;
 
   function pickFile(next: File | null) {
+    // Swapping files mid-upload would leave the in-flight transfer
+    // describing a file the form no longer shows.
+    if (isBusy) return;
     if (!next) {
       setFile(null);
       return;
     }
     if (next.size > MAX_UPLOAD_BYTES) {
       setErrorMessage(`That file is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB). Try sharing a Drive link instead.`);
+      return;
+    }
+    if (next.size === 0) {
+      setErrorMessage('That file is empty — check the file and try again.');
       return;
     }
     // Mirrors the server allowlist so the rejection happens before a 50 MB
@@ -145,7 +171,10 @@ function ContributePage() {
   // The button is never disabled for missing input: a disabled button with no
   // explanation was the bug (GH #15). Submitting runs validation, shows the
   // messages and moves focus to the first field that needs attention.
-  const canSubmit = submitState !== 'submitting';
+  const canSubmit = !isBusy;
+  const isVerifying = submitState === 'verifying';
+  const uploadedPct =
+    progress && progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : 0;
 
   function focusFirstInvalid(next: ContributionErrors) {
     const [first] = missingFields(next);
@@ -162,7 +191,7 @@ function ContributePage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (submitState === 'submitting') return;
+    if (isBusy) return;
 
     setSubmitAttempted(true);
     const nextErrors = validateContribution(draft);
@@ -179,21 +208,79 @@ function ContributePage() {
     try {
       if (method === 'upload') {
         if (!file) return;
-        const form = new FormData();
-        form.set('file', file);
-        form.set('fileName', fileName.trim());
-        form.set('classSlug', classSlug);
-        form.set('classLabel', classLabel);
-        form.set('subject', resolvedSubject);
-        form.set('description', description.trim());
-        form.set('contributorAlias', alias.trim());
-        form.set('contactMethod', contactMethod.trim());
-        const res = await submitContributionUpload({ data: form });
-        if (res.ok) {
-          setSubmitState('done');
-        } else {
+        const details = {
+          fileName: fileName.trim(),
+          classSlug,
+          classLabel,
+          subject: resolvedSubject,
+          description: description.trim(),
+          contributorAlias: alias.trim(),
+          contactMethod: contactMethod.trim(),
+        };
+
+        // Step 1 — the server validates the submission and opens a Drive
+        // upload session. No file bytes have moved yet; everything that can
+        // be rejected (type, size, details, rate limit) is rejected here,
+        // before the contributor waits through a transfer.
+        setProgress({ loaded: 0, total: file.size, bytesPerSecond: 0 });
+        const session = await createContributionUploadSession({
+          data: { ...details, size: file.size, uploadName: file.name },
+        });
+        if (!session.ok) {
+          setProgress(null);
           setSubmitState('error');
-          setErrorMessage(res.reason);
+          setErrorMessage(session.reason);
+          return;
+        }
+
+        // Step 2 — the browser sends the file straight to Google; step 3
+        // asks the server to confirm with Drive what actually landed. A
+        // connection that drops partway resumes from the offset Drive
+        // reports rather than restarting the whole file.
+        let resumeFrom = 0;
+        let resumedOnce = false;
+        for (;;) {
+          setSubmitState('uploading');
+          let transferError: string | null = null;
+          try {
+            await uploadFileToDriveSession({
+              uploadUrl: session.uploadUrl,
+              file,
+              resumeFrom,
+              onProgress: setProgress,
+            });
+          } catch (error) {
+            transferError = error instanceof Error ? error.message : 'The upload failed.';
+          }
+
+          setSubmitState('verifying');
+          const result = await submitContributionUploaded({
+            data: {
+              uploadUrl: session.uploadUrl,
+              token: session.token,
+              driveFileName: session.driveFileName,
+              size: file.size,
+              ...details,
+            },
+          });
+          if (result.ok) {
+            setSubmitState('done');
+            return;
+          }
+          if (
+            !resumedOnce &&
+            typeof result.uploadedBytes === 'number' &&
+            result.uploadedBytes > 0 &&
+            result.uploadedBytes < file.size
+          ) {
+            resumedOnce = true;
+            resumeFrom = result.uploadedBytes;
+            setProgress({ loaded: resumeFrom, total: file.size, bytesPerSecond: 0 });
+            continue;
+          }
+          setSubmitState('error');
+          setErrorMessage(transferError ?? result.reason);
+          return;
         }
       } else {
         const res = await submitContributionLink({
@@ -234,6 +321,7 @@ function ContributePage() {
     setFile(null);
     setDriveLink('');
     setSubmitState('idle');
+    setProgress(null);
     setErrorMessage(null);
     setSubmitAttempted(false);
   }
@@ -389,6 +477,7 @@ function ContributePage() {
               role="tab"
               aria-selected={method === 'upload'}
               className={`contribute-method-tab ${method === 'upload' ? 'is-active' : ''}`}
+              disabled={isBusy}
               onClick={() => setMethod('upload')}
             >
               <UploadCloud size={16} /> Upload the file
@@ -398,6 +487,7 @@ function ContributePage() {
               role="tab"
               aria-selected={method === 'link'}
               className={`contribute-method-tab ${method === 'link' ? 'is-active' : ''}`}
+              disabled={isBusy}
               onClick={() => setMethod('link')}
             >
               <Link2 size={16} /> Share a Drive link
@@ -415,7 +505,10 @@ function ContributePage() {
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (!isBusy) fileInputRef.current?.click();
+              }}
+              aria-disabled={isBusy || undefined}
               role="button"
               tabIndex={0}
               aria-required="true"
@@ -530,6 +623,37 @@ function ContributePage() {
           </p>
         )}
 
+        {(submitState === 'uploading' || submitState === 'verifying') && progress && (
+          <div className="contribute-progress" aria-live="polite">
+            <div className="contribute-progress-head">
+              <span className="contribute-progress-title">
+                {isVerifying ? 'Checking the upload' : 'Uploading to Google Drive'}
+              </span>
+              <span className="contribute-progress-pct">{isVerifying ? '' : `${uploadedPct}%`}</span>
+            </div>
+            <div
+              className={`contribute-progress-track${isVerifying ? ' is-indeterminate' : ''}`}
+              role="progressbar"
+              aria-label="Upload progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={isVerifying ? undefined : uploadedPct}
+            >
+              <span
+                className="contribute-progress-fill"
+                style={{ width: `${isVerifying ? 100 : uploadedPct}%` }}
+              />
+            </div>
+            <p className="contribute-progress-meta">
+              {isVerifying
+                ? 'Confirming with Drive that the whole file arrived.'
+                : `${formatBytes(progress.loaded)} of ${formatBytes(progress.total)}${
+                    formatSpeed(progress.bytesPerSecond) ? ` · ${formatSpeed(progress.bytesPerSecond)}` : ''
+                  }`}
+            </p>
+          </div>
+        )}
+
         <div className="contribute-submit-row">
           <p className="contribute-submit-note">
             Want to contribute without any of this? Post directly on{' '}
@@ -551,9 +675,10 @@ function ContributePage() {
             Discord servers.
           </p>
           <Button type="submit" size="lg" disabled={!canSubmit}>
-            {submitState === 'submitting' ? (
+            {isBusy ? (
               <>
-                <Loader2 size={16} className="animate-spin" /> Submitting…
+                <Loader2 size={16} className="animate-spin" />
+                {submitState === 'uploading' ? 'Uploading…' : submitState === 'verifying' ? 'Finishing…' : 'Submitting…'}
               </>
             ) : (
               'Submit for review'

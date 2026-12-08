@@ -84,7 +84,10 @@ const BASE_CSP_DIRECTIVES = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https://drive.google.com",
-  "connect-src 'self' https://cloudflareinsights.com",
+  // www.googleapis.com is the contribute form's upload target: the browser
+  // PUTs the file straight to a Drive resumable-upload session instead of
+  // posting it through this server (see lib/contribute-upload-client.ts).
+  "connect-src 'self' https://cloudflareinsights.com https://www.googleapis.com",
   "frame-src 'self' https://drive.google.com https://docs.google.com",
   "worker-src 'self' blob:",
   "form-action 'self'",

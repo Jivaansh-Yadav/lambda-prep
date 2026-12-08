@@ -1834,6 +1834,7 @@ textarea[aria-invalid="true"],
   transition: border-color .15s, color .15s, background .15s;
 }
 .contribute-method-tab:hover { color: var(--foreground); border-color: color-mix(in oklch, var(--primary) 35%, var(--border)); }
+.contribute-method-tab:disabled { opacity: .55; cursor: not-allowed; }
 .contribute-method-tab.is-active {
   background: var(--blue-soft); color: var(--primary); border-color: color-mix(in oklch, var(--primary) 45%, var(--border));
 }
@@ -1879,6 +1880,46 @@ textarea[aria-invalid="true"],
 .contribute-submit-note { font-size: 12.5px; color: var(--muted-foreground); line-height: 1.6; max-width: 420px; }
 .contribute-submit-note a { display: inline-flex; align-items: center; gap: 3px; color: var(--primary); }
 .contribute-submit-note a:hover { text-decoration: underline; }
+
+/* Two-stage upload readout: a real byte bar for the browser -> Drive
+   transfer, then an indeterminate sweep while the server confirms the
+   finished file with Drive. Both stages are labelled, because "still
+   uploading" and "checking it landed" are different waits and the second
+   one has no percentage to give. */
+.contribute-progress {
+  display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 12px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in oklch, var(--primary) 4%, var(--background));
+}
+.contribute-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.contribute-progress-title { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.contribute-progress-pct {
+  font-size: 13px; font-weight: 700; color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.contribute-progress-track {
+  position: relative; height: 7px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in oklch, var(--primary) 14%, var(--border));
+}
+.contribute-progress-fill {
+  display: block; height: 100%; border-radius: 999px; background: var(--primary);
+  transition: width .25s ease-out;
+}
+.contribute-progress-track.is-indeterminate .contribute-progress-fill {
+  width: 100% !important;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  background-size: 40% 100%; background-repeat: no-repeat;
+  animation: contribute-progress-sweep 1.1s ease-in-out infinite;
+}
+@keyframes contribute-progress-sweep {
+  0% { background-position: -40% 0; }
+  100% { background-position: 140% 0; }
+}
+.contribute-progress-meta { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  .contribute-progress-fill { transition: none; }
+  .contribute-progress-track.is-indeterminate .contribute-progress-fill { animation-duration: 2.4s; }
+}
 
 .contribute-success {
   max-width: 440px; margin: 60px auto; display: flex; flex-direction: column; align-items: center;

@@ -55,6 +55,13 @@ export type DriveFileEntry = {
   createdTime: string | null;
   modifiedTime: string | null;
   webViewLink: string | null;
+  /** Parent folder IDs. Only requested by the resumable-upload flow, which
+   * verifies a finished file actually landed in the Contributions folder. */
+  parents?: string[] | null;
+  /** Private per-app metadata. Only populated for upload sessions, which
+   * stamp a correlation token on the file (see the resumable-upload block
+   * at the bottom of this file). */
+  appProperties?: Record<string, string> | null;
 };
 
 /**
@@ -458,3 +465,235 @@ export async function trashDriveFile(config: DriveIntegrationConfig, fileId: str
   }
 }
 
+
+// ---------------------------------------------------------------------
+// Resumable uploads, driven from the browser
+//
+// The contribute form used to POST its file to this Worker, which then
+// POSTed the whole thing to Drive (uploadDriveFile above) — every byte
+// crossed the network twice, the Worker held ~2x the file in memory, and
+// the visitor saw one opaque spinner for the whole round trip.
+//
+// Instead: this module can *create* a resumable upload session (metadata
+// only, no bytes) and hand its URI to the browser, which PUTs the file
+// itself in 256-KiB-multiple chunks straight to Google. One transfer, and
+// upload progress the browser can actually measure.
+//
+// The session URI is a capability — whoever holds it can finish that one
+// upload — so it's minted per submission, never logged, and only ever
+// handed to the browser that is about to use it. Everything else stays
+// server-side: the Worker sets the destination folder, the file name and
+// a correlation token, and `getUploadSessionStatus` reads the result back
+// without needing the browser to tell it anything it could lie about.
+// ---------------------------------------------------------------------
+
+const DRIVE_UPLOAD_SESSION_PATH = "/upload/drive/v3/files";
+
+/** Fields requested on the file the upload session creates. */
+const UPLOAD_SESSION_FIELDS =
+  "id, name, mimeType, size, createdTime, modifiedTime, webViewLink, parents, appProperties";
+
+/**
+ * True for a Google Drive resumable-upload session URI. Used as an SSRF
+ * guard before the server ever PUTs to a client-supplied URL — anything
+ * that isn't exactly Google's upload endpoint is refused.
+ */
+export function isDriveUploadSessionUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.hostname !== "www.googleapis.com") return false;
+  // The upload_id query parameter is what makes it a live session rather
+  // than the bare (unauthenticated) endpoint.
+  return url.pathname === DRIVE_UPLOAD_SESSION_PATH && !!url.searchParams.get("upload_id");
+}
+
+export type ResumableUploadRequest = {
+  name: string;
+  mimeType: string;
+  /** Exact byte length the browser is going to send; Drive rejects a
+   * final chunk whose total doesn't match this. */
+  size: number;
+  /** Correlation token stamped on the created file, so the confirm step
+   * can prove this file came from a session *we* minted. */
+  token: string;
+};
+
+/**
+ * Creates a resumable upload session and returns its URI. No file content
+ * is sent here — the returned URL is what the browser PUTs to, and it
+ * stays valid (and empty) until the upload completes or Google expires it.
+ */
+export async function createUploadSession(
+  config: DriveIntegrationConfig,
+  file: ResumableUploadRequest,
+  folderId: string = config.folderId
+): Promise<string> {
+  if (!isDriveId(folderId)) {
+    throw new Error("Invalid Drive folder ID: expected letters, digits, '-' and '_' only.");
+  }
+  const token = await getWriteAccessToken(config);
+
+  const url = new URL(DRIVE_UPLOAD_URL);
+  url.searchParams.set("uploadType", "resumable");
+  url.searchParams.set("fields", UPLOAD_SESSION_FIELDS);
+  url.searchParams.set("supportsAllDrives", "true");
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": sanitizeMimeType(file.mimeType),
+      "X-Upload-Content-Length": String(file.size),
+    },
+    body: JSON.stringify({
+      name: file.name,
+      parents: [folderId],
+      mimeType: sanitizeMimeType(file.mimeType),
+      appProperties: { contributionToken: file.token },
+    }),
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "<unreadable>");
+    if (bodyText.includes("storageQuotaExceeded")) {
+      throw new Error(
+        "Google rejected the upload: service accounts have no storage quota in a regular \"My Drive\" " +
+          "folder. Set oauth_client_id/oauth_client_secret/oauth_refresh_token on the drive_integration row for a real Google " +
+          "account with Editor access instead, or move the target folder into a Shared Drive."
+      );
+    }
+    throw new Error(`Could not start the Drive upload (HTTP ${response.status}): ${bodyText.slice(0, 300)}`);
+  }
+
+  const sessionUrl = response.headers.get("location");
+  if (!sessionUrl || !isDriveUploadSessionUrl(sessionUrl)) {
+    throw new Error("Drive did not return a usable upload session.");
+  }
+  return sessionUrl;
+}
+
+export type UploadSessionStatus =
+  /** Every byte arrived; `entry` is the finished file. */
+  | { state: "complete"; entry: DriveFileEntry }
+  /** Still missing bytes; `uploadedBytes` is what Drive has durably. */
+  | { state: "partial"; uploadedBytes: number }
+  /** Google no longer knows this session (expired, or already consumed). */
+  | { state: "gone" };
+
+/**
+ * Asks Google how much of the upload it actually has. A resumable session
+ * is queried with a `Content-Range: bytes *\/<total>` PUT and no body:
+ * 200/201 means the file is complete and the response *is* the new file's
+ * metadata, 308 carries a `Range: bytes=0-N` header with the offset so
+ * far. This is the truthful answer the confirm step validates against —
+ * the browser never gets to assert that it finished.
+ */
+export async function getUploadSessionStatus(uploadUrl: string, totalBytes: number): Promise<UploadSessionStatus> {
+  if (!isDriveUploadSessionUrl(uploadUrl)) {
+    throw new Error("Not a Drive upload session URL.");
+  }
+  const response = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Range": `bytes */${Math.max(0, Math.trunc(totalBytes))}`,
+    },
+  });
+
+  if (response.status === 200 || response.status === 201) {
+    return { state: "complete", entry: (await response.json()) as DriveFileEntry };
+  }
+  if (response.status === 308) {
+    // No Range header means zero bytes landed — a resumed upload starts at 0.
+    const range = response.headers.get("range");
+    const match = range ? /bytes=\d+-(\d+)/.exec(range) : null;
+    return { state: "partial", uploadedBytes: match ? Number(match[1]) + 1 : 0 };
+  }
+  if (response.status === 404 || response.status === 410) {
+    return { state: "gone" };
+  }
+  const bodyText = await response.text().catch(() => "<unreadable>");
+  throw new Error(`Could not check the Drive upload (HTTP ${response.status}): ${bodyText.slice(0, 300)}`);
+}
+
+/**
+ * Finds a file by exact name inside one folder. Only used as the fallback
+ * when a session query comes back `gone` — i.e. the upload finished but
+ * Google no longer remembers the session — so a finished submission is
+ * not reported as a failure.
+ */
+export async function findDriveFileByName(
+  config: DriveIntegrationConfig,
+  name: string,
+  folderId: string = config.folderId
+): Promise<DriveFileEntry | null> {
+  if (!isDriveId(folderId)) {
+    throw new Error("Invalid Drive folder ID: expected letters, digits, '-' and '_' only.");
+  }
+  const token = await getWriteAccessToken(config);
+  // Drive's query language quotes strings with single quotes; both quote
+  // and backslash need escaping inside the literal.
+  const escaped = name.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const url = new URL(DRIVE_FILES_URL);
+  url.searchParams.set("q", `name = '${escaped}' and trashed = false and '${folderId}' in parents`);
+  url.searchParams.set("fields", `files(${UPLOAD_SESSION_FIELDS})`);
+  url.searchParams.set("pageSize", "5");
+  url.searchParams.set("supportsAllDrives", "true");
+  url.searchParams.set("includeItemsFromAllDrives", "true");
+
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "<unreadable>");
+    throw new Error(`Drive search failed (HTTP ${response.status}): ${bodyText.slice(0, 300)}`);
+  }
+  const data = (await response.json()) as { files?: DriveFileEntry[] };
+  return data.files?.[0] ?? null;
+}
+
+/**
+ * Lists files in one folder that were created before `createdBefore`
+ * (ISO timestamp), oldest first, capped at `limit`. Used by the
+ * contribution orphan sweep, which only ever has to look at files older
+ * than its grace period — a plain listDriveFolderFiles() would page
+ * through every reviewed contribution to find them.
+ */
+export async function listDriveFilesCreatedBefore(
+  config: DriveIntegrationConfig,
+  folderId: string,
+  createdBefore: string,
+  limit: number
+): Promise<DriveFileEntry[]> {
+  if (!isDriveId(folderId)) {
+    throw new Error("Invalid Drive folder ID: expected letters, digits, '-' and '_' only.");
+  }
+  // Drive's query language wants RFC 3339; a stray quote would break out of
+  // the string literal, so only accept the canonical timestamp shape.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(createdBefore)) {
+    throw new Error("Invalid timestamp for a Drive query.");
+  }
+  const token = await getDriveAccessToken(config.serviceAccount);
+
+  const url = new URL(DRIVE_FILES_URL);
+  url.searchParams.set(
+    "q",
+    `'${folderId}' in parents and trashed = false and createdTime < '${createdBefore}'`
+  );
+  url.searchParams.set("fields", `files(${FILE_FIELDS})`);
+  url.searchParams.set("orderBy", "createdTime");
+  url.searchParams.set("pageSize", String(Math.min(Math.max(limit, 1), 100)));
+  url.searchParams.set("supportsAllDrives", "true");
+  url.searchParams.set("includeItemsFromAllDrives", "true");
+
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "<unreadable>");
+    throw new Error(`Drive files.list failed (HTTP ${response.status}): ${bodyText.slice(0, 300)}`);
+  }
+  const data = (await response.json()) as { files?: DriveFileEntry[] };
+  return data.files ?? [];
+}

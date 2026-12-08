@@ -2,12 +2,19 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestIP } from "@tanstack/react-start/server";
 import { sql } from "./db";
 import {
+  createUploadSession,
+  findDriveFileByName,
   getDriveIntegrationConfig,
-  uploadDriveFile,
+  getUploadSessionStatus,
+  isDriveUploadSessionUrl,
+  listDriveFilesCreatedBefore,
+  trashDriveFile,
   type DriveFileEntry,
+  type DriveIntegrationConfig,
+  type UploadSessionStatus,
 } from "./drive-integration-server";
 import { requirePasscode } from "./admin-server";
-import { allowedExtensionList, isTrustedDriveLink, resolveUploadType } from "./upload-policy";
+import { allowedExtensionList, fileExtension, isTrustedDriveLink, resolveUploadType } from "./upload-policy";
 
 // ---------------------------------------------------------------------
 // Community "Contribute a resource" flow: lets any visitor submit a
@@ -18,10 +25,15 @@ import { allowedExtensionList, isTrustedDriveLink, resolveUploadType } from "./u
 // changes until an admin reviews it from the "Manage resources" panel.
 //
 // Two submission paths, both land in the same table:
-//   - "upload": the file itself is uploaded straight into the Drive
-//     "Contributions" folder (CONTRIBUTIONS_FOLDER_ID below) via the same
-//     uploadDriveFile() the admin's own Manage Resources panel uses, and
-//     the table row records the resulting drive_file_id/drive_file_link.
+//   - "upload": the file goes into the Drive "Contributions" folder
+//     (CONTRIBUTIONS_FOLDER_ID below) and the row records the resulting
+//     drive_file_id/drive_file_link. The bytes travel browser -> Google
+//     directly against a resumable upload session this server opens
+//     (createContributionUploadSession); the server then reads the
+//     session's real outcome back from Drive (submitContributionUploaded)
+//     instead of trusting the browser's word for it. That is one network
+//     round trip instead of two, no file buffered in the Worker, and a
+//     progress bar that reflects actual bytes sent.
 //   - "drive_link": the contributor already has the file somewhere in
 //     Drive (their own copy) and just pastes a shareable link instead of
 //     fighting an upload — the table row records shared_drive_link with
@@ -134,41 +146,55 @@ export type SubmitContributionResult =
   | { ok: true; id: number }
   | { ok: false; reason: string };
 
+/** What the browser needs to run the transfer itself: the (single-use)
+ * session URI, the token the confirm step proves ownership with, and the
+ * name the file was minted under. */
+export type UploadSessionResult =
+  | { ok: true; uploadUrl: string; token: string; driveFileName: string }
+  | { ok: false; reason: string };
+
 /**
- * Path 1: contributor uploads the actual file. Uploads it into the Drive
- * Contributions folder (same write path the admin panel's own uploader
- * uses) and records the resulting file in resource_contributions with
- * status 'pending'. Never touches the live resource datasets.
+ * Path 1, step 1: open a Drive upload session for a contribution.
+ *
+ * The file bytes never touch this server. The browser PUTs them straight
+ * to Google against the session URL returned here, which is what makes a
+ * truthful progress bar possible (and one transfer instead of two). Every
+ * decision that matters is fixed at session creation and cannot be changed
+ * by the client afterwards: the destination folder, the stored file name,
+ * the MIME type derived from the extension, and a correlation token that
+ * proves a finished file came from a session we minted.
  */
-export const submitContributionUpload = createServerFn({ method: "POST" })
+export const createContributionUploadSession = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
-    if (!(data instanceof FormData)) throw new Error("Expected FormData");
-    const file = data.get("file");
-    if (!(file instanceof File)) throw new Error("Missing file");
-    if (file.size > MAX_UPLOAD_BYTES) {
-      throw new Error(`File is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB).`);
+    const d = data as Record<string, unknown>;
+    if (!d || typeof d !== "object") throw new Error("Invalid request.");
+    const size = typeof d["size"] === "number" ? Math.trunc(d["size"]) : Number.NaN;
+    if (!Number.isFinite(size) || size <= 0) throw new Error("Missing file size.");
+    if (size > MAX_UPLOAD_BYTES) {
+      throw new Error(`That file is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB).`);
     }
-    // The extension decides the stored type; the browser's `file.type` is
-    // caller-controlled and is never trusted (GH #2).
-    const resolved = resolveUploadType(file.name);
-    if (!resolved) {
-      throw new Error(`Unsupported file type. Upload a ${allowedExtensionList()} file, or share a Drive link instead.`);
-    }
-    const details = validateDetails({
-      fileName: data.get("fileName") ?? file.name,
-      classSlug: data.get("classSlug"),
-      classLabel: data.get("classLabel"),
-      subject: data.get("subject"),
-      description: data.get("description"),
-      contributorAlias: data.get("contributorAlias"),
-      contactMethod: data.get("contactMethod"),
-    });
-    return { file, details, mimeType: resolved.mimeType };
+    // The file's own name, not the caption typed into "File name" — the
+    // extension that decides the type has to come from the bytes that are
+    // actually being uploaded.
+    const uploadName = typeof d["uploadName"] === "string" ? d["uploadName"].trim() : "";
+    if (!uploadName) throw new Error("Missing file name.");
+    const details = validateDetails(d);
+    return { size, uploadName, details };
   })
-  .handler(async ({ data }): Promise<SubmitContributionResult> => {
+  .handler(async ({ data }): Promise<UploadSessionResult> => {
     if (!sql) return { ok: false, reason: "Contribution storage isn't configured." };
     if (isRateLimited(getClientIp())) {
       return { ok: false, reason: "Too many submissions — please try again later." };
+    }
+
+    // The extension decides the stored type; the browser's `file.type` is
+    // caller-controlled and is never trusted (GH #2).
+    const resolved = resolveUploadType(data.uploadName);
+    if (!resolved) {
+      return {
+        ok: false,
+        reason: `Unsupported file type. Upload a ${allowedExtensionList()} file, or share a Drive link instead.`,
+      };
     }
 
     const config = await getDriveIntegrationConfig();
@@ -176,27 +202,183 @@ export const submitContributionUpload = createServerFn({ method: "POST" })
       return { ok: false, reason: "File uploads aren't available right now. Try sharing a Drive link instead." };
     }
 
-    let uploaded: DriveFileEntry;
-    try {
-      const arrayBuffer = await data.file.arrayBuffer();
-      const driveFileName = withContributionTimestamp(data.details.fileName, new Date());
-      uploaded = await uploadDriveFile(
+    const token = crypto.randomUUID();
+    // The caption is what the admin queue shows; the extension comes from
+    // the real file, so a caption like "Chemistry notes" still lands in
+    // Drive as something Drive (and the admin) can actually open.
+    const labelledName = fileExtension(data.details.fileName)
+      ? data.details.fileName
+      : `${data.details.fileName}.${resolved.extension}`;
+    const driveFileName = withContributionTimestamp(labelledName, new Date());
+
+    // The sweep runs alongside session creation rather than after it: the
+    // visitor is about to spend seconds uploading, so anything under a few
+    // hundred milliseconds here is invisible, and a failure must never stop
+    // their submission.
+    const [uploadUrl] = await Promise.all([
+      createUploadSession(
         config,
-        {
-          name: driveFileName,
-          mimeType: data.mimeType,
-          data: arrayBuffer,
-        },
+        { name: driveFileName, mimeType: resolved.mimeType, size: data.size, token },
         CONTRIBUTIONS_FOLDER_ID
-      );
+      ),
+      sweepOrphanedContributionUploads(config).catch((error) => {
+        console.error("[contribute] orphan sweep failed", error);
+      }),
+    ]);
+
+    return { ok: true, uploadUrl, token, driveFileName };
+  });
+
+/** How long a finished-but-unconfirmed upload may sit in Drive before the
+ * sweep is allowed to trash it — long enough for a slow confirm or a
+ * retry, short enough that junk doesn't accumulate. */
+const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+/** Per-run cap: the sweep is housekeeping, not a bulk delete. */
+const ORPHAN_SWEEP_LIMIT = 5;
+/**
+ * The suffix withContributionTimestamp() appends. Only files that look like
+ * contributions are ever swept, so anything an admin drops into the folder
+ * by hand is left alone even if no row references it.
+ */
+const CONTRIBUTION_NAME_SUFFIX = / - \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?:\.[A-Za-z0-9]+)?$/;
+
+/**
+ * Trashes contribution uploads that completed in Drive but never became a
+ * row — the leftover of a browser that died between the final chunk and
+ * the confirm call. A file is only touched when it is older than the grace
+ * period, carries the contribution name stamp, and no resource_contributions
+ * row claims its Drive ID. Trashing (not deleting) keeps the mistake
+ * reversible for 30 days.
+ */
+async function sweepOrphanedContributionUploads(config: DriveIntegrationConfig): Promise<void> {
+  if (!sql) return;
+  const cutoff = new Date(Date.now() - ORPHAN_GRACE_MS).toISOString();
+  const candidates = (await listDriveFilesCreatedBefore(config, CONTRIBUTIONS_FOLDER_ID, cutoff, 20))
+    .filter((entry) => CONTRIBUTION_NAME_SUFFIX.test(entry.name))
+    .slice(0, ORPHAN_SWEEP_LIMIT * 4);
+  if (candidates.length === 0) return;
+
+  const known = await sql.query(
+    "SELECT drive_file_id FROM resource_contributions WHERE drive_file_id = ANY($1::text[])",
+    [candidates.map((entry) => entry.id)]
+  );
+  const claimed = new Set(
+    known.map((row) => String((row as { drive_file_id: string | null }).drive_file_id ?? ""))
+  );
+
+  const orphans = candidates.filter((entry) => !claimed.has(entry.id)).slice(0, ORPHAN_SWEEP_LIMIT);
+  for (const orphan of orphans) {
+    try {
+      await trashDriveFile(config, orphan.id);
+      console.log(`[contribute] swept orphaned upload ${orphan.id}`);
     } catch (error) {
+      console.error(`[contribute] could not trash orphaned upload ${orphan.id}`, error);
+    }
+  }
+}
+
+export type SubmitUploadedResult =
+  | { ok: true; id: number }
+  | { ok: false; reason: string; uploadedBytes?: number };
+
+/**
+ * Path 1, step 2: confirm a browser-direct upload and record it.
+ *
+ * The browser says "done" — but a browser can say anything, and the final
+ * chunk of a cross-origin upload is answered without CORS headers, so
+ * its own success signal isn't even readable reliably. Instead the server
+ * asks Google how the session actually ended: a completed session returns
+ * the file's metadata, which is then checked against what we minted
+ * (destination folder, byte size, correlation token, allowed extension)
+ * before a single row is written.
+ */
+export const submitContributionUploaded = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const d = data as Record<string, unknown>;
+    const uploadUrl = typeof d["uploadUrl"] === "string" ? d["uploadUrl"].trim() : "";
+    if (!isDriveUploadSessionUrl(uploadUrl)) throw new Error("Invalid upload session.");
+    const token = typeof d["token"] === "string" ? d["token"].trim() : "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) {
+      throw new Error("Invalid upload token.");
+    }
+    const size = typeof d["size"] === "number" ? Math.trunc(d["size"]) : Number.NaN;
+    if (!Number.isFinite(size) || size <= 0) throw new Error("Missing file size.");
+    if (size > MAX_UPLOAD_BYTES) {
+      throw new Error(`File is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB).`);
+    }
+    const driveFileName = typeof d["driveFileName"] === "string" ? d["driveFileName"].trim() : "";
+    if (!driveFileName) throw new Error("Missing upload name.");
+    const details = validateDetails(d);
+    return { uploadUrl, token, size, driveFileName, details };
+  })
+  .handler(async ({ data }): Promise<SubmitUploadedResult> => {
+    if (!sql) return { ok: false, reason: "Contribution storage isn't configured." };
+
+    const config = await getDriveIntegrationConfig();
+    if (!config) {
+      return { ok: false, reason: "File uploads aren't available right now. Try sharing a Drive link instead." };
+    }
+
+    let status: UploadSessionStatus;
+    try {
+      status = await getUploadSessionStatus(data.uploadUrl, data.size);
+    } catch (error) {
+      console.error("[contribute] upload status check failed", error);
+      return { ok: false, reason: "Could not reach Google to confirm the upload. Please try again." };
+    }
+
+    let uploaded: DriveFileEntry | null = null;
+    if (status.state === "complete") {
+      uploaded = status.entry;
+    } else if (status.state === "gone") {
+      // The session was consumed (or expired) before we looked. The file
+      // may well exist, so fall back to the exact name we minted.
+      uploaded = await findDriveFileByName(config, data.driveFileName, CONTRIBUTIONS_FOLDER_ID).catch(
+        (error) => {
+          console.error("[contribute] fallback lookup failed", error);
+          return null;
+        }
+      );
+    }
+
+    if (!uploaded) {
       return {
         ok: false,
-        reason: `Could not upload the file: ${error instanceof Error ? error.message : String(error)}`,
+        reason: "The upload hasn't finished yet. Check your connection and try again.",
+        ...(status.state === "partial" ? { uploadedBytes: status.uploadedBytes } : {}),
       };
     }
 
+    // What Google says landed has to match what we asked for at session
+    // creation — otherwise a caller could claim a different file.
+    const parents = uploaded.parents ?? [];
+    if (!parents.includes(CONTRIBUTIONS_FOLDER_ID)) {
+      console.error("[contribute] upload landed outside the contributions folder", uploaded.id);
+      return { ok: false, reason: "We couldn't verify where that file was saved. Please try again." };
+    }
+    if (uploaded.appProperties?.["contributionToken"] !== data.token) {
+      console.error("[contribute] upload token mismatch", uploaded.id);
+      return { ok: false, reason: "We couldn't verify that upload. Please try again." };
+    }
+    if (Number(uploaded.size) !== data.size) {
+      console.error("[contribute] upload size mismatch", uploaded.id, uploaded.size, data.size);
+      return { ok: false, reason: "The file that reached Drive doesn't match what was sent. Please try again." };
+    }
+    if (!resolveUploadType(uploaded.name)) {
+      console.error("[contribute] upload has a disallowed extension", uploaded.id);
+      return { ok: false, reason: "That file type isn't accepted." };
+    }
+
     try {
+      // Idempotent: a retried confirm (or a double submit) returns the row
+      // that already exists instead of creating a second one.
+      const existing = await sql.query(
+        "SELECT id FROM resource_contributions WHERE drive_file_id = $1 LIMIT 1",
+        [uploaded.id]
+      );
+      const existingRow = existing[0] as { id: number } | undefined;
+      if (existingRow) return { ok: true, id: Number(existingRow.id) };
+
       const rows = await sql.query(
         `INSERT INTO resource_contributions
            (submission_type, file_name, class_slug, subject, description, contributor_alias,
@@ -215,7 +397,7 @@ export const submitContributionUpload = createServerFn({ method: "POST" })
         ]
       );
       const row = rows[0] as { id: number } | undefined;
-      return { ok: true, id: row?.id ?? 0 };
+      return { ok: true, id: row ? Number(row.id) : 0 };
     } catch (error) {
       console.error("[contribute] failed to insert upload contribution", error);
       return { ok: false, reason: "The file uploaded, but we couldn't save your submission. Try again." };
