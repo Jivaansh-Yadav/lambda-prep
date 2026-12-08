@@ -14,7 +14,14 @@ import {
   type UploadSessionStatus,
 } from "./drive-integration-server";
 import { requirePasscode } from "./admin-server";
-import { allowedExtensionList, fileExtension, isTrustedDriveLink, resolveUploadType } from "./upload-policy";
+import {
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_LABEL,
+  allowedExtensionList,
+  fileExtension,
+  isTrustedDriveLink,
+  resolveUploadType,
+} from "./upload-policy";
 
 // ---------------------------------------------------------------------
 // Community "Contribute a resource" flow: lets any visitor submit a
@@ -47,7 +54,6 @@ import { allowedExtensionList, fileExtension, isTrustedDriveLink, resolveUploadT
 // folders (ICSE/ISC class folders etc.).
 const CONTRIBUTIONS_FOLDER_ID = "1X5rsacL42GgcwllB2VTSE1NYkWEVll-f";
 
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // mirrors the admin upload limit
 const MAX_TEXT_LENGTH = 2000;
 const MAX_ALIAS_LENGTH = 200;
 const MAX_CONTACT_LENGTH = 300;
@@ -171,7 +177,7 @@ export const createContributionUploadSession = createServerFn({ method: "POST" }
     const size = typeof d["size"] === "number" ? Math.trunc(d["size"]) : Number.NaN;
     if (!Number.isFinite(size) || size <= 0) throw new Error("Missing file size.");
     if (size > MAX_UPLOAD_BYTES) {
-      throw new Error(`That file is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB).`);
+      throw new Error(`That file is too large (max ${MAX_UPLOAD_LABEL}).`);
     }
     // The file's own name, not the caption typed into "File name" — the
     // extension that decides the type has to come from the bytes that are
@@ -304,7 +310,7 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
     const size = typeof d["size"] === "number" ? Math.trunc(d["size"]) : Number.NaN;
     if (!Number.isFinite(size) || size <= 0) throw new Error("Missing file size.");
     if (size > MAX_UPLOAD_BYTES) {
-      throw new Error(`File is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB).`);
+      throw new Error(`File is too large (max ${MAX_UPLOAD_LABEL}).`);
     }
     const driveFileName = typeof d["driveFileName"] === "string" ? d["driveFileName"].trim() : "";
     if (!driveFileName) throw new Error("Missing upload name.");

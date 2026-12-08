@@ -1916,6 +1916,7 @@ textarea[aria-invalid="true"],
   100% { background-position: 140% 0; }
 }
 .contribute-progress-meta { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.contribute-progress-note { font-size: 12px; color: var(--muted-foreground); opacity: .8; }
 @media (prefers-reduced-motion: reduce) {
   .contribute-progress-fill { transition: none; }
   .contribute-progress-track.is-indeterminate .contribute-progress-fill { animation-duration: 2.4s; }

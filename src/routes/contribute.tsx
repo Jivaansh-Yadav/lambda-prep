@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   CheckCircle2,
   CloudUpload,
@@ -22,7 +22,13 @@ import {
   submitContributionUploaded,
 } from '@/lib/contribute-server';
 import { uploadFileToDriveSession, type UploadProgress } from '@/lib/contribute-upload-client';
-import { UPLOAD_ACCEPT, allowedExtensionList, resolveUploadType } from '@/lib/upload-policy';
+import {
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_LABEL,
+  UPLOAD_ACCEPT,
+  allowedExtensionList,
+  resolveUploadType,
+} from '@/lib/upload-policy';
 import {
   CONTRIBUTION_FIELD_LABELS,
   missingFields,
@@ -42,7 +48,6 @@ export const Route = createFileRoute('/contribute')({
   component: ContributePage,
 });
 
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const OTHER_SUBJECT_VALUE = '__other__';
 
 /** DOM id of the control that owns each validated field. */
@@ -131,14 +136,14 @@ function ContributePage() {
       return;
     }
     if (next.size > MAX_UPLOAD_BYTES) {
-      setErrorMessage(`That file is too large (max ${MAX_UPLOAD_BYTES / (1024 * 1024)}MB). Try sharing a Drive link instead.`);
+      setErrorMessage(`That file is too large (max ${MAX_UPLOAD_LABEL}). Try sharing a Drive link instead.`);
       return;
     }
     if (next.size === 0) {
       setErrorMessage('That file is empty — check the file and try again.');
       return;
     }
-    // Mirrors the server allowlist so the rejection happens before a 50 MB
+    // Mirrors the server allowlist so the rejection happens before a long
     // upload attempt (GH #2). The server checks again — this is the friendly
     // half of the same rule.
     if (!resolveUploadType(next.name)) {
@@ -173,6 +178,17 @@ function ContributePage() {
   // messages and moves focus to the first field that needs attention.
   const canSubmit = !isBusy;
   const isVerifying = submitState === 'verifying';
+  // A 200 MB transfer takes minutes on a school connection. Closing the tab
+  // mid-upload abandons a session the server then has to sweep, so ask first.
+  useEffect(() => {
+    if (!isBusy) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isBusy]);
   const uploadedPct =
     progress && progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : 0;
 
@@ -554,7 +570,7 @@ function ContributePage() {
                   <CloudUpload size={32} strokeWidth={1.5} />
                   <p className="contribute-dropzone-title">Drag and drop your file here</p>
                   <p className="contribute-dropzone-subtitle" id="contribute-file-hint">
-                    or click to browse — PDF, DOCX, PPTX, images (max 50MB)
+                    or click to browse — PDF, DOCX, PPTX, images (max {MAX_UPLOAD_LABEL})
                   </p>
                 </>
               )}
@@ -651,6 +667,7 @@ function ContributePage() {
                     formatSpeed(progress.bytesPerSecond) ? ` · ${formatSpeed(progress.bytesPerSecond)}` : ''
                   }`}
             </p>
+            <p className="contribute-progress-note">Keep this tab open until it finishes.</p>
           </div>
         )}
 

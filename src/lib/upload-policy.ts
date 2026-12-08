@@ -15,6 +15,16 @@
 // queue can't be used to park phishing URLs for an admin to click.
 // ---------------------------------------------------------------------
 
+/**
+ * Largest file a contribution may attach. Uploads stream from the browser
+ * straight to Drive, so this is policy rather than a Worker memory limit —
+ * no request body of this size ever passes through the Worker.
+ */
+export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+/** `MAX_UPLOAD_BYTES` for copy: "200 MB". */
+export const MAX_UPLOAD_LABEL = `${MAX_UPLOAD_BYTES / (1024 * 1024)} MB`;
+
 /** The formats the UI advertises, mapped to the MIME Drive should store. */
 export const ALLOWED_UPLOAD_TYPES: Readonly<Record<string, string>> = {
   pdf: "application/pdf",
