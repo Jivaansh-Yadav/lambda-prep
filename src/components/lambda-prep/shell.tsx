@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { Menu, X, Home, BookOpen, ChevronDown, FileStack, MonitorPlay, Search, Sun, Moon, HeartHandshake, Mail, CheckCircle2, Loader2, ArrowUpRight, Clock, CornerDownLeft, ShieldCheck, Sparkles, UsersRound } from 'lucide-react';
+import { Menu, X, Home, BookOpen, CalendarDays, ChevronDown, FileStack, MonitorPlay, Search, Sun, Moon, HeartHandshake, Mail, CheckCircle2, Loader2, ArrowUpRight, Clock, CornerDownLeft, ShieldCheck, Sparkles, UsersRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -261,6 +261,11 @@ function QuickSearch() {
                   <span>{t('nav.quickCisce')}</span>
                   <ArrowUpRight size={12} className="quick-search-link-arrow" aria-hidden="true" />
                 </Link>
+                <Link to="/timetables" className="quick-search-link" onClick={() => setOpen(false)}>
+                  <CalendarDays size={15} aria-hidden="true" />
+                  <span>{t('nav.quickTimetables')}</span>
+                  <ArrowUpRight size={12} className="quick-search-link-arrow" aria-hidden="true" />
+                </Link>
                 <DoxxmarksLink
                   entry="lp"
                   board="ICSE"
@@ -343,6 +348,20 @@ export function Header() {
             <Link to="/classes/$classId" params={{ classId: c.slug }} onClick={() => setOpen(false)}>{c.roman}</Link>
           </DropdownMenuItem>)}
         </span>
+        <div className="nav-dropdown-separator" />
+        <DropdownMenuLabel className="nav-dropdown-label">{t('nav.timetables')}</DropdownMenuLabel>
+        <div className="nav-dropdown-timetable-links">
+          <DropdownMenuItem asChild>
+            <Link to="/timetables/$examSlug" params={{ examSlug: 'icse-2027' }} onClick={() => setOpen(false)}>
+              ICSE 2027
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/timetables/$examSlug" params={{ examSlug: 'isc-2027' }} onClick={() => setOpen(false)}>
+              ISC 2027
+            </Link>
+          </DropdownMenuItem>
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
     <DoxxmarksLink entry="lp" board="ICSE" onClick={() => setOpen(false)} className="nav-link"><MonitorPlay size={16} />{t('nav.doxxmarks')}</DoxxmarksLink>
