@@ -943,6 +943,12 @@
 .manage-resources-row-meta { text-align: right; }
 .manage-resources-list.slide-in { animation: resource-folder-slide-in .22s ease-out; }
 .manage-resources-list.slide-out { animation: resource-folder-slide-out .22s ease-out; }
+/* Ghost rows shown while a subfolder's listing is being fetched. They
+   occupy the same row grid as real entries, so the list does not jump
+   when the folder arrives; the shimmer matches .content-card-skeleton. */
+.manage-resources-row-ghost { pointer-events: none; cursor: default; }
+.manage-resources-ghost { display: block; height: 10px; border-radius: 999px; background: linear-gradient(100deg, var(--muted) 30%, color-mix(in oklch, var(--muted) 55%, var(--card)) 50%, var(--muted) 70%); background-size: 200% 100%; animation: skeleton-shimmer 1.3s ease-in-out infinite; }
+.manage-resources-ghost-icon { flex-shrink: 0; width: 18px; height: 18px; border-radius: 6px; }
 /* File rows now carry their own click target (name/open) plus a
    dedicated actions cluster (rename/delete/open), since the whole row
    can no longer be one <button> once it needs independent controls. */

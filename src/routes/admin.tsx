@@ -2161,16 +2161,29 @@ function ManageResourcesCard() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
 
-  async function load(folderId?: string) {
+  // Folder drill-down shows ghost rows until its listing arrives, so the
+  // parent folder's rows are never re-rendered under the child breadcrumb.
+  // `seq` drops responses from navigations the admin has already left.
+  const [folderPending, setFolderPending] = useState(false);
+  const loadSeqRef = useRef(0);
+
+  async function load(folderId?: string, options?: { ghost?: boolean }) {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    if (options?.ghost) setFolderPending(true);
     setError(null);
     try {
       const data = await getManageResources({ data: { folderId } });
+      if (seq !== loadSeqRef.current) return;
       setState(data);
     } catch {
+      if (seq !== loadSeqRef.current) return;
       setError('Could not load resources.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setFolderPending(false);
+      }
     }
   }
 
@@ -2184,7 +2197,7 @@ function ManageResourcesCard() {
   function openFolder(folder: DriveFileEntry) {
     setDirection('in');
     setPath((p) => [...p, { id: folder.id, name: folder.name }]);
-    void load(folder.id);
+    void load(folder.id, { ghost: true });
   }
 
   function goToCrumb(index: number) {
@@ -2192,7 +2205,7 @@ function ManageResourcesCard() {
     setDirection('out');
     const next = index < 0 ? [] : path.slice(0, index + 1);
     setPath(next);
-    void load(next.length ? next[next.length - 1]!.id : undefined);
+    void load(next.length ? next[next.length - 1]!.id : undefined, { ghost: true });
   }
 
   async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
@@ -2358,7 +2371,38 @@ function ManageResourcesCard() {
               </nav>
             )}
 
-            {state.files.length === 0 ? (
+            {folderPending ? (
+              <div
+                className="content-list manage-resources-list"
+                aria-busy="true"
+                aria-label="Loading folder"
+              >
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <div
+                    key={i}
+                    className="content-row manage-resources-row manage-resources-row-ghost"
+                    aria-hidden="true"
+                  >
+                    <span className="manage-resources-row-main">
+                      <span className="manage-resources-ghost manage-resources-ghost-icon" />
+                      <span
+                        className="manage-resources-ghost"
+                        style={{ width: `${[62, 44, 71, 38, 55, 48][i]}%` }}
+                      />
+                    </span>
+                    <span
+                      className="manage-resources-ghost manage-resources-row-meta"
+                      style={{ width: 52, marginLeft: 'auto' }}
+                    />
+                    <span
+                      className="manage-resources-ghost manage-resources-row-meta"
+                      style={{ width: 74, marginLeft: 'auto' }}
+                    />
+                    <span className="manage-resources-ghost" style={{ width: 56, marginLeft: 'auto' }} />
+                  </div>
+                ))}
+              </div>
+            ) : state.files.length === 0 ? (
               <p className="text-sm text-muted-foreground">This folder is empty.</p>
             ) : (
               <div key={path.map((p) => p.id).join('/')} className={`content-list manage-resources-list slide-${direction}`}>
