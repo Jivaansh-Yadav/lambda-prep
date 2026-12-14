@@ -25,15 +25,21 @@ export function DoxxmarksLink({
   children,
   ...rest
 }: DoxxmarksLinkProps) {
+  const linkContext = {
+    board: board ?? null,
+    classSlug: classSlug ?? null,
+    subject: subject ?? null,
+  };
+
   function handleClick(event: MouseEvent<HTMLAnchorElement>) {
-    recordDoxxmarksClick(entry, { board, classSlug, subject });
+    recordDoxxmarksClick(entry, linkContext);
     onClick?.(event);
   }
 
   return (
     <a
       {...rest}
-      href={doxxmarksUrl(entry, { board, classSlug, subject })}
+      href={doxxmarksUrl(entry, linkContext)}
       target="_blank"
       rel="noopener noreferrer"
       onClick={handleClick}

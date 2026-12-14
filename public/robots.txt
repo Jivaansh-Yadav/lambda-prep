@@ -11,6 +11,8 @@ User-agent: facebookexternalhit
 Allow: /
 
 User-agent: *
+Disallow: /admin
+Disallow: /auth/
 Allow: /
 
 Sitemap: https://lambda-prep.pages.dev/sitemap.xml
