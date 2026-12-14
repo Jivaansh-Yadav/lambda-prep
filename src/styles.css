@@ -949,6 +949,30 @@
 .manage-resources-row-ghost { pointer-events: none; cursor: default; }
 .manage-resources-ghost { display: block; height: 10px; border-radius: 999px; background: linear-gradient(100deg, var(--muted) 30%, color-mix(in oklch, var(--muted) 55%, var(--card)) 50%, var(--muted) 70%); background-size: 200% 100%; animation: skeleton-shimmer 1.3s ease-in-out infinite; }
 .manage-resources-ghost-icon { flex-shrink: 0; width: 18px; height: 18px; border-radius: 6px; }
+/* Drive viewer heading + toolbar: the folder browser sits under the
+   workflow/action log, so it carries its own titled header instead of
+   borrowing the card header like the old top-right button group did. */
+.manage-resources-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); }
+.manage-resources-title-group { min-width: 0; }
+.manage-resources-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--foreground); }
+.manage-resources-title svg { color: var(--primary); flex-shrink: 0; }
+.manage-resources-subtitle { margin: 4px 0 0; font-size: 12px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manage-resources-subtitle-name { color: var(--foreground); font-weight: 500; }
+.manage-resources-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.manage-resources-open-drive { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--foreground); font-size: 12.5px; font-weight: 500; text-decoration: none; }
+.manage-resources-open-drive:hover { background: var(--muted); color: var(--primary); }
+.manage-resources-open-drive svg { flex-shrink: 0; }
+.manage-resources-filter { position: relative; display: flex; align-items: center; max-width: 320px; margin-top: 14px; }
+.manage-resources-filter input { width: 100%; height: 32px; padding: 0 30px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--foreground); font-size: 12.5px; outline: none; }
+.manage-resources-filter input::placeholder { color: var(--muted-foreground); }
+.manage-resources-filter input:focus { border-color: var(--primary); }
+.manage-resources-filter-icon { position: absolute; left: 10px; color: var(--muted-foreground); pointer-events: none; }
+.manage-resources-filter-clear { position: absolute; right: 6px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: var(--muted-foreground); cursor: pointer; }
+.manage-resources-filter-clear:hover { background: var(--muted); color: var(--foreground); }
+@media (max-width: 640px) {
+  .manage-resources-header { flex-wrap: wrap; }
+  .manage-resources-filter { max-width: none; }
+}
 /* File rows now carry their own click target (name/open) plus a
    dedicated actions cluster (rename/delete/open), since the whole row
    can no longer be one <button> once it needs independent controls. */

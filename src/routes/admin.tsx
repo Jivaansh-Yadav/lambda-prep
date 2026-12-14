@@ -30,6 +30,8 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
+  Search,
   GitCommit,
   HeartHandshake,
   Info,
@@ -72,6 +74,7 @@ import {
   uploadResource,
   renameResource,
   deleteResource,
+  createResourceFolder,
   getDriveWriteCapability,
   ADMIN_DEFAULT_RANGE,
   ANALYTICS_MAX_AGE_DAYS,
@@ -2142,6 +2145,7 @@ function ManageResourcesCard() {
   // in the header, so the browser's native picker handles file selection.
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Rename: at most one row is "in edit mode" at a time, tracked by file
@@ -2159,6 +2163,17 @@ function ManageResourcesCard() {
   const [deleteTarget, setDeleteTarget] = useState<DriveFileEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // New folder: same modal pattern as delete, since Drive folder creation
+  // is a write that should be named explicitly.
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [folderName, setFolderName] = useState('');
+  const [folderCreating, setFolderCreating] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
+
+  // Client-side filter over the current folder's entries. Purely a view
+  // convenience — it never re-queries Drive.
+  const [filter, setFilter] = useState('');
 
 
   // Folder drill-down shows ghost rows until its listing arrives, so the
@@ -2196,6 +2211,7 @@ function ManageResourcesCard() {
 
   function openFolder(folder: DriveFileEntry) {
     setDirection('in');
+    setFilter('');
     setPath((p) => [...p, { id: folder.id, name: folder.name }]);
     void load(folder.id, { ghost: true });
   }
@@ -2203,32 +2219,68 @@ function ManageResourcesCard() {
   function goToCrumb(index: number) {
     // index -1 = jump back to the root folder.
     setDirection('out');
+    setFilter('');
     const next = index < 0 ? [] : path.slice(0, index + 1);
     setPath(next);
     void load(next.length ? next[next.length - 1]!.id : undefined, { ghost: true });
   }
 
-  async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = ''; // allow re-selecting the same file name later
-    if (!file) return;
+  async function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ''; // allow re-selecting the same file names later
+    if (!files.length) return;
 
     setUploading(true);
     setUploadError(null);
+    setUploadProgress({ done: 0, total: files.length });
+    let uploaded = 0;
+    let firstFailure: string | null = null;
+    for (const file of files) {
+      try {
+        const form = new FormData();
+        form.set('file', file);
+        if (currentFolderId) form.set('folderId', currentFolderId);
+        const res = await uploadResource({ data: form });
+        if (res.ok) uploaded += 1;
+        else firstFailure ??= `${file.name}: ${res.reason}`;
+      } catch {
+        firstFailure ??= `Could not upload ${file.name}. Try again.`;
+      }
+      setUploadProgress({ done: uploaded, total: files.length });
+    }
+    setUploadProgress(null);
+    setUploading(false);
+    if (firstFailure) setUploadError(firstFailure);
+    if (uploaded > 0) void load(currentFolderId);
+  }
+
+  function openNewFolder() {
+    setFolderError(null);
+    setFolderName('');
+    setFolderModalOpen(true);
+  }
+
+  async function confirmNewFolder() {
+    const name = folderName.trim();
+    if (!name) {
+      setFolderError('Folder name cannot be empty.');
+      return;
+    }
+    setFolderCreating(true);
+    setFolderError(null);
     try {
-      const form = new FormData();
-      form.set('file', file);
-      if (currentFolderId) form.set('folderId', currentFolderId);
-      const res = await uploadResource({ data: form });
+      const res = await createResourceFolder({ data: { name, parentId: currentFolderId } });
       if (res.ok) {
+        setFolderModalOpen(false);
+        setFilter('');
         void load(currentFolderId);
       } else {
-        setUploadError(res.reason);
+        setFolderError(res.reason);
       }
     } catch {
-      setUploadError('Could not upload the file. Try again.');
+      setFolderError('Could not create the folder. Try again.');
     } finally {
-      setUploading(false);
+      setFolderCreating(false);
     }
   }
 
@@ -2280,46 +2332,23 @@ function ManageResourcesCard() {
     }
   }
 
+  const currentFolderName = path.length ? path[path.length - 1]!.name : 'Root';
+  const currentFolderUrl = state?.configured
+    ? currentFolderId
+      ? `https://drive.google.com/drive/folders/${encodeURIComponent(currentFolderId)}`
+      : state.rootFolderUrl
+    : null;
+  const query = filter.trim().toLowerCase();
+  const visibleFiles =
+    state?.configured ? (query ? state.files.filter((f) => f.name.toLowerCase().includes(query)) : state.files) : [];
+  const uploadLabel = uploading
+    ? uploadProgress && uploadProgress.total > 1
+      ? `Uploading ${Math.min(uploadProgress.done + 1, uploadProgress.total)}/${uploadProgress.total}…`
+      : 'Uploading…'
+    : 'Upload files';
+
   return (
     <Card>
-      <CardHeader className="flex flex-row flex-wrap items-center justify-end gap-2">
-        <div className="flex items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            className="hidden"
-            onChange={(e) => void handleFileSelected(e)}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading || !state?.configured}
-            title="Upload a file into the current folder"
-          >
-            {uploading ? <Loader2 size={14} className="animate-spin" /> : <FilePlus2 size={14} />}
-            {uploading ? 'Uploading…' : 'Upload'}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => void load(currentFolderId)} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </Button>
-        </div>
-        <CardInfo title="Manage resources">
-          <InfoNote lead="This lists the live Google Drive folder, not the committed JSON datasets.">
-            What you see here is what Drive holds right now; what students see is whatever the last dataset
-            build committed and deployed.
-          </InfoNote>
-          <InfoNote lead="Upload fills the folder you are currently in.">
-            Renames and deletes are applied to Drive immediately. Uploads need a real Google account with
-            Editor access on the folder — the read-only service account cannot write, which is what the amber
-            warning means when it appears.
-          </InfoNote>
-          <InfoNote lead="Publishing is a second step.">
-            Run Update resource datasets after a change: it re-crawls this folder, regenerates the datasets and
-            commits them, so the site only catches up once that commit has deployed.
-          </InfoNote>
-        </CardInfo>
-      </CardHeader>
       <CardContent>
         {uploadError && <p className="mb-4 text-sm text-destructive">{uploadError}</p>}
 
@@ -2339,6 +2368,39 @@ function ManageResourcesCard() {
 
         {state?.configured && (
           <>
+            <div className="manage-resources-header">
+              <div className="manage-resources-title-group">
+                <h2 className="manage-resources-title">
+                  <FolderOpen size={18} strokeWidth={1.7} />
+                  Drive folder
+                </h2>
+                <p className="manage-resources-subtitle">
+                  <span className="manage-resources-subtitle-name">{currentFolderName}</span>
+                  {state.files.length > 0 && (
+                    <>
+                      {' '}
+                      · {state.files.length} item{state.files.length === 1 ? '' : 's'}
+                    </>
+                  )}
+                </p>
+              </div>
+              <CardInfo title="Manage resources">
+                <InfoNote lead="This lists the live Google Drive folder, not the committed JSON datasets.">
+                  What you see here is what Drive holds right now; what students see is whatever the last
+                  dataset build committed and deployed.
+                </InfoNote>
+                <InfoNote lead="Upload fills the folder you are currently in.">
+                  Renames and deletes are applied to Drive immediately. Uploads need a real Google account with
+                  Editor access on the folder — the read-only service account cannot write, which is what the
+                  amber warning means when it appears.
+                </InfoNote>
+                <InfoNote lead="Publishing is a second step.">
+                  Run Update resource datasets above after a change: it re-crawls this folder, regenerates the
+                  datasets and commits them, so the site only catches up once that commit has deployed.
+                </InfoNote>
+              </CardInfo>
+            </div>
+
             {hasOAuth === false && (
               <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
                 <p className="text-xs text-amber-700 dark:text-amber-400">
@@ -2350,6 +2412,52 @@ function ManageResourcesCard() {
                 </p>
               </div>
             )}
+
+            <div className="manage-resources-toolbar" role="toolbar" aria-label="Drive folder actions">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => void handleFilesSelected(e)}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={openNewFolder}
+                disabled={folderCreating}
+                title={`Create a folder inside ${currentFolderName}`}
+              >
+                <FolderPlus size={14} />
+                New folder
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                title="Upload one or more files into the current folder"
+              >
+                {uploading ? <Loader2 size={14} className="animate-spin" /> : <FilePlus2 size={14} />}
+                {uploadLabel}
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => void load(currentFolderId)} disabled={loading}>
+                <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />
+                {loading ? 'Refreshing…' : 'Refresh'}
+              </Button>
+              {currentFolderUrl && (
+                <a
+                  href={currentFolderUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="manage-resources-open-drive"
+                  title="Open this folder in Google Drive"
+                >
+                  <ExternalLink size={14} />
+                  Open in Drive
+                </a>
+              )}
+            </div>
 
             {path.length > 0 && (
               <nav className="content-breadcrumb manage-resources-breadcrumb" aria-label="Breadcrumb">
@@ -2369,6 +2477,29 @@ function ManageResourcesCard() {
                   </span>
                 ))}
               </nav>
+            )}
+
+            {state.files.length > 0 && (
+              <div className="manage-resources-filter">
+                <Search size={14} className="manage-resources-filter-icon" />
+                <input
+                  type="text"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Filter this folder by name"
+                  aria-label="Filter files in this folder"
+                />
+                {filter && (
+                  <button
+                    type="button"
+                    className="manage-resources-filter-clear"
+                    onClick={() => setFilter('')}
+                    aria-label="Clear filter"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
             )}
 
             {folderPending ? (
@@ -2402,11 +2533,13 @@ function ManageResourcesCard() {
                   </div>
                 ))}
               </div>
-            ) : state.files.length === 0 ? (
-              <p className="text-sm text-muted-foreground">This folder is empty.</p>
+            ) : visibleFiles.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {query ? `No files match “${filter.trim()}” in this folder.` : 'This folder is empty.'}
+              </p>
             ) : (
               <div key={path.map((p) => p.id).join('/')} className={`content-list manage-resources-list slide-${direction}`}>
-                {state.files.map((f) => {
+                {visibleFiles.map((f) => {
                   const folder = isDriveFolder(f);
                   const Icon = folder ? Folder : FILE_KIND_ICON[getFileKind(f.name)];
                   const isRenaming = renamingId === f.id;
@@ -2529,6 +2662,53 @@ function ManageResourcesCard() {
           </>
         )}
       </CardContent>
+
+      {folderModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => !folderCreating && setFolderModalOpen(false)}
+          role="presentation"
+        >
+          <div
+            className="w-full max-w-md rounded-lg border bg-background p-6 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="New folder"
+          >
+            <h3 className="text-base font-semibold text-foreground">New folder</h3>
+            <p className="mt-1 break-words text-xs text-muted-foreground">
+              Created inside <span className="font-medium text-foreground">{currentFolderName}</span>.
+            </p>
+            <Input
+              autoFocus
+              value={folderName}
+              onChange={(e) => setFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void confirmNewFolder();
+                if (e.key === 'Escape' && !folderCreating) setFolderModalOpen(false);
+              }}
+              placeholder="Folder name"
+              className="mt-3 h-9"
+              aria-label="Folder name"
+            />
+            {folderError && <p className="mt-3 text-sm text-destructive">{folderError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setFolderModalOpen(false)}
+                disabled={folderCreating}
+              >
+                Cancel
+              </Button>
+              <Button size="sm" onClick={() => void confirmNewFolder()} disabled={folderCreating}>
+                {folderCreating ? 'Creating…' : 'Create folder'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {deleteTarget && (
         <div

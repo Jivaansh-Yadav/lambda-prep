@@ -27,6 +27,7 @@ import {
   uploadDriveFile,
   renameDriveFile,
   trashDriveFile,
+  createDriveFolder,
   hasOAuthCredentials,
   type DriveFileEntry,
 } from "./drive-integration-server";
@@ -1665,6 +1666,33 @@ export const deleteResource = createServerFn({ method: "POST" })
     try {
       await trashDriveFile(config, data.fileId);
       return { ok: true };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+export type CreateFolderResult = { ok: true; folder: DriveFileEntry } | { ok: false; reason: string };
+
+export const createResourceFolder = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const d = data as { name?: unknown; parentId?: unknown };
+    if (typeof d?.name !== "string" || !d.name.trim()) throw new Error("Missing folder name");
+    if (d.parentId !== undefined && (typeof d.parentId !== "string" || !isDriveId(d.parentId))) {
+      throw new Error("Invalid parentId: expected a Drive folder ID");
+    }
+    return { name: d.name.trim(), parentId: d.parentId as string | undefined };
+  })
+  .handler(async ({ data }): Promise<CreateFolderResult> => {
+    await requirePasscode();
+
+    const config = await getDriveIntegrationConfig();
+    if (!config) {
+      return { ok: false, reason: "Drive integration isn't configured yet." };
+    }
+
+    try {
+      const folder = await createDriveFolder(config, data.name, data.parentId);
+      return { ok: true, folder };
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }

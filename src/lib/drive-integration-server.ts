@@ -466,6 +466,49 @@ export async function trashDriveFile(config: DriveIntegrationConfig, fileId: str
 }
 
 
+/**
+ * Creates a new (empty) folder inside `parentId`, defaulting to the
+ * configured root folder. Mirrors trashDriveFile's driveId validation and
+ * uses the write credential, since a service account without quota can't
+ * create anything in a regular "My Drive" folder (see the file header).
+ */
+export async function createDriveFolder(
+  config: DriveIntegrationConfig,
+  name: string,
+  parentId: string = config.folderId
+): Promise<DriveFileEntry> {
+  if (!isDriveId(parentId)) {
+    throw new Error("Invalid Drive folder ID: expected letters, digits, '-' and '_' only.");
+  }
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error("Folder name cannot be empty.");
+  const token = await getWriteAccessToken(config);
+
+  const url = new URL(DRIVE_FILES_URL);
+  url.searchParams.set("supportsAllDrives", "true");
+  url.searchParams.set("fields", FILE_FIELDS);
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      name: trimmed,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: [parentId],
+    }),
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "<unreadable>");
+    throw new Error(`Drive create folder failed (HTTP ${response.status}): ${bodyText.slice(0, 300)}`);
+  }
+
+  return (await response.json()) as DriveFileEntry;
+}
+
 // ---------------------------------------------------------------------
 // Resumable uploads, driven from the browser
 //
