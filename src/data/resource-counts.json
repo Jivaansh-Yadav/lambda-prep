@@ -1,5 +1,5 @@
 {
-  "grandTotal": 7795,
+  "grandTotal": 6801,
   "bySource": {
     "cisce": {
       "icse-9": {
@@ -39,8 +39,8 @@
           "Mathematics": 30,
           "Physics": 29
         },
-        "misc": 2,
-        "total": 355
+        "misc": 3,
+        "total": 356
       },
       "isc-11": {
         "subjects": {
@@ -86,8 +86,8 @@
           "Psychology": 21,
           "Sociology": 21
         },
-        "misc": 3,
-        "total": 371
+        "misc": 4,
+        "total": 372
       }
     },
     "community": {
@@ -109,23 +109,23 @@
       "icse-10": {
         "subjects": {
           "Featured": 6,
-          "Biology": 594,
-          "Chemistry": 605,
-          "Commercial Applications": 29,
-          "Commercial Studies": 44,
-          "Computer Applications": 194,
+          "Biology": 423,
+          "Chemistry": 493,
+          "Commercial Applications": 20,
+          "Commercial Studies": 36,
+          "Computer Applications": 136,
           "Economic Applications": 5,
-          "Economics": 94,
-          "English Language": 661,
-          "Geography": 536,
-          "Hindi": 328,
-          "History & Civics": 542,
-          "Literature in English": 633,
-          "Mathematics": 854,
-          "Physics": 590
+          "Economics": 60,
+          "English Language": 642,
+          "Geography": 509,
+          "Hindi": 264,
+          "History & Civics": 499,
+          "Literature in English": 598,
+          "Mathematics": 746,
+          "Physics": 431
         },
-        "misc": 438,
-        "total": 6153
+        "misc": 289,
+        "total": 5157
       },
       "isc-11": {
         "subjects": {
