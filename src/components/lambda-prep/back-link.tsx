@@ -6,6 +6,8 @@ interface BackLinkProps {
   /** Fallback destination, used only when this tab has no history of ours to
    * go back to (a shared/bookmarked link opened in a fresh tab). */
   to: string;
+  /** Route params for parameterized fallback destinations. */
+  params?: Record<string, string> | undefined;
   /** Search params for that fallback destination. */
   search?: Record<string, unknown>;
   label: string;
@@ -25,11 +27,12 @@ interface BackLinkProps {
  * client's on hydration (React logged a mismatch and re-rendered the tree),
  * and the href keeps middle-click/open-in-new-tab working on the fallback.
  */
-export function BackLink({ to, search = {}, label }: BackLinkProps) {
+export function BackLink({ to, params, search = {}, label }: BackLinkProps) {
   const { canGoBack, goBack } = useGoBack();
   return (
     <Link
       to={to}
+      {...(params ? { params } : {})}
       search={search}
       className="back-link"
       onClick={event => {

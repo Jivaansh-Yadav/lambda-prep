@@ -82,8 +82,8 @@ describe('library URL codec', () => {
   });
 
   it('compares two filter sets by the URL they describe', () => {
-    const a = { ...createDefaultFilters(), query: 'lens', fileKinds: ['pdf'] as const };
-    const b = { ...createDefaultFilters(), query: 'lens', fileKinds: ['pdf'] as const };
+    const a = { ...createDefaultFilters(), query: 'lens', fileKinds: ['pdf' as const] };
+    const b = { ...createDefaultFilters(), query: 'lens', fileKinds: ['pdf' as const] };
     expect(filtersDescribeSameUrl(a, { ...a, fileKinds: ['pdf'] })).toBe(true);
     expect(filtersDescribeSameUrl(b, { ...b, sortBy: 'newest' })).toBe(false);
     expect(librarySearchKey({ q: 'a', kind: ['pdf'] })).toBe('q=a&not=&mode=&scope=&kind=pdf&cat=&year=&group=&subject=&class=&src=&sort=');

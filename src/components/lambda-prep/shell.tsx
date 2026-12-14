@@ -264,7 +264,7 @@ function QuickSearch() {
                 <DoxxmarksLink
                   entry="lp"
                   board="ICSE"
-                  className="quick-search-link"
+                  className="quick-search-link quick-search-link-doxxmarks"
                   onClick={() => setOpen(false)}
                 >
                   <MonitorPlay size={15} aria-hidden="true" />
