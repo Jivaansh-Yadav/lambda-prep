@@ -2349,7 +2349,9 @@ function ManageResourcesCard() {
 
   return (
     <Card>
-      <CardContent>
+      {/* pt-6 restores the top padding CardHeader used to supply, so the
+          workflow panel's border no longer touches the card's own border. */}
+      <CardContent className="pt-6">
         {uploadError && <p className="mb-4 text-sm text-destructive">{uploadError}</p>}
 
         <DatasetWorkflowPanel
