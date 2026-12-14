@@ -8,6 +8,7 @@ import {
 import { BackLink } from '@/components/lambda-prep/back-link';
 import { DoxxmarksLink } from '@/components/lambda-prep/doxxmarks-link';
 import { SubjectHubFolders } from '@/components/lambda-prep/subject-hub-folders';
+import { TimetableHubBadge } from '@/components/lambda-prep/timetable-hub-badge';
 import { useI18n } from '@/lib/i18n';
 import { findSubjectMeta, pageHead } from '@/lib/lambda-prep';
 import {
@@ -63,6 +64,7 @@ function SubjectHubPage() {
   return (
     <main className="hub-page container">
       <BackLink to="/classes/$classId" params={{ classId: hub.classSlug }} label={classLabel} />
+      <TimetableHubBadge board={hub.board} subject={hub.subject} />
 
       <header className="hub-head">
         <h1>{hub.subject}<span className="text-primary">.</span></h1>

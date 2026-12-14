@@ -19,6 +19,9 @@ const STATIC_ENTRIES: readonly SitemapEntry[] = [
   { path: '/resources', priority: '0.9', lastmod: '2026-10-23' },
   { path: '/resources/cisce', priority: '0.7', lastmod: '2026-10-22' },
   { path: '/resources/community', priority: '0.7', lastmod: '2026-10-23' },
+  { path: '/timetables', priority: '0.9', lastmod: '2026-12-14' },
+  { path: '/timetables/icse-2027', priority: '0.9', lastmod: '2026-12-14' },
+  { path: '/timetables/isc-2027', priority: '0.9', lastmod: '2026-12-14' },
   { path: '/contribute', priority: '0.6', lastmod: '2026-10-23' },
   ...classes.map(cls => ({
     path: `/classes/${cls.slug}`,
