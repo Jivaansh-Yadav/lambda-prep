@@ -4,12 +4,14 @@ import {
   ICSE_2027_TIMETABLE,
   ISC_2027_TIMETABLE,
   TIMETABLES,
+  TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS,
   countLinkedCatalogueSubjects,
   filterTimetableEntries,
   getSubjectExamSchedule,
   getTimetableBySlug,
   getTimetableForBoard,
   getUpcomingExam,
+  shouldShowTimetableAnnouncement,
   toIstIsoDate,
 } from './timetables';
 
@@ -177,4 +179,34 @@ describe('getTimetableForBoard & getSubjectExamSchedule', () => {
     expect(getSubjectExamSchedule('ISC', 'Nonexistent Subject')).toBeNull();
   });
 });
+
+describe('shouldShowTimetableAnnouncement (weekly cooldown)', () => {
+  const baseNow = Date.UTC(2026, 11, 15, 12, 0, 0);
+
+  it('shows when never dismissed or when stored value is invalid', () => {
+    expect(shouldShowTimetableAnnouncement(null, baseNow)).toBe(true);
+    expect(shouldShowTimetableAnnouncement('', baseNow)).toBe(true);
+    expect(shouldShowTimetableAnnouncement('invalid', baseNow)).toBe(true);
+    expect(shouldShowTimetableAnnouncement('0', baseNow)).toBe(true);
+  });
+
+  it('stays hidden for less than 7 days after dismissal and reappears at 7 days', () => {
+    const dismissedAt = String(baseNow);
+    expect(shouldShowTimetableAnnouncement(dismissedAt, baseNow)).toBe(false);
+    expect(
+      shouldShowTimetableAnnouncement(dismissedAt, baseNow + TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS - 1000),
+    ).toBe(false);
+    expect(
+      shouldShowTimetableAnnouncement(dismissedAt, baseNow + TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS),
+    ).toBe(true);
+    expect(
+      shouldShowTimetableAnnouncement(dismissedAt, baseNow + TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS + 86_400_000),
+    ).toBe(true);
+  });
+
+  it('shows again for legacy permanent "1" flag so returning users switch to the weekly cadence', () => {
+    expect(shouldShowTimetableAnnouncement('1', baseNow)).toBe(true);
+  });
+});
+
 

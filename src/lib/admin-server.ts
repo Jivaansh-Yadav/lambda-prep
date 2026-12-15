@@ -38,10 +38,17 @@ import {
   listWorkflowRuns,
   getActiveWorkflowRun,
   getLatestCommit,
+  getWorkflowResourceCatalogue,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
   type LatestCommit,
 } from "./github-integration-server";
+import resourceCountsJson from "../data/resource-counts.json";
+import {
+  summarizeResourceCounts,
+  type CatalogueWorkflowRunRow,
+  type ResourceCountsSummary,
+} from "./resource-catalogue";
 import { getCloudflareIntegrationConfig } from "./cloudflare-integration-server";
 import { SITE_URL } from "./lambda-prep";
 import { resolveFileLocations } from "./resource-lookup-server";
@@ -2150,4 +2157,63 @@ export const getAdminLatestCommit = createServerFn({ method: "POST" })
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }
   });
+
+// ---------------------------------------------------------------------
+// "Resource catalogue" popup inside Manage Resources -> Update resource
+// datasets: returns per-run resource counts and sums across every type
+// (Official CISCE vs Community, ICSE 9/10, ISC 11/12, subjects, misc)
+// for each GitHub Actions run of the configured update-resources workflow.
+// ---------------------------------------------------------------------
+
+export type ResourceCatalogueHistoryResult =
+  | {
+      ok: true;
+      repo: string;
+      workflowFile: string;
+      runs: CatalogueWorkflowRunRow[];
+      localSnapshot: ResourceCountsSummary | null;
+    }
+  | {
+      ok: false;
+      reason: string;
+      localSnapshot: ResourceCountsSummary | null;
+    };
+
+export const getResourceCatalogueHistory = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const d = (data ?? {}) as { limit?: unknown };
+    const rawLimit = typeof d.limit === "number" && Number.isFinite(d.limit) ? Math.floor(d.limit) : 15;
+    return { limit: Math.min(Math.max(rawLimit, 1), 25) };
+  })
+  .handler(async ({ data }): Promise<ResourceCatalogueHistoryResult> => {
+    await requirePasscode();
+
+    const localSnapshot = summarizeResourceCounts(resourceCountsJson);
+    const config = await getGithubIntegrationConfig();
+    if (!config) {
+      return {
+        ok: false,
+        reason: "GitHub integration isn't configured yet (missing github_integration row in Neon).",
+        localSnapshot,
+      };
+    }
+
+    try {
+      const runs = await getWorkflowResourceCatalogue(config, data.limit);
+      return {
+        ok: true,
+        repo: `${config.owner}/${config.repo}`,
+        workflowFile: config.workflowFile,
+        runs,
+        localSnapshot,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : String(error),
+        localSnapshot,
+      };
+    }
+  });
+
 

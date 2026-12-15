@@ -9,6 +9,16 @@
 import { sql } from "./db";
 
 import { GITHUB_API, anonHeaders, authHeaders, githubGet } from "./github-fetch";
+import {
+  buildCatalogueRunRows,
+  isValidCommitSha,
+  matchRunToCountsCommit,
+  summarizeResourceCounts,
+  type CatalogueWorkflowRunRow,
+  type ResourceCountsCommitInfo,
+  type ResourceCountsSummary,
+  type WorkflowRunSnapshotInput,
+} from "./resource-catalogue";
 
 export { anonHeaders, authHeaders, githubGet };
 
@@ -293,3 +303,133 @@ export async function getLatestCommit(config: GithubIntegrationConfig): Promise<
     htmlUrl: json.html_url,
   };
 }
+
+const RESOURCE_COUNTS_REPO_PATH = "src/data/resource-counts.json";
+
+function decodeBase64Utf8(b64: string): string {
+  const binary = atob(b64.replace(/\s+/g, ""));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function listWorkflowRunsDetailed(
+  config: GithubIntegrationConfig,
+  limit = 15
+): Promise<WorkflowRunSnapshotInput[]> {
+  const perPage = Math.min(Math.max(Math.floor(limit), 1), 25);
+  const url =
+    `${GITHUB_API}/repos/${config.owner}/${config.repo}/actions/workflows/${config.workflowFile}/runs` +
+    `?per_page=${perPage}`;
+  const res = await githubGet(url, config.pat);
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "<unreadable>");
+    throw new Error(`Could not list workflow runs (HTTP ${res.status}): ${bodyText.slice(0, 300)}`);
+  }
+  const json = (await res.json()) as { workflow_runs?: RawRun[] };
+  return (json.workflow_runs ?? []).map((run) => ({
+    runId: run.id,
+    runNumber: run.run_number ?? 0,
+    event: run.event ?? "unknown",
+    status: run.status,
+    conclusion: run.conclusion,
+    createdAt: run.created_at,
+    updatedAt: run.updated_at ?? run.created_at,
+    headSha: run.head_sha ?? "",
+    htmlUrl: run.html_url,
+  }));
+}
+
+type RawCommitListItem = {
+  sha: string;
+  html_url?: string;
+  commit?: {
+    message?: string;
+    author?: { name?: string; date?: string };
+    committer?: { name?: string; date?: string };
+  };
+};
+
+async function listResourceCountsCommits(
+  config: GithubIntegrationConfig,
+  limit = 50
+): Promise<ResourceCountsCommitInfo[]> {
+  const perPage = Math.min(Math.max(Math.floor(limit), 1), 50);
+  const url =
+    `${GITHUB_API}/repos/${config.owner}/${config.repo}/commits` +
+    `?path=${encodeURIComponent(RESOURCE_COUNTS_REPO_PATH)}&per_page=${perPage}`;
+  const res = await githubGet(url, config.pat);
+  if (!res.ok) return [];
+  const json = (await res.json()) as unknown;
+  if (!Array.isArray(json)) return [];
+
+  return (json as RawCommitListItem[])
+    .filter((item) => typeof item?.sha === "string" && isValidCommitSha(item.sha))
+    .map((item) => ({
+      sha: item.sha,
+      date: item.commit?.committer?.date ?? item.commit?.author?.date ?? "",
+      authorName: item.commit?.author?.name ?? item.commit?.committer?.name ?? "",
+      message: (item.commit?.message ?? "").split("\n")[0] ?? "",
+      htmlUrl: item.html_url ?? "",
+    }));
+}
+
+async function fetchResourceCountsAtSha(
+  config: GithubIntegrationConfig,
+  sha: string
+): Promise<ResourceCountsSummary | null> {
+  if (!isValidCommitSha(sha)) return null;
+  const url =
+    `${GITHUB_API}/repos/${config.owner}/${config.repo}/contents/${RESOURCE_COUNTS_REPO_PATH}` +
+    `?ref=${encodeURIComponent(sha)}`;
+  const res = await githubGet(url, config.pat);
+  if (!res.ok) return null;
+  const payload = (await res.json().catch(() => null)) as
+    | { content?: string; encoding?: string }
+    | null;
+  if (!payload || typeof payload.content !== "string" || payload.encoding !== "base64") {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(decodeBase64Utf8(payload.content)) as unknown;
+    return summarizeResourceCounts(parsed);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches recent runs of the configured `update-resources.yml` workflow
+ * alongside each run's corresponding `src/data/resource-counts.json` snapshot
+ * (deduplicated by commit SHA so unchanged runs avoid duplicate API calls).
+ */
+export async function getWorkflowResourceCatalogue(
+  config: GithubIntegrationConfig,
+  limit = 15
+): Promise<CatalogueWorkflowRunRow[]> {
+  const [runs, commits] = await Promise.all([
+    listWorkflowRunsDetailed(config, limit),
+    listResourceCountsCommits(config, 50),
+  ]);
+
+  const uniqueShas = new Set<string>();
+  for (const run of runs) {
+    const matched = matchRunToCountsCommit(run, commits);
+    if (matched?.snapshotSha && isValidCommitSha(matched.snapshotSha)) {
+      uniqueShas.add(matched.snapshotSha);
+    }
+  }
+
+  const snapshotsBySha = new Map<string, ResourceCountsSummary | null>();
+  await Promise.all(
+    Array.from(uniqueShas).map(async (sha) => {
+      const summary = await fetchResourceCountsAtSha(config, sha).catch(() => null);
+      snapshotsBySha.set(sha, summary);
+    })
+  );
+
+  return buildCatalogueRunRows(runs, commits, snapshotsBySha);
+}
+

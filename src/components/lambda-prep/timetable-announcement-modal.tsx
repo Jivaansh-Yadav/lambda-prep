@@ -9,6 +9,7 @@ import {
   ISC_2027_TIMETABLE,
   TIMETABLE_ANNOUNCEMENT_STORAGE_KEY,
   getUpcomingExam,
+  shouldShowTimetableAnnouncement,
   type ExamTimetable,
   type UpcomingExamInfo,
 } from '@/lib/timetables';
@@ -101,20 +102,22 @@ export function TimetableAnnouncementModal() {
       setOpen(false);
       return;
     }
+    const nowDate = new Date();
     try {
-      const dismissed = window.localStorage.getItem(TIMETABLE_ANNOUNCEMENT_STORAGE_KEY);
-      if (dismissed === '1') return;
+      const stored = window.localStorage.getItem(TIMETABLE_ANNOUNCEMENT_STORAGE_KEY);
+      if (!shouldShowTimetableAnnouncement(stored, nowDate.getTime())) return;
     } catch {
       // Storage unavailable (private browsing restrictions) — still show once per mount.
     }
-    setNow(new Date());
+    setNow(nowDate);
     setOpen(true);
   }, [isSuppressedRoute]);
 
   function dismiss() {
     setOpen(false);
     try {
-      window.localStorage.setItem(TIMETABLE_ANNOUNCEMENT_STORAGE_KEY, '1');
+      // Store epoch ms so the popup reappears once 7 days have elapsed.
+      window.localStorage.setItem(TIMETABLE_ANNOUNCEMENT_STORAGE_KEY, String(Date.now()));
     } catch {
       // Ignore storage write errors.
     }

@@ -35,6 +35,7 @@ import {
   GitCommit,
   HeartHandshake,
   Info,
+  Layers,
   Link2,
   Loader2,
   Mail,
@@ -51,6 +52,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { ResourceCatalogueModal } from '@/components/lambda-prep/resource-catalogue-modal';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -1818,6 +1820,7 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [triggering, setTriggering] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [catalogueOpen, setCatalogueOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const finishedRunRef = useRef<number | null>(null);
@@ -1949,7 +1952,17 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
         <div>
           <p className="text-sm font-medium text-foreground">Update resource datasets</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setCatalogueOpen(true)}
+            className="whitespace-nowrap"
+            title="View per-run resource counts and sums from the update-resources workflow"
+          >
+            <Layers size={14} />
+            Resource catalogue
+          </Button>
           <Button variant="outline" size="sm" onClick={() => void loadOverview()} disabled={loadingOverview}>
             {loadingOverview ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             Status
@@ -2121,6 +2134,8 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
           </div>
         </div>
       )}
+
+      <ResourceCatalogueModal open={catalogueOpen} onClose={() => setCatalogueOpen(false)} />
     </div>
   );
 }
