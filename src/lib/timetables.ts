@@ -23,6 +23,8 @@ export const OFFICIAL_TIMETABLE_PDF_URLS: Record<TimetableSlug, string> = {
 };
 
 export const TIMETABLE_ANNOUNCEMENT_STORAGE_KEY = 'lambda-prep-timetables-2027-dismissed';
+/** Re-show the 2027 timetables announcement popup once per week (7 days) after dismissal. */
+export const TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface TimetableSubjectItem {
   /** Official subject / paper label as published by CISCE. */
@@ -1500,4 +1502,20 @@ export function getSubjectExamSchedule(
   }
   return null;
 }
+
+/**
+ * Returns true when the 2027 timetable announcement popup should be shown
+ * again — either on first visit, or once at least 7 days
+ * (`TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS`) have elapsed since the user closed it.
+ */
+export function shouldShowTimetableAnnouncement(
+  storedDismissedAt: string | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!storedDismissedAt) return true;
+  const dismissedAt = Number(storedDismissedAt);
+  if (!Number.isFinite(dismissedAt) || dismissedAt <= 0) return true;
+  return nowMs - dismissedAt >= TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS;
+}
+
 
