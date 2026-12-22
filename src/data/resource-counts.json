@@ -1,5 +1,5 @@
 {
-  "grandTotal": 6888,
+  "grandTotal": 6920,
   "bySource": {
     "cisce": {
       "icse-9": {
@@ -24,23 +24,23 @@
       },
       "icse-10": {
         "subjects": {
-          "Biology": 28,
-          "Chemistry": 29,
-          "Commercial Applications": 20,
-          "Commercial Studies": 19,
-          "Computer Applications": 27,
-          "Economic Applications": 16,
-          "Economics": 21,
-          "English Language": 32,
-          "Literature in English": 22,
-          "Geography": 30,
-          "Hindi": 22,
-          "History & Civics": 28,
-          "Mathematics": 30,
-          "Physics": 29
+          "Biology": 29,
+          "Chemistry": 30,
+          "Commercial Applications": 21,
+          "Commercial Studies": 20,
+          "Computer Applications": 28,
+          "Economic Applications": 17,
+          "Economics": 22,
+          "English Language": 33,
+          "Literature in English": 23,
+          "Geography": 31,
+          "Hindi": 23,
+          "History & Civics": 29,
+          "Mathematics": 31,
+          "Physics": 30
         },
         "misc": 3,
-        "total": 356
+        "total": 370
       },
       "isc-11": {
         "subjects": {
@@ -66,28 +66,28 @@
       },
       "isc-12": {
         "subjects": {
-          "Accountancy": 23,
-          "Biology": 22,
-          "Business Studies": 20,
-          "Chemistry": 22,
-          "Commerce": 23,
-          "Computer Science": 21,
-          "Economics": 21,
-          "English Language": 23,
+          "Accountancy": 24,
+          "Biology": 23,
+          "Business Studies": 21,
+          "Chemistry": 23,
+          "Commerce": 24,
+          "Computer Science": 22,
+          "Economics": 22,
+          "English Language": 24,
           "Environmental Science": 1,
-          "Geography": 22,
-          "Hindi": 17,
-          "History": 22,
-          "Home Science": 3,
-          "Literature in English": 18,
-          "Mathematics": 24,
-          "Physics": 23,
-          "Political Science": 21,
-          "Psychology": 21,
-          "Sociology": 21
+          "Geography": 23,
+          "Hindi": 18,
+          "History": 23,
+          "Home Science": 4,
+          "Literature in English": 19,
+          "Mathematics": 25,
+          "Physics": 24,
+          "Political Science": 22,
+          "Psychology": 22,
+          "Sociology": 22
         },
         "misc": 4,
-        "total": 372
+        "total": 390
       }
     },
     "community": {
