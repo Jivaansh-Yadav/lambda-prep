@@ -57,6 +57,7 @@
     "@videojs/core": "10.1.0",
     "@videojs/hlsjs-video": "10.1.0",
     "@videojs/react": "10.1.0",
+    "bun": "^1.5.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
