@@ -56,9 +56,11 @@ describe("admin analytics ranges", () => {
 describe("analytics windows", () => {
   it("offers the fixed windows plus all time and a custom span", () => {
     for (const range of ADMIN_RANGES) expect(ANALYTICS_RANGES).toContain(range);
+    expect(ANALYTICS_RANGES).toContain("today");
     expect(ANALYTICS_RANGES).toContain("all");
     expect(ANALYTICS_RANGES).toContain("custom");
     for (const range of ANALYTICS_RANGES) expect(ANALYTICS_RANGE_OPTION_LABEL[range]).toBeTruthy();
+    expect(isAnalyticsRange("today")).toBe(true);
     expect(isAnalyticsRange("all")).toBe(true);
     expect(isAnalyticsRange("custom")).toBe(true);
     expect(isAnalyticsRange("90d")).toBe(false);
@@ -72,6 +74,13 @@ describe("analytics windows", () => {
     expect(day.cacheKey).toBe("7d");
 
     expect(resolveAnalyticsWindow("24h", undefined, undefined, NOW).bucket).toBe("hour");
+
+    // NOW is 2026-11-24 12:00 UTC = 17:30 IST -> midnight IST is 2026-11-23T18:30:00.000Z.
+    const today = resolveAnalyticsWindow("today", undefined, undefined, NOW);
+    expect(today.since.toISOString()).toBe("2026-11-23T18:30:00.000Z");
+    expect(today.until.toISOString()).toBe(new Date(NOW).toISOString());
+    expect(today.bucket).toBe("hour");
+    expect(today.cacheKey).toBe("today");
   });
 
   it("bounds all time by Cloudflare's retention floor", () => {
@@ -105,6 +114,7 @@ describe("analytics windows", () => {
   });
 
   it("spells a custom span out in its heading label", () => {
+    expect(analyticsRangeLabel("today")).toBe("today");
     expect(analyticsRangeLabel("30d")).toBe("last 30 days");
     expect(analyticsRangeLabel("all")).toBe("all time");
     expect(analyticsRangeLabel("custom", "2026-11-03", "2026-11-17")).toBe("3 Nov 2026 – 17 Nov 2026");
@@ -112,6 +122,7 @@ describe("analytics windows", () => {
   });
 
   it("keeps the KPI card title short enough not to wrap", () => {
+    expect(analyticsRangeShortLabel("today")).toBe("today");
     expect(analyticsRangeShortLabel("30d")).toBe("30d");
     expect(analyticsRangeShortLabel("all")).toBe("all time");
     expect(analyticsRangeShortLabel("custom", "2026-11-03", "2026-11-17")).toBe("3 Nov – 17 Nov");
@@ -126,6 +137,7 @@ describe("analytics day bounds", () => {
     analyticsDayBounds(range, resolveAnalyticsWindow(range, from, to, NOW), from, to);
 
   it("keeps a fixed window on whole days ending today", () => {
+    expect(bounds("today")).toEqual({ from: "2026-11-24", to: "2026-11-24" });
     expect(bounds("24h")).toEqual({ from: "2026-11-24", to: "2026-11-24" });
     expect(bounds("7d")).toEqual({ from: "2026-11-18", to: "2026-11-24" });
     expect(bounds("30d")).toEqual({ from: "2026-10-26", to: "2026-11-24" });

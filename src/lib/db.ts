@@ -26,11 +26,14 @@ export interface D1Database {
   batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
 }
 
-export type D1Env = { DB?: D1Database | null | undefined };
+export type D1Env = {
+  DB?: D1Database | null | undefined;
+  [key: string]: unknown;
+};
 
 // Request-scoped storage populated in src/server.ts from Cloudflare's `fetch(req, env, ctx)`.
 // TanStack Start server functions don't receive `env` directly, so this lets
-// `getDb()` read the bound D1 database safely per request under nodejs_compat.
+// `getDb()` and `getEnvVar()` read bindings and secrets safely per request under nodejs_compat.
 const dbEnvStorage = new AsyncLocalStorage<D1Env>();
 
 function isD1Database(value: unknown): value is D1Database {
@@ -44,7 +47,7 @@ function isD1Database(value: unknown): value is D1Database {
 
 /**
  * Runs a request handler with the Cloudflare environment bound so server
- * functions calling `getDb()` can access `env.DB`.
+ * functions calling `getDb()` or `getEnvVar()` can access bindings and secrets.
  */
 export function runWithDbEnv<T>(env: unknown, fn: () => T): T {
   const candidate =
@@ -62,9 +65,35 @@ export function getDb(env?: D1Env): D1Database | null {
   return isD1Database(db) ? db : null;
 }
 
+/**
+ * Reads a runtime environment variable or secret from the request-scoped
+ * Cloudflare `env` binding first, falling back to `process.env` for Node/Vitest.
+ * Must be called at request time rather than module top-level because Workers
+ * only expose secrets inside `fetch(request, env, ctx)`.
+ */
+export function getEnvVar(name: string): string | undefined {
+  const store = dbEnvStorage.getStore();
+  if (store && Object.prototype.hasOwnProperty.call(store, name)) {
+    const value = store[name];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  if (typeof process !== "undefined" && process.env) {
+    const value = process.env[name];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return undefined;
+}
+
 /** Canonical ISO-8601 UTC timestamp string matching D1's schema default. */
 export function nowIso(date: Date = new Date()): string {
   return date.toISOString();
+}
+
+/** UTC hour bucket key ('YYYY-MM-DDTHH:00:00.000Z') for rolling 24h view rollups. */
+export function hourBucketIso(date: Date = new Date()): string {
+  const bucket = new Date(date.getTime());
+  bucket.setUTCMinutes(0, 0, 0);
+  return bucket.toISOString();
 }
 
 const IST_DAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
@@ -135,7 +164,7 @@ export function parseJsonColumn<T>(value: unknown): T | null {
 }
 
 const CACHE_RANGE_PATTERN =
-  /^(24h|7d|14d|30d|90d|365d|all|custom:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}(:(hour|day))?)$/;
+  /^(24h|today|7d|14d|30d|90d|365d|all|custom:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}(:(hour|day))?)$/;
 
 /**
  * Validates cache keys for `cloudflare_analytics_cache` and

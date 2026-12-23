@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { chunkArray, daysAgoIST, getDb, nowIso, placeholders, todayIST } from "./db";
+import { chunkArray, daysAgoIST, getDb, hourBucketIso, nowIso, placeholders, todayIST } from "./db";
 import { parseFileIdBatch } from "./file-id-batch";
 import { resolveFileMetadata } from "./resource-lookup-server";
 import { RateLimiter } from "./rate-limit";
@@ -88,8 +88,10 @@ export const recordResourceView = createServerFn({ method: "POST" })
       return { count: await readViewCount(data.fileId) };
     }
 
-    const now = nowIso();
-    const day = todayIST();
+    const nowDate = new Date();
+    const now = nowIso(nowDate);
+    const day = todayIST(nowDate);
+    const hour = hourBucketIso(nowDate);
     const upsertLifetime = db
       .prepare(
         `INSERT INTO resource_views (file_id, view_count, last_viewed_at)
@@ -110,20 +112,37 @@ export const recordResourceView = createServerFn({ method: "POST" })
            file_name = COALESCE(excluded.file_name, resource_daily_views.file_name)`
       )
       .bind(data.fileId, day, metadata.classSlug, metadata.subject, metadata.source, metadata.name);
+    const upsertHourly = db
+      .prepare(
+        `INSERT INTO resource_hourly_views (file_id, hour, view_count)
+         VALUES (?, ?, 1)
+         ON CONFLICT (file_id, hour) DO UPDATE SET view_count = resource_hourly_views.view_count + 1`
+      )
+      .bind(data.fileId, hour);
 
     try {
-      const [viewsResult] = await db.batch<{ view_count: number }>([upsertLifetime, upsertDaily]);
+      const [viewsResult] = await db.batch<{ view_count: number }>([
+        upsertLifetime,
+        upsertDaily,
+        upsertHourly,
+      ]);
       return { count: Number(viewsResult?.results[0]?.view_count ?? 0) };
     } catch (error) {
-      // Trending is a nice-to-have; fall back to recording the lifetime counter alone
-      // if the daily bucket write fails unexpectedly.
-      console.error("[resource-views] batch write failed, retrying lifetime view only", error);
+      // Fallback if resource_hourly_views hasn't been created in D1 yet.
       try {
-        const row = await upsertLifetime.first<{ view_count: number }>();
-        return { count: Number(row?.view_count ?? 0) };
-      } catch (fallbackError) {
-        console.error("[resource-views] failed to record view", fallbackError);
-        return { count: 0 };
+        const [viewsResult] = await db.batch<{ view_count: number }>([upsertLifetime, upsertDaily]);
+        return { count: Number(viewsResult?.results[0]?.view_count ?? 0) };
+      } catch (dailyError) {
+        // Trending is a nice-to-have; fall back to recording the lifetime counter alone
+        // if the daily bucket write fails unexpectedly.
+        console.error("[resource-views] batch write failed, retrying lifetime view only", error, dailyError);
+        try {
+          const row = await upsertLifetime.first<{ view_count: number }>();
+          return { count: Number(row?.view_count ?? 0) };
+        } catch (fallbackError) {
+          console.error("[resource-views] failed to record view", fallbackError);
+          return { count: 0 };
+        }
       }
     }
   });

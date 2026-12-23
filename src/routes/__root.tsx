@@ -299,7 +299,7 @@ function RootShell({ children }: { children: ReactNode }) {
              (script) and cloudflareinsights.com (beacon POST) are allowlisted
              in the CSP in src/server.ts. */
           <script
-            type="module"
+            defer
             src="https://static.cloudflareinsights.com/beacon.min.js"
             data-cf-beacon={JSON.stringify({ token: CF_BEACON_TOKEN })}
           ></script>

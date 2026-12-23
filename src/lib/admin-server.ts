@@ -1,5 +1,5 @@
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start";
-import { getDb, isValidCacheRange, nowIso, parseJsonColumn } from "./db";
+import { getDb, getEnvVar, hourBucketIso, isValidCacheRange, nowIso, parseJsonColumn, todayIST } from "./db";
 import {
   ADMIN_DEFAULT_RANGE,
   ADMIN_RANGES,
@@ -63,16 +63,20 @@ import { formatRetryAfter } from "./rate-limit";
 // No fallback default: an unset ADMIN_PASSCODE must disable admin access
 // entirely rather than silently accepting a hardcoded, publicly-visible
 // value. See GH issue #7.
-const ADMIN_PASSCODE = process.env["ADMIN_PASSCODE"];
+//
+// Read per request via getEnvVar() instead of caching at module top-level:
+// Cloudflare Workers/Pages inject secrets onto the per-request `env` object
+// rather than populating `process.env` during module evaluation.
+function getAdminPasscode(): string | undefined {
+  return getEnvVar("ADMIN_PASSCODE");
+}
+
 // Signs the admin session cookie (see admin-session.ts). A dedicated var is
 // preferable so rotating passcodes does not invalidate live sessions, but
 // falling back to the passcode keeps existing deployments working and means
 // rotating the passcode always invalidates every session.
-const ADMIN_SESSION_SECRET = process.env["ADMIN_SESSION_SECRET"] || ADMIN_PASSCODE;
-if (!ADMIN_PASSCODE) {
-  console.warn(
-    "[admin] ADMIN_PASSCODE is not set — the admin panel will reject every passcode until it's configured."
-  );
+function getAdminSessionSecret(): string | undefined {
+  return getEnvVar("ADMIN_SESSION_SECRET") || getAdminPasscode();
 }
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -153,12 +157,16 @@ function verifyPasscode(passcode: string): { ok: boolean; lockedOutMs?: number }
   if (lock.locked) {
     return { ok: false, lockedOutMs: lock.retryAfterMs };
   }
-  if (!ADMIN_PASSCODE) {
+  const adminPasscode = getAdminPasscode();
+  if (!adminPasscode) {
+    console.warn(
+      "[admin] ADMIN_PASSCODE is not set — the admin panel will reject every passcode until it's configured."
+    );
     return { ok: false };
   }
   // Constant-time: `===` short-circuits on the first differing byte, which
   // leaks how much of a guess was correct to anyone who can time the request.
-  if (constantTimeEquals(passcode, ADMIN_PASSCODE)) {
+  if (constantTimeEquals(passcode, adminPasscode)) {
     recordSuccess(ip);
     return { ok: true };
   }
@@ -169,15 +177,17 @@ function verifyPasscode(passcode: string): { ok: boolean; lockedOutMs?: number }
 export const requirePasscode = createServerOnlyFn(async () => {
   // Cookie only. The passcode is accepted in exactly one place —
   // checkAdminPasscode — and exchanged there for this cookie (GH #3).
-  if (ADMIN_SESSION_SECRET && (await hasAdminSession(ADMIN_SESSION_SECRET))) return;
+  const secret = getAdminSessionSecret();
+  if (secret && (await hasAdminSession(secret))) return;
   throw new Error("Unauthorized");
 });
 
 
 /** True when this browser already holds a valid admin session cookie. */
 export const getAdminSession = createServerFn({ method: "GET" }).handler(async () => {
-  if (!ADMIN_SESSION_SECRET) return { authenticated: false };
-  return { authenticated: await hasAdminSession(ADMIN_SESSION_SECRET) };
+  const secret = getAdminSessionSecret();
+  if (!secret) return { authenticated: false };
+  return { authenticated: await hasAdminSession(secret) };
 });
 
 /** Locks the panel on this browser without waiting for the TTL to expire. */
@@ -442,7 +452,8 @@ export const checkAdminPasscode = createServerFn({ method: "POST" })
     if (!result.ok) return { ok: false as const };
     // Exchange the passcode for an HttpOnly session cookie here: this is the
     // last request that has to carry the secret (GH issue #3).
-    if (ADMIN_SESSION_SECRET) await setAdminSessionCookie(ADMIN_SESSION_SECRET);
+    const secret = getAdminSessionSecret();
+    if (secret) await setAdminSessionCookie(secret);
     return { ok: true as const };
   });
 
@@ -1935,19 +1946,58 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         )
         .bind(since, until, COMMENT_ROW_LIMIT)
         .all<{ id: number; file_id: string; body: string; created_at: string }>();
-      // Day buckets, not timestamps: the window is rounded to the IST days it
-      // covers, which is the zone the write path files a view under (see
-      // views-server.ts). `days.to` is inclusive.
-      const viewResult = await db
-        .prepare(
-          `SELECT file_id, SUM(view_count) AS view_count, MAX(day) AS last_day
-           FROM resource_daily_views
-           WHERE day >= ? AND day <= ?
-           GROUP BY file_id
-           ORDER BY view_count DESC, last_day DESC`
-        )
-        .bind(days.from, days.to)
-        .all<{ file_id: string; view_count: number; last_day: string }>();
+      // Rolling 24h uses hourly UTC buckets so it matches ratings/comments/shares
+      // instead of resetting at midnight IST. "today" and multi-day ranges use
+      // `resource_daily_views` IST day buckets.
+      let viewRows: Array<{ file_id: string; view_count: number; last_day: string }>;
+      if (data.range === "24h") {
+        const sinceHour = hourBucketIso(data.window.since);
+        const untilHour = hourBucketIso(data.window.until);
+        try {
+          const hourlyResult = await db
+            .prepare(
+              `SELECT file_id, SUM(view_count) AS view_count, MAX(hour) AS last_hour
+               FROM resource_hourly_views
+               WHERE hour >= ? AND hour <= ?
+               GROUP BY file_id
+               ORDER BY view_count DESC, last_hour DESC`
+            )
+            .bind(sinceHour, untilHour)
+            .all<{ file_id: string; view_count: number; last_hour: string }>();
+          viewRows = hourlyResult.results.map((r) => ({
+            file_id: r.file_id,
+            view_count: Number(r.view_count),
+            last_day: todayIST(new Date(r.last_hour)),
+          }));
+        } catch (hourlyError) {
+          if (!/no such table/i.test(hourlyError instanceof Error ? hourlyError.message : String(hourlyError))) {
+            throw hourlyError;
+          }
+          const fallbackResult = await db
+            .prepare(
+              `SELECT file_id, SUM(view_count) AS view_count, MAX(day) AS last_day
+               FROM resource_daily_views
+               WHERE day >= ? AND day <= ?
+               GROUP BY file_id
+               ORDER BY view_count DESC, last_day DESC`
+            )
+            .bind(days.from, days.to)
+            .all<{ file_id: string; view_count: number; last_day: string }>();
+          viewRows = fallbackResult.results;
+        }
+      } else {
+        const viewResult = await db
+          .prepare(
+            `SELECT file_id, SUM(view_count) AS view_count, MAX(day) AS last_day
+             FROM resource_daily_views
+             WHERE day >= ? AND day <= ?
+             GROUP BY file_id
+             ORDER BY view_count DESC, last_day DESC`
+          )
+          .bind(days.from, days.to)
+          .all<{ file_id: string; view_count: number; last_day: string }>();
+        viewRows = viewResult.results;
+      }
       // `resource_views` is the all-time counter and the only table that keeps
       // an exact moment per file (`last_viewed_at`, written on every view).
       const allTimeViewResult = await db
@@ -1975,7 +2025,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       const allFileIds = new Set<string>();
       for (const r of ratingResult.results) allFileIds.add(r.file_id);
       for (const r of commentResult.results) allFileIds.add(r.file_id);
-      for (const r of viewResult.results) allFileIds.add(r.file_id);
+      for (const r of viewRows) allFileIds.add(r.file_id);
       for (const r of shareResult.results) allFileIds.add(r.file_id);
       const locations = await resolveFileLocations([...allFileIds]);
       const locate = (fileId: string) => locations.get(fileId) ?? { name: "Unknown file", classLabel: "Unknown class" };
@@ -2000,7 +2050,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         createdAt: r.created_at,
       }));
 
-      const views: AdminViewRow[] = viewResult.results.map((r) => ({
+      const views: AdminViewRow[] = viewRows.map((r) => ({
         fileId: r.file_id,
         fileName: locate(r.file_id).name,
         classLabel: locate(r.file_id).classLabel,

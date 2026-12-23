@@ -58,7 +58,7 @@ export const ADMIN_RANGE_LABEL: Record<AdminRange, string> = {
 // both the Cloudflare queries and the database-backed Activity tables read
 // the window from it.
 
-export const ANALYTICS_RANGES = ["24h", "7d", "14d", "30d", "all", "custom"] as const;
+export const ANALYTICS_RANGES = ["24h", "today", "7d", "14d", "30d", "all", "custom"] as const;
 export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
 
 export function isAnalyticsRange(value: unknown): value is AnalyticsRange {
@@ -74,6 +74,7 @@ export const ANALYTICS_MAX_AGE_DAYS = 180;
  * ("Traffic — last 30 days"), which is wrong inside a dropdown. */
 export const ANALYTICS_RANGE_OPTION_LABEL: Record<AnalyticsRange, string> = {
   "24h": "Last 24 hours",
+  today: "Today",
   "7d": "Last 7 days",
   "14d": "Last 14 days",
   "30d": "Last 30 days",
@@ -116,6 +117,16 @@ export function resolveAnalyticsWindow(
   to?: string,
   now: number = Date.now()
 ): AnalyticsWindow {
+  if (range === "today") {
+    const start = startOfIstDay(now);
+    return {
+      since: start,
+      until: new Date(Math.max(now, start.getTime() + 1000)),
+      bucket: "hour",
+      cacheKey: "today",
+    };
+  }
+
   if (range === "all") {
     return {
       since: new Date(now - ANALYTICS_MAX_AGE_DAYS * DAY_MS),
@@ -159,6 +170,7 @@ export function resolveAnalyticsWindow(
 /** Compact label for a KPI card title ("Page loads (all time)", "Page loads
  * (27 Oct – 25 Nov)") where the full sentence would wrap the card. */
 export function analyticsRangeShortLabel(range: AnalyticsRange, from?: string, to?: string): string {
+  if (range === "today") return "today";
   if (range === "all") return "all time";
   if (range !== "custom") return range;
   if (!from || !to) return "custom";
@@ -178,6 +190,7 @@ export function analyticsRangeShortLabel(range: AnalyticsRange, from?: string, t
  * describes: the fixed windows keep their ADMIN_RANGE_LABEL phrasing and a
  * custom span is spelled out as its two dates. */
 export function analyticsRangeLabel(range: AnalyticsRange, from?: string, to?: string): string {
+  if (range === "today") return "today";
   if (range === "all") return "all time";
   if (range !== "custom") return ADMIN_RANGE_LABEL[range];
   if (!from || !to) return "the selected dates";
@@ -218,6 +231,10 @@ export function analyticsDayBounds(
     const today = istDay(window.until.getTime());
     return { from: from ?? today, to: !to || to > today ? today : to };
   }
+  if (range === "today") {
+    const today = istDay(window.since.getTime());
+    return { from: today, to: today };
+  }
   const lastDay = istDay(window.until.getTime() - 1);
   if (range === "all") return { from: istDay(window.since.getTime()), to: lastDay };
   const [y, m, d] = lastDay.split("-").map(Number);
@@ -225,6 +242,12 @@ export function analyticsDayBounds(
     .toISOString()
     .slice(0, 10);
   return { from: firstDay, to: lastDay };
+}
+
+/** Midnight IST of the day containing `instant`, returned as a UTC Date. */
+function startOfIstDay(instant: number): Date {
+  const day = istDay(instant);
+  return new Date(Date.parse(`${day}T00:00:00.000+05:30`));
 }
 
 /** An instant as the IST calendar day it falls on. Built from parts rather

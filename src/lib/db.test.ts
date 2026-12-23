@@ -4,6 +4,8 @@ import {
   chunkArray,
   daysAgoIST,
   getDb,
+  getEnvVar,
+  hourBucketIso,
   isValidCacheRange,
   nowIso,
   parseJsonColumn,
@@ -60,6 +62,25 @@ describe("db helpers", () => {
     expect(getDb()).toBeNull();
   });
 
+  it("reads runtime secrets from request-scoped Cloudflare env before process.env", () => {
+    const key = "__TEST_LP_ENV_VAR__";
+    const previous = process.env[key];
+    process.env[key] = "node-value";
+    try {
+      expect(getEnvVar(key)).toBe("node-value");
+      runWithDbEnv({ [key]: "worker-secret" }, () => {
+        expect(getEnvVar(key)).toBe("worker-secret");
+      });
+      runWithDbEnv({ [key]: "" }, () => {
+        // Empty binding falls back to process.env rather than hiding a configured value.
+        expect(getEnvVar(key)).toBe("node-value");
+      });
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  });
+
   it("formats IST dates accurately across UTC midnight rollover", () => {
     // 2026-12-22 18:29:59Z -> 2026-12-22 23:59:59 IST
     expect(todayIST(new Date("2026-12-22T18:29:59.000Z"))).toBe("2026-12-22");
@@ -69,8 +90,9 @@ describe("db helpers", () => {
     expect(daysAgoIST(7, new Date("2026-12-22T19:00:00.000Z"))).toBe("2026-12-16");
   });
 
-  it("emits canonical ISO-8601 UTC timestamps", () => {
+  it("emits canonical ISO-8601 UTC timestamps and hour buckets", () => {
     expect(nowIso(new Date("2026-12-23T03:30:00.123Z"))).toBe("2026-12-23T03:30:00.123Z");
+    expect(hourBucketIso(new Date("2026-12-23T03:47:19.876Z"))).toBe("2026-12-23T03:00:00.000Z");
   });
 
   it("chunks arrays safely under D1's 100 bound-parameter limit", () => {
@@ -100,6 +122,7 @@ describe("db helpers", () => {
 
   it("validates cache range keys matching admin-ranges.ts and the replaced Postgres CHECK", () => {
     expect(isValidCacheRange("24h")).toBe(true);
+    expect(isValidCacheRange("today")).toBe(true);
     expect(isValidCacheRange("7d")).toBe(true);
     expect(isValidCacheRange("14d")).toBe(true);
     expect(isValidCacheRange("30d")).toBe(true);

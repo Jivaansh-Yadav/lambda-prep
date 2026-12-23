@@ -2846,8 +2846,8 @@ function ResourceStatsCard() {
           </Button>
           <CardInfo title="Activity">
             <InfoNote lead="Counting files with activity in the selected window.">
-              Views come from IST day buckets, so the window is rounded to whole days — 24h means today so
-              far, not the last twenty-four hours.
+              Last 24 hours uses rolling hourly buckets so views match ratings, comments, and shares across
+              midnight. Today filters strictly to the current IST calendar day (since midnight IST).
             </InfoNote>
             <InfoNote lead="Shares keep a running total only.">
               Their count is therefore all-time, while the window decides which files are listed. Ratings,
@@ -2896,7 +2896,7 @@ function ResourceStatsCard() {
 
         {state?.configured && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Window: {rangeLabel} · day-bucketed.
+            Window: {rangeLabel} · {range === '24h' ? 'rolling hourly buckets' : 'IST day buckets'}.
           </p>
         )}
       </CardContent>

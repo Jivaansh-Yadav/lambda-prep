@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS resource_daily_views (
   PRIMARY KEY (file_id, day)
 );
 
+CREATE TABLE IF NOT EXISTS resource_hourly_views (
+  file_id TEXT NOT NULL,
+  hour TEXT NOT NULL, -- UTC hour bucket 'YYYY-MM-DDTHH:00:00.000Z'
+  view_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (file_id, hour)
+);
+
 CREATE TABLE IF NOT EXISTS resource_shares (
   file_id TEXT PRIMARY KEY,
   share_count INTEGER NOT NULL DEFAULT 0,
@@ -165,6 +172,9 @@ CREATE INDEX IF NOT EXISTS resource_contributions_status_idx
 
 CREATE INDEX IF NOT EXISTS resource_daily_views_day_class_idx
   ON resource_daily_views (day, class_slug, view_count DESC);
+
+CREATE INDEX IF NOT EXISTS resource_hourly_views_hour_idx
+  ON resource_hourly_views (hour, view_count DESC);
 
 CREATE INDEX IF NOT EXISTS resource_ratings_file_id_idx
   ON resource_ratings (file_id);
