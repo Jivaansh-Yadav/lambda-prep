@@ -14,10 +14,15 @@ import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ContributeRouteImport } from './routes/contribute'
 import { Route as ResourcesRouteImport } from './routes/resources'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
+import { Route as TimetablesRouteImport } from './routes/timetables'
 import { Route as ClassesClassIdRouteImport } from './routes/classes.$classId'
 import { Route as ResourcesIndexRouteImport } from './routes/resources.index'
 import { Route as ResourcesCisceRouteImport } from './routes/resources.cisce'
 import { Route as ResourcesCommunityRouteImport } from './routes/resources.community'
+import { Route as TimetablesIndexRouteImport } from './routes/timetables.index'
+import { Route as TimetablesExamSlugRouteImport } from './routes/timetables.$examSlug'
+import { Route as ClassesClassIdIndexRouteImport } from './routes/classes.$classId.index'
+import { Route as ClassesClassIdSubjectSlugRouteImport } from './routes/classes.$classId.$subjectSlug'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -44,6 +49,11 @@ const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
   path: '/sitemap.xml',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TimetablesRoute = TimetablesRouteImport.update({
+  id: '/timetables',
+  path: '/timetables',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ClassesClassIdRoute = ClassesClassIdRouteImport.update({
   id: '/classes/$classId',
   path: '/classes/$classId',
@@ -64,6 +74,27 @@ const ResourcesCommunityRoute = ResourcesCommunityRouteImport.update({
   path: '/community',
   getParentRoute: () => ResourcesRoute,
 } as any)
+const TimetablesIndexRoute = TimetablesIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => TimetablesRoute,
+} as any)
+const TimetablesExamSlugRoute = TimetablesExamSlugRouteImport.update({
+  id: '/$examSlug',
+  path: '/$examSlug',
+  getParentRoute: () => TimetablesRoute,
+} as any)
+const ClassesClassIdIndexRoute = ClassesClassIdIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ClassesClassIdRoute,
+} as any)
+const ClassesClassIdSubjectSlugRoute =
+  ClassesClassIdSubjectSlugRouteImport.update({
+    id: '/$subjectSlug',
+    path: '/$subjectSlug',
+    getParentRoute: () => ClassesClassIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -71,20 +102,28 @@ export interface FileRoutesByFullPath {
   '/contribute': typeof ContributeRoute
   '/resources': typeof ResourcesRouteWithChildren
   '/sitemap.xml': typeof SitemapDotxmlRoute
-  '/classes/$classId': typeof ClassesClassIdRoute
+  '/timetables': typeof TimetablesRouteWithChildren
+  '/classes/$classId': typeof ClassesClassIdRouteWithChildren
   '/resources/cisce': typeof ResourcesCisceRoute
   '/resources/community': typeof ResourcesCommunityRoute
+  '/timetables/$examSlug': typeof TimetablesExamSlugRoute
   '/resources/': typeof ResourcesIndexRoute
+  '/timetables/': typeof TimetablesIndexRoute
+  '/classes/$classId/$subjectSlug': typeof ClassesClassIdSubjectSlugRoute
+  '/classes/$classId/': typeof ClassesClassIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/contribute': typeof ContributeRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
-  '/classes/$classId': typeof ClassesClassIdRoute
   '/resources/cisce': typeof ResourcesCisceRoute
   '/resources/community': typeof ResourcesCommunityRoute
+  '/timetables/$examSlug': typeof TimetablesExamSlugRoute
   '/resources': typeof ResourcesIndexRoute
+  '/timetables': typeof TimetablesIndexRoute
+  '/classes/$classId/$subjectSlug': typeof ClassesClassIdSubjectSlugRoute
+  '/classes/$classId': typeof ClassesClassIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -93,10 +132,15 @@ export interface FileRoutesById {
   '/contribute': typeof ContributeRoute
   '/resources': typeof ResourcesRouteWithChildren
   '/sitemap.xml': typeof SitemapDotxmlRoute
-  '/classes/$classId': typeof ClassesClassIdRoute
+  '/timetables': typeof TimetablesRouteWithChildren
+  '/classes/$classId': typeof ClassesClassIdRouteWithChildren
   '/resources/cisce': typeof ResourcesCisceRoute
   '/resources/community': typeof ResourcesCommunityRoute
+  '/timetables/$examSlug': typeof TimetablesExamSlugRoute
   '/resources/': typeof ResourcesIndexRoute
+  '/timetables/': typeof TimetablesIndexRoute
+  '/classes/$classId/$subjectSlug': typeof ClassesClassIdSubjectSlugRoute
+  '/classes/$classId/': typeof ClassesClassIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -106,20 +150,28 @@ export interface FileRouteTypes {
     | '/contribute'
     | '/resources'
     | '/sitemap.xml'
+    | '/timetables'
     | '/classes/$classId'
     | '/resources/cisce'
     | '/resources/community'
+    | '/timetables/$examSlug'
     | '/resources/'
+    | '/timetables/'
+    | '/classes/$classId/$subjectSlug'
+    | '/classes/$classId/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/admin'
     | '/contribute'
     | '/sitemap.xml'
-    | '/classes/$classId'
     | '/resources/cisce'
     | '/resources/community'
+    | '/timetables/$examSlug'
     | '/resources'
+    | '/timetables'
+    | '/classes/$classId/$subjectSlug'
+    | '/classes/$classId'
   id:
     | '__root__'
     | '/'
@@ -127,10 +179,15 @@ export interface FileRouteTypes {
     | '/contribute'
     | '/resources'
     | '/sitemap.xml'
+    | '/timetables'
     | '/classes/$classId'
     | '/resources/cisce'
     | '/resources/community'
+    | '/timetables/$examSlug'
     | '/resources/'
+    | '/timetables/'
+    | '/classes/$classId/$subjectSlug'
+    | '/classes/$classId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -139,7 +196,8 @@ export interface RootRouteChildren {
   ContributeRoute: typeof ContributeRoute
   ResourcesRoute: typeof ResourcesRouteWithChildren
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
-  ClassesClassIdRoute: typeof ClassesClassIdRoute
+  TimetablesRoute: typeof TimetablesRouteWithChildren
+  ClassesClassIdRoute: typeof ClassesClassIdRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -179,6 +237,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitemapDotxmlRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/timetables': {
+      id: '/timetables'
+      path: '/timetables'
+      fullPath: '/timetables'
+      preLoaderRoute: typeof TimetablesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/classes/$classId': {
       id: '/classes/$classId'
       path: '/classes/$classId'
@@ -207,6 +272,34 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ResourcesCommunityRouteImport
       parentRoute: typeof ResourcesRoute
     }
+    '/timetables/': {
+      id: '/timetables/'
+      path: '/'
+      fullPath: '/timetables/'
+      preLoaderRoute: typeof TimetablesIndexRouteImport
+      parentRoute: typeof TimetablesRoute
+    }
+    '/timetables/$examSlug': {
+      id: '/timetables/$examSlug'
+      path: '/$examSlug'
+      fullPath: '/timetables/$examSlug'
+      preLoaderRoute: typeof TimetablesExamSlugRouteImport
+      parentRoute: typeof TimetablesRoute
+    }
+    '/classes/$classId/': {
+      id: '/classes/$classId/'
+      path: '/'
+      fullPath: '/classes/$classId/'
+      preLoaderRoute: typeof ClassesClassIdIndexRouteImport
+      parentRoute: typeof ClassesClassIdRoute
+    }
+    '/classes/$classId/$subjectSlug': {
+      id: '/classes/$classId/$subjectSlug'
+      path: '/$subjectSlug'
+      fullPath: '/classes/$classId/$subjectSlug'
+      preLoaderRoute: typeof ClassesClassIdSubjectSlugRouteImport
+      parentRoute: typeof ClassesClassIdRoute
+    }
   }
 }
 
@@ -226,13 +319,42 @@ const ResourcesRouteWithChildren = ResourcesRoute._addFileChildren(
   ResourcesRouteChildren,
 )
 
+interface TimetablesRouteChildren {
+  TimetablesExamSlugRoute: typeof TimetablesExamSlugRoute
+  TimetablesIndexRoute: typeof TimetablesIndexRoute
+}
+
+const TimetablesRouteChildren: TimetablesRouteChildren = {
+  TimetablesExamSlugRoute: TimetablesExamSlugRoute,
+  TimetablesIndexRoute: TimetablesIndexRoute,
+}
+
+const TimetablesRouteWithChildren = TimetablesRoute._addFileChildren(
+  TimetablesRouteChildren,
+)
+
+interface ClassesClassIdRouteChildren {
+  ClassesClassIdSubjectSlugRoute: typeof ClassesClassIdSubjectSlugRoute
+  ClassesClassIdIndexRoute: typeof ClassesClassIdIndexRoute
+}
+
+const ClassesClassIdRouteChildren: ClassesClassIdRouteChildren = {
+  ClassesClassIdSubjectSlugRoute: ClassesClassIdSubjectSlugRoute,
+  ClassesClassIdIndexRoute: ClassesClassIdIndexRoute,
+}
+
+const ClassesClassIdRouteWithChildren = ClassesClassIdRoute._addFileChildren(
+  ClassesClassIdRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRoute,
   ContributeRoute: ContributeRoute,
   ResourcesRoute: ResourcesRouteWithChildren,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
-  ClassesClassIdRoute: ClassesClassIdRoute,
+  TimetablesRoute: TimetablesRouteWithChildren,
+  ClassesClassIdRoute: ClassesClassIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

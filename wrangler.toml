@@ -1,0 +1,8 @@
+name = "lambda-prep"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lambda-prep-db"
+database_id = "97e81ec6-668a-4ca8-94c5-49d5ad504209"
