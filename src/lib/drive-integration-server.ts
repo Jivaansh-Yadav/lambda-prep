@@ -26,7 +26,7 @@
 // in Drive's own sharing settings.
 
 import { SignJWT, importPKCS8 } from "jose";
-import { sql } from "./db";
+import { getDb, parseJsonColumn } from "./db";
 import { sanitizeMimeType } from "./upload-policy";
 
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
@@ -66,25 +66,27 @@ export type DriveFileEntry = {
 
 /**
  * Reads the single-row Drive integration config (service account JSON +
- * target folder ID + optional real-account OAuth credentials) from Neon.
- * Returns null if the row doesn't exist yet, or if `sql` isn't configured
- * (no DATABASE_URL).
+ * target folder ID + optional real-account OAuth credentials) from D1.
+ * Returns null if the row doesn't exist yet, if `service_account_json` is
+ * invalid, or if the D1 `DB` binding isn't configured.
  */
 export async function getDriveIntegrationConfig(): Promise<DriveIntegrationConfig | null> {
-  if (!sql) return null;
-  const rows = await sql.query(
-    "SELECT service_account_json, folder_id, oauth_client_id, oauth_client_secret, oauth_refresh_token FROM drive_integration WHERE id = true LIMIT 1"
-  );
-  const row = rows[0] as
-    | {
-        service_account_json: ServiceAccountJson;
-        folder_id: string;
-        oauth_client_id: string | null;
-        oauth_client_secret: string | null;
-        oauth_refresh_token: string | null;
-      }
-    | undefined;
+  const db = getDb();
+  if (!db) return null;
+  const row = await db
+    .prepare(
+      "SELECT service_account_json, folder_id, oauth_client_id, oauth_client_secret, oauth_refresh_token FROM drive_integration WHERE id = 1 LIMIT 1"
+    )
+    .first<{
+      service_account_json: string | ServiceAccountJson;
+      folder_id: string;
+      oauth_client_id: string | null;
+      oauth_client_secret: string | null;
+      oauth_refresh_token: string | null;
+    }>();
   if (!row) return null;
+  const serviceAccount = parseJsonColumn<ServiceAccountJson>(row.service_account_json);
+  if (!serviceAccount) return null;
   const oauth =
     row.oauth_client_id && row.oauth_client_secret && row.oauth_refresh_token
       ? {
@@ -93,7 +95,7 @@ export async function getDriveIntegrationConfig(): Promise<DriveIntegrationConfi
           refreshToken: row.oauth_refresh_token,
         }
       : null;
-  return { serviceAccount: row.service_account_json, folderId: row.folder_id, oauth };
+  return { serviceAccount, folderId: row.folder_id, oauth };
 }
 
 // Access tokens are valid for ~1h; cache in module scope so repeated

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { sql } from "./db";
+import { getDb, nowIso } from "./db";
 import { isKnownFileId } from "./resource-lookup-server";
 import { RateLimiter, formatRetryAfter } from "./rate-limit";
 import { clientIp, rateLimitKey } from "./client-ip";
@@ -56,7 +56,8 @@ export const submitResourceComment = createServerFn({ method: "POST" })
     return { fileId: d.fileId, voterId: d.voterId as string | undefined, comment: trimmed };
   })
   .handler(async ({ data }): Promise<SubmitResourceCommentResult> => {
-    if (!sql) return { ok: false, reason: "Comments aren't configured." };
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Comments aren't configured." };
 
     const limit = commentLimiter.hit(rateLimitKey("comments"), {
       max: MAX_SUBMISSIONS,
@@ -77,10 +78,12 @@ export const submitResourceComment = createServerFn({ method: "POST" })
     }
 
     try {
-      await sql.query(
-        `INSERT INTO resource_comments (file_id, voter_id, body) VALUES ($1, $2, $3)`,
-        [data.fileId, data.voterId ?? null, data.comment]
-      );
+      await db
+        .prepare(
+          `INSERT INTO resource_comments (file_id, voter_id, body, created_at) VALUES (?, ?, ?, ?)`
+        )
+        .bind(data.fileId, data.voterId ?? null, data.comment, nowIso())
+        .run();
       return { ok: true };
     } catch (error) {
       console.error("[resource-comments] failed to insert comment", error);
@@ -109,24 +112,25 @@ export const listResourceComments = createServerFn({ method: "POST" })
     return { fileId: d.fileId };
   })
   .handler(async ({ data }): Promise<ListResourceCommentsResult> => {
-    if (!sql) return { ok: false, reason: "Comments aren't configured." };
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Comments aren't configured." };
     if (!(await isKnownFileId(data.fileId))) return { ok: true, comments: [] };
 
     try {
-      const rows = (await sql.query(
-        `SELECT id, body, created_at
-         FROM resource_comments
-         WHERE file_id = $1
-         ORDER BY created_at DESC, id DESC
-         LIMIT $2`,
-        [data.fileId, PUBLIC_COMMENT_LIMIT]
-      )) as Array<{ id: string | number; body: string; created_at: string }>;
+      const result = await db
+        .prepare(
+          `SELECT id, body, created_at
+           FROM resource_comments
+           WHERE file_id = ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`
+        )
+        .bind(data.fileId, PUBLIC_COMMENT_LIMIT)
+        .all<{ id: string | number; body: string; created_at: string }>();
 
       return {
         ok: true,
-        // `id` is a bigint; the driver hands it back as a string, so normalise
-        // it once here instead of everywhere a key is needed.
-        comments: rows.map((r) => ({ id: Number(r.id), body: r.body, createdAt: r.created_at })),
+        comments: result.results.map((r) => ({ id: Number(r.id), body: r.body, createdAt: r.created_at })),
       };
     } catch (error) {
       console.error("[resource-comments] failed to load comments", error);

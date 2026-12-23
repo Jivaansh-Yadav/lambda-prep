@@ -1,6 +1,7 @@
 import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
+import { runWithDbEnv } from "./lib/db";
 import { renderErrorPage } from "./lib/error-page";
 import { resolveShortRedirect } from "./lib/redirects";
 
@@ -163,7 +164,7 @@ export default {
 
     try {
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
+      const response = await runWithDbEnv(env, () => handler.fetch(request, env, ctx));
       return withSecurityHeaders(await normalizeCatastrophicSsrResponse(response), url.pathname);
     } catch (error) {
       console.error(error);

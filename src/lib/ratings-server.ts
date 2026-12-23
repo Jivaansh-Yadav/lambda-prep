@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestIP } from "@tanstack/react-start/server";
-import { sql } from "./db";
+import { chunkArray, getDb, nowIso, placeholders } from "./db";
 import { parseFileIdBatch } from "./file-id-batch";
 import { isKnownFileId } from "./resource-lookup-server";
 
@@ -65,27 +65,26 @@ export type ResourceRatingSummary = {
 };
 
 async function fetchSummary(fileId: string, voterId: string | undefined): Promise<ResourceRatingSummary> {
-  if (!sql) return { average: null, count: 0, myRating: null };
+  const db = getDb();
+  if (!db) return { average: null, count: 0, myRating: null };
 
-  const aggRows = await sql.query(
-    `SELECT AVG(rating)::float AS average, COUNT(*)::int AS count FROM resource_ratings WHERE file_id = $1`,
-    [fileId]
-  );
-  const agg = aggRows[0] as { average: number | null; count: number } | undefined;
+  const agg = await db
+    .prepare(`SELECT AVG(rating) AS average, COUNT(*) AS count FROM resource_ratings WHERE file_id = ?`)
+    .bind(fileId)
+    .first<{ average: number | null; count: number }>();
 
   let myRating: number | null = null;
   if (voterId) {
-    const mineRows = await sql.query(
-      `SELECT rating FROM resource_ratings WHERE file_id = $1 AND voter_id = $2 LIMIT 1`,
-      [fileId, voterId]
-    );
-    const mine = mineRows[0] as { rating: number } | undefined;
-    myRating = mine?.rating ?? null;
+    const mine = await db
+      .prepare(`SELECT rating FROM resource_ratings WHERE file_id = ? AND voter_id = ? LIMIT 1`)
+      .bind(fileId, voterId)
+      .first<{ rating: number }>();
+    myRating = mine?.rating !== undefined && mine?.rating !== null ? Number(mine.rating) : null;
   }
 
   return {
-    average: agg?.average ?? null,
-    count: agg?.count ?? 0,
+    average: agg?.average !== undefined && agg?.average !== null ? Number(agg.average) : null,
+    count: Number(agg?.count ?? 0),
     myRating,
   };
 }
@@ -123,15 +122,18 @@ const MAX_INDEX_FILES = 5000;
  * two are interchangeable on the client. */
 export const getResourceRatingsIndex = createServerFn({ method: "POST" })
   .handler(async (): Promise<FileRatingIndex> => {
-    if (!sql) return {};
-    const rows = await sql.query(
-      `SELECT file_id, AVG(rating)::float AS average, COUNT(*)::int AS count
-       FROM resource_ratings GROUP BY file_id ORDER BY count DESC LIMIT $1`,
-      [MAX_INDEX_FILES]
-    );
+    const db = getDb();
+    if (!db) return {};
+    const result = await db
+      .prepare(
+        `SELECT file_id, AVG(rating) AS average, COUNT(*) AS count
+         FROM resource_ratings GROUP BY file_id ORDER BY count DESC LIMIT ?`
+      )
+      .bind(MAX_INDEX_FILES)
+      .all<{ file_id: string; average: number; count: number }>();
     const out: FileRatingIndex = {};
-    for (const row of rows as Array<{ file_id: string; average: number; count: number }>) {
-      out[row.file_id] = { average: row.average, count: row.count };
+    for (const row of result.results) {
+      out[row.file_id] = { average: Number(row.average), count: Number(row.count) };
     }
     return out;
   });
@@ -148,15 +150,20 @@ export const getResourceRatingsBatch = createServerFn({ method: "POST" })
     return { fileIds: parseFileIdBatch(d?.fileIds) };
   })
   .handler(async ({ data }): Promise<Record<string, { average: number; count: number }>> => {
-    if (!sql || data.fileIds.length === 0) return {};
-    const rows = await sql.query(
-      `SELECT file_id, AVG(rating)::float AS average, COUNT(*)::int AS count
-       FROM resource_ratings WHERE file_id = ANY($1) GROUP BY file_id`,
-      [data.fileIds]
-    );
+    const db = getDb();
+    if (!db || data.fileIds.length === 0) return {};
     const out: Record<string, { average: number; count: number }> = {};
-    for (const row of rows as Array<{ file_id: string; average: number; count: number }>) {
-      out[row.file_id] = { average: row.average, count: row.count };
+    for (const chunk of chunkArray(data.fileIds)) {
+      const result = await db
+        .prepare(
+          `SELECT file_id, AVG(rating) AS average, COUNT(*) AS count
+           FROM resource_ratings WHERE file_id IN (${placeholders(chunk.length)}) GROUP BY file_id`
+        )
+        .bind(...chunk)
+        .all<{ file_id: string; average: number; count: number }>();
+      for (const row of result.results) {
+        out[row.file_id] = { average: Number(row.average), count: Number(row.count) };
+      }
     }
     return out;
   });
@@ -178,7 +185,8 @@ export const submitResourceRating = createServerFn({ method: "POST" })
     return { fileId: d.fileId, voterId: d.voterId, rating: d.rating };
   })
   .handler(async ({ data }): Promise<ResourceRatingSummary> => {
-    if (!sql) return { average: null, count: 0, myRating: null };
+    const db = getDb();
+    if (!db) return { average: null, count: 0, myRating: null };
 
     if (isRateLimited(`${getClientIp()}:${data.voterId}`)) {
       return fetchSummary(data.fileId, data.voterId);
@@ -188,13 +196,16 @@ export const submitResourceRating = createServerFn({ method: "POST" })
       return fetchSummary(data.fileId, data.voterId);
     }
 
-    await sql.query(
-      `INSERT INTO resource_ratings (file_id, voter_id, rating, updated_at)
-       VALUES ($1, $2, $3, now())
-       ON CONFLICT (file_id, voter_id)
-       DO UPDATE SET rating = EXCLUDED.rating, updated_at = now()`,
-      [data.fileId, data.voterId, data.rating]
-    );
+    const now = nowIso();
+    await db
+      .prepare(
+        `INSERT INTO resource_ratings (file_id, voter_id, rating, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (file_id, voter_id)
+         DO UPDATE SET rating = excluded.rating, updated_at = excluded.updated_at`
+      )
+      .bind(data.fileId, data.voterId, data.rating, now, now)
+      .run();
 
     return fetchSummary(data.fileId, data.voterId);
   });

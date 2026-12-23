@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { sql } from "./db";
+import { chunkArray, getDb, nowIso, placeholders } from "./db";
 import { parseFileIdBatch } from "./file-id-batch";
 import { isKnownFileId } from "./resource-lookup-server";
 import { RateLimiter } from "./rate-limit";
@@ -35,7 +35,8 @@ export const recordResourceShare = createServerFn({ method: "POST" })
     return { fileId };
   })
   .handler(async ({ data }): Promise<ResourceShareSummary> => {
-    if (!sql) return { count: 0 };
+    const db = getDb();
+    if (!db) return { count: 0 };
 
     // A share for a file nobody can open is either a bug or an attempt to
     // inflate a counter (GH issue #1).
@@ -50,23 +51,26 @@ export const recordResourceShare = createServerFn({ method: "POST" })
       windowMs: SHARE_WINDOW_MS,
     });
     if (perFile.limited || perIp.limited) {
-      const rows = await sql
-        .query(`SELECT share_count FROM resource_shares WHERE file_id = $1`, [data.fileId])
-        .catch(() => []);
-      const row = (rows as Array<{ share_count: number }>)[0];
-      return { count: row?.share_count ?? 0 };
+      const row = await db
+        .prepare(`SELECT share_count FROM resource_shares WHERE file_id = ?`)
+        .bind(data.fileId)
+        .first<{ share_count: number }>()
+        .catch(() => null);
+      return { count: Number(row?.share_count ?? 0) };
     }
 
     try {
-      const rows = await sql.query(
-        `INSERT INTO resource_shares (file_id, share_count, last_shared_at)
-         VALUES ($1, 1, now())
-         ON CONFLICT (file_id) DO UPDATE SET share_count = resource_shares.share_count + 1, last_shared_at = now()
-         RETURNING share_count`,
-        [data.fileId]
-      );
-      const row = rows[0] as { share_count: number } | undefined;
-      return { count: row?.share_count ?? 0 };
+      const now = nowIso();
+      const row = await db
+        .prepare(
+          `INSERT INTO resource_shares (file_id, share_count, last_shared_at)
+           VALUES (?, 1, ?)
+           ON CONFLICT (file_id) DO UPDATE SET share_count = resource_shares.share_count + 1, last_shared_at = excluded.last_shared_at
+           RETURNING share_count`
+        )
+        .bind(data.fileId, now)
+        .first<{ share_count: number }>();
+      return { count: Number(row?.share_count ?? 0) };
     } catch (error) {
       console.error("[resource-shares] failed to record share", error);
       return { count: 0 };
@@ -82,14 +86,19 @@ export const getResourceSharesBatch = createServerFn({ method: "POST" })
     return { fileIds: parseFileIdBatch(d?.fileIds) };
   })
   .handler(async ({ data }): Promise<Record<string, number>> => {
-    if (!sql || data.fileIds.length === 0) return {};
-    const rows = await sql.query(
-      `SELECT file_id, share_count FROM resource_shares WHERE file_id = ANY($1)`,
-      [data.fileIds]
-    );
+    const db = getDb();
+    if (!db || data.fileIds.length === 0) return {};
     const out: Record<string, number> = {};
-    for (const row of rows as Array<{ file_id: string; share_count: number }>) {
-      out[row.file_id] = row.share_count;
+    for (const chunk of chunkArray(data.fileIds)) {
+      const result = await db
+        .prepare(
+          `SELECT file_id, share_count FROM resource_shares WHERE file_id IN (${placeholders(chunk.length)})`
+        )
+        .bind(...chunk)
+        .all<{ file_id: string; share_count: number }>();
+      for (const row of result.results) {
+        out[row.file_id] = Number(row.share_count);
+      }
     }
     return out;
   });

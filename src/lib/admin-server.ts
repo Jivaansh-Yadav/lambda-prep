@@ -1,5 +1,5 @@
 import { createServerFn, createServerOnlyFn } from "@tanstack/react-start";
-import { sql } from "./db";
+import { getDb, isValidCacheRange, nowIso, parseJsonColumn } from "./db";
 import {
   ADMIN_DEFAULT_RANGE,
   ADMIN_RANGES,
@@ -466,14 +466,15 @@ type CachedPayload = {
  * to a live Cloudflare fetch in either case.
  */
 async function readCache(range: string): Promise<{ payload: CachedPayload; fetchedAt: Date } | null> {
-  if (!sql) return null;
-  const rows = await sql.query(
-    `SELECT payload, fetched_at FROM cloudflare_analytics_cache WHERE range = $1 LIMIT 1`,
-    [range]
-  );
-  const row = rows[0] as { payload: CachedPayload | null; fetched_at: string } | undefined;
-  if (!row || !isCurrentPayload(row.payload)) return null;
-  return { payload: row.payload, fetchedAt: new Date(row.fetched_at) };
+  const db = getDb();
+  if (!db || !isValidCacheRange(range)) return null;
+  const row = await db
+    .prepare(`SELECT payload, fetched_at FROM cloudflare_analytics_cache WHERE range = ? LIMIT 1`)
+    .bind(range)
+    .first<{ payload: string | CachedPayload | null; fetched_at: string }>();
+  const payload = parseJsonColumn<CachedPayload>(row?.payload);
+  if (!row || !isCurrentPayload(payload)) return null;
+  return { payload, fetchedAt: new Date(row.fetched_at) };
 }
 
 /**
@@ -502,24 +503,31 @@ function isCurrentPayload(payload: CachedPayload | null | undefined): payload is
  * crashing.
  */
 async function writeCache(range: string, payload: CachedPayload): Promise<void> {
-  if (!sql) return;
-  await sql.query(
-    `INSERT INTO cloudflare_analytics_cache (range, payload, fetched_at)
-     VALUES ($1, $2, now())
-     ON CONFLICT (range) DO UPDATE SET payload = EXCLUDED.payload, fetched_at = EXCLUDED.fetched_at`,
-    [range, JSON.stringify(payload)]
-  );
+  const db = getDb();
+  if (!db || !isValidCacheRange(range)) return;
+  await db
+    .prepare(
+      `INSERT INTO cloudflare_analytics_cache (range, payload, fetched_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (range) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`
+    )
+    .bind(range, JSON.stringify(payload), nowIso())
+    .run();
 }
 
 /**
  * Deletes the cached row for one range. Used by the Refresh button, which
  * asks for a live Cloudflare read rather than whatever the cache happens to
  * hold — the admin's explicit "show me now" shouldn't be answered with a
- * five-minute-old snapshot. No-ops without DATABASE_URL.
+ * five-minute-old snapshot. No-ops without a D1 DB binding.
  */
 async function deleteCache(range: string): Promise<void> {
-  if (!sql) return;
-  await sql.query(`DELETE FROM cloudflare_analytics_cache WHERE range = $1`, [range]);
+  const db = getDb();
+  if (!db || !isValidCacheRange(range)) return;
+  await db
+    .prepare(`DELETE FROM cloudflare_analytics_cache WHERE range = ?`)
+    .bind(range)
+    .run();
 }
 
 // ---------------------------------------------------------------------
@@ -1110,33 +1118,41 @@ type CachedRumPayload = Omit<Extract<AdminRumResult, { configured: true }>, "cac
 /** Reads the per-range RUM analytics cache row from Neon, mirroring
  * readCache() above for the traffic cache. */
 async function readRumCache(range: string): Promise<{ payload: CachedRumPayload; fetchedAt: Date } | null> {
-  if (!sql) return null;
-  const rows = await sql.query(
-    `SELECT payload, fetched_at FROM cloudflare_rum_cache WHERE range = $1 LIMIT 1`,
-    [range]
-  );
-  const row = rows[0] as { payload: CachedRumPayload; fetched_at: string } | undefined;
-  if (!row) return null;
-  return { payload: row.payload, fetchedAt: new Date(row.fetched_at) };
+  const db = getDb();
+  if (!db || !isValidCacheRange(range)) return null;
+  const row = await db
+    .prepare(`SELECT payload, fetched_at FROM cloudflare_rum_cache WHERE range = ? LIMIT 1`)
+    .bind(range)
+    .first<{ payload: string | CachedRumPayload | null; fetched_at: string }>();
+  const payload = parseJsonColumn<CachedRumPayload>(row?.payload);
+  if (!row || !payload) return null;
+  return { payload, fetchedAt: new Date(row.fetched_at) };
 }
 
-/** Upserts the per-range RUM analytics cache row on Neon, mirroring
- * writeCache() above. No-ops silently without DATABASE_URL. */
+/** Upserts the per-range RUM analytics cache row on D1, mirroring
+ * writeCache() above. No-ops silently without a D1 DB binding. */
 async function writeRumCache(range: string, payload: CachedRumPayload): Promise<void> {
-  if (!sql) return;
-  await sql.query(
-    `INSERT INTO cloudflare_rum_cache (range, payload, fetched_at)
-     VALUES ($1, $2, now())
-     ON CONFLICT (range) DO UPDATE SET payload = EXCLUDED.payload, fetched_at = EXCLUDED.fetched_at`,
-    [range, JSON.stringify(payload)]
-  );
+  const db = getDb();
+  if (!db || !isValidCacheRange(range)) return;
+  await db
+    .prepare(
+      `INSERT INTO cloudflare_rum_cache (range, payload, fetched_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (range) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`
+    )
+    .bind(range, JSON.stringify(payload), nowIso())
+    .run();
 }
 
 /** Deletes the cached RUM detail row for one range — the Refresh button
  * path, mirroring deleteCache() above. */
 async function deleteRumCache(range: string): Promise<void> {
-  if (!sql) return;
-  await sql.query(`DELETE FROM cloudflare_rum_cache WHERE range = $1`, [range]);
+  const db = getDb();
+  if (!db || !isValidCacheRange(range)) return;
+  await db
+    .prepare(`DELETE FROM cloudflare_rum_cache WHERE range = ?`)
+    .bind(range)
+    .run();
 }
 
 /** Folds one slice's rows into a running label → visits map. */
@@ -1391,44 +1407,45 @@ export const getAdminCampaignSources = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }): Promise<AdminCampaignResult> => {
     await requirePasscode();
-    if (!sql) {
+    const db = getDb();
+    if (!db) {
       return {
         configured: false,
-        reason: "DATABASE_URL isn't set on this deployment, so campaign arrivals can't be read.",
+        reason: "D1 DB binding isn't configured on this deployment, so campaign arrivals can't be read.",
       };
     }
 
     const { since, until } = data.window;
 
     try {
-      const rows = (await sql.query(
-        `SELECT source, medium, campaign, COUNT(*)::int AS sessions, MAX(created_at) AS last_seen_at
-           FROM campaign_visits
-          WHERE created_at >= $1 AND created_at < $2
-          GROUP BY source, medium, campaign
-          ORDER BY sessions DESC, last_seen_at DESC
-          LIMIT 50`,
-        [since.toISOString(), until.toISOString()],
-      )) as Array<{
-        source: string;
-        medium: string | null;
-        campaign: string | null;
-        sessions: number;
-        last_seen_at: string | Date;
-      }>;
-      const totals = await sql.query(
-        `SELECT COUNT(*)::int AS all_time FROM campaign_visits`,
-      );
+      const result = await db
+        .prepare(
+          `SELECT source, medium, campaign, COUNT(*) AS sessions, MAX(created_at) AS last_seen_at
+             FROM campaign_visits
+            WHERE created_at >= ? AND created_at < ?
+            GROUP BY source, medium, campaign
+            ORDER BY sessions DESC, last_seen_at DESC
+            LIMIT 50`,
+        )
+        .bind(since.toISOString(), until.toISOString())
+        .all<{
+          source: string;
+          medium: string | null;
+          campaign: string | null;
+          sessions: number;
+          last_seen_at: string;
+        }>();
+      const allTime = await db
+        .prepare(`SELECT COUNT(*) AS all_time FROM campaign_visits`)
+        .first<{ all_time?: number }>();
 
-      const mapped: AdminCampaignRow[] = rows.map((row) => ({
+      const mapped: AdminCampaignRow[] = result.results.map((row) => ({
         source: String(row.source),
         medium: row.medium === null || row.medium === undefined ? null : String(row.medium),
         campaign: row.campaign === null || row.campaign === undefined ? null : String(row.campaign),
         sessions: Number(row.sessions) || 0,
         lastSeenAt: new Date(row.last_seen_at).toISOString(),
       }));
-
-      const allTime = totals[0] as { all_time?: number } | undefined;
 
       return {
         configured: true,
@@ -1439,7 +1456,7 @@ export const getAdminCampaignSources = createServerFn({ method: "POST" })
     } catch (error) {
       return {
         configured: false,
-        reason: `Could not read campaign_visits from Neon: ${error instanceof Error ? error.message : String(error)}`,
+        reason: `Could not read campaign_visits from D1: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   });
@@ -1484,37 +1501,40 @@ export const getAdminDoxxmarksExits = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }): Promise<AdminOutboundResult> => {
     await requirePasscode();
-    if (!sql) {
+    const db = getDb();
+    if (!db) {
       return {
         configured: false,
-        reason: "DATABASE_URL isn't set on this deployment, so Doxxmarks exits can't be read.",
+        reason: "D1 DB binding isn't configured on this deployment, so Doxxmarks exits can't be read.",
       };
     }
 
     const { since, until } = data.window;
 
     try {
-      const rows = (await sql.query(
-        `SELECT entry, board, class_slug, subject, COUNT(*)::int AS clicks, MAX(created_at) AS last_seen_at
-           FROM outbound_clicks
-          WHERE destination = 'doxxmarks' AND created_at >= $1 AND created_at < $2
-          GROUP BY entry, board, class_slug, subject
-          ORDER BY clicks DESC, last_seen_at DESC`,
-        [since.toISOString(), until.toISOString()],
-      )) as Array<{
-        entry: string;
-        board: string | null;
-        class_slug: string | null;
-        subject: string | null;
-        clicks: number;
-        last_seen_at: string;
-      }>;
+      const result = await db
+        .prepare(
+          `SELECT entry, board, class_slug, subject, COUNT(*) AS clicks, MAX(created_at) AS last_seen_at
+             FROM outbound_clicks
+            WHERE destination = 'doxxmarks' AND created_at >= ? AND created_at < ?
+            GROUP BY entry, board, class_slug, subject
+            ORDER BY clicks DESC, last_seen_at DESC`,
+        )
+        .bind(since.toISOString(), until.toISOString())
+        .all<{
+          entry: string;
+          board: string | null;
+          class_slug: string | null;
+          subject: string | null;
+          clicks: number;
+          last_seen_at: string;
+        }>();
 
-      const totals = (await sql.query(
-        `SELECT COUNT(*)::int AS all_time FROM outbound_clicks WHERE destination = 'doxxmarks'`,
-      )) as Array<{ all_time?: number }>;
+      const totals = await db
+        .prepare(`SELECT COUNT(*) AS all_time FROM outbound_clicks WHERE destination = 'doxxmarks'`)
+        .first<{ all_time?: number }>();
 
-      const mapped: AdminOutboundRow[] = rows.map((row) => ({
+      const mapped: AdminOutboundRow[] = result.results.map((row) => ({
         entry: row.entry,
         board: row.board,
         classSlug: row.class_slug,
@@ -1527,12 +1547,12 @@ export const getAdminDoxxmarksExits = createServerFn({ method: "POST" })
         configured: true,
         rows: mapped,
         total: mapped.reduce((sum, row) => sum + row.clicks, 0),
-        allTimeTotal: Number(totals[0]?.all_time) || 0,
+        allTimeTotal: Number(totals?.all_time) || 0,
       };
     } catch (error) {
       return {
         configured: false,
-        reason: `Could not read outbound_clicks from Neon: ${error instanceof Error ? error.message : String(error)}`,
+        reason: `Could not read outbound_clicks from D1: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   });
@@ -1883,92 +1903,95 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<AdminResourceStatsResult> => {
     await requirePasscode();
 
-    if (!sql) {
-      return { configured: false, reason: "Database isn't configured (missing DATABASE_URL)." };
+    const db = getDb();
+    if (!db) {
+      return { configured: false, reason: "Database isn't configured (missing D1 DB binding)." };
     }
 
     try {
       const since = data.window.since.toISOString();
       const until = data.window.until.toISOString();
-      // `resource_daily_views` stores a bare DATE, so it can only be asked
-      // which IST days the window touches.
+      // `resource_daily_views` stores a bare DATE string, so it can only be
+      // asked which IST days the window touches.
       const days = analyticsDayBounds(data.range, data.window, data.from, data.to);
 
-      const ratingRows = await sql.query(
-        `SELECT file_id, AVG(rating)::float AS average, COUNT(*)::int AS count, MAX(updated_at) AS last_rated_at
-         FROM resource_ratings
-         WHERE updated_at >= $1::timestamptz AND updated_at < $2::timestamptz
-         GROUP BY file_id
-         ORDER BY count DESC, last_rated_at DESC`,
-        [since, until]
-      );
-      const commentRows = await sql.query(
-        `SELECT id, file_id, body, created_at
-         FROM resource_comments
-         WHERE created_at >= $1::timestamptz AND created_at < $2::timestamptz
-         ORDER BY created_at DESC
-         LIMIT $3`,
-        [since, until, COMMENT_ROW_LIMIT]
-      );
+      const ratingResult = await db
+        .prepare(
+          `SELECT file_id, AVG(rating) AS average, COUNT(*) AS count, MAX(updated_at) AS last_rated_at
+           FROM resource_ratings
+           WHERE updated_at >= ? AND updated_at < ?
+           GROUP BY file_id
+           ORDER BY count DESC, last_rated_at DESC`
+        )
+        .bind(since, until)
+        .all<{ file_id: string; average: number; count: number; last_rated_at: string }>();
+      const commentResult = await db
+        .prepare(
+          `SELECT id, file_id, body, created_at
+           FROM resource_comments
+           WHERE created_at >= ? AND created_at < ?
+           ORDER BY created_at DESC
+           LIMIT ?`
+        )
+        .bind(since, until, COMMENT_ROW_LIMIT)
+        .all<{ id: number; file_id: string; body: string; created_at: string }>();
       // Day buckets, not timestamps: the window is rounded to the IST days it
       // covers, which is the zone the write path files a view under (see
       // views-server.ts). `days.to` is inclusive.
-      const viewRows = await sql.query(
-        `SELECT file_id, SUM(view_count)::int AS view_count, MAX(day)::text AS last_day
-         FROM resource_daily_views
-         WHERE day >= $1::date AND day <= $2::date
-         GROUP BY file_id
-         ORDER BY view_count DESC, last_day DESC`,
-        [days.from, days.to]
-      );
-      // `resource_views` is the all-time counter and the only table that keeps
-      // an exact moment per file (`last_viewed_at`, a timestamptz written on
-      // every view). `resource_daily_views.day` is a bare DATE, so the window
-      // query above can only say which *day* a file was last opened — read the
-      // clock from here instead of showing a date-only label.
-      const allTimeViewRows = await sql.query(
-        `SELECT file_id, view_count, last_viewed_at::text AS last_viewed_at FROM resource_views`
-      );
-      const allTimeViews = new Map<string, { count: number; lastViewedAt: string | null }>(
-        (allTimeViewRows as Array<{ file_id: string; view_count: number; last_viewed_at: string | null }>).map(
-          (r) => [r.file_id, { count: Number(r.view_count), lastViewedAt: r.last_viewed_at }]
+      const viewResult = await db
+        .prepare(
+          `SELECT file_id, SUM(view_count) AS view_count, MAX(day) AS last_day
+           FROM resource_daily_views
+           WHERE day >= ? AND day <= ?
+           GROUP BY file_id
+           ORDER BY view_count DESC, last_day DESC`
         )
+        .bind(days.from, days.to)
+        .all<{ file_id: string; view_count: number; last_day: string }>();
+      // `resource_views` is the all-time counter and the only table that keeps
+      // an exact moment per file (`last_viewed_at`, written on every view).
+      const allTimeViewResult = await db
+        .prepare(`SELECT file_id, view_count, last_viewed_at FROM resource_views`)
+        .all<{ file_id: string; view_count: number; last_viewed_at: string | null }>();
+      const allTimeViews = new Map<string, { count: number; lastViewedAt: string | null }>(
+        allTimeViewResult.results.map((r) => [
+          r.file_id,
+          { count: Number(r.view_count), lastViewedAt: r.last_viewed_at },
+        ])
       );
-      const shareRows = await sql.query(
-        `SELECT file_id, share_count, last_shared_at
-         FROM resource_shares
-         WHERE last_shared_at >= $1::timestamptz AND last_shared_at < $2::timestamptz
-         ORDER BY last_shared_at DESC`,
-        [since, until]
-      );
+      const shareResult = await db
+        .prepare(
+          `SELECT file_id, share_count, last_shared_at
+           FROM resource_shares
+           WHERE last_shared_at >= ? AND last_shared_at < ?
+           ORDER BY last_shared_at DESC`
+        )
+        .bind(since, until)
+        .all<{ file_id: string; share_count: number; last_shared_at: string }>();
 
       // Resolve every distinct file id across all four tables to its
       // display name + class in one pass, so admins see what a file
       // actually is instead of a bare Drive id.
       const allFileIds = new Set<string>();
-      for (const r of ratingRows as Array<{ file_id: string }>) allFileIds.add(r.file_id);
-      for (const r of commentRows as Array<{ file_id: string }>) allFileIds.add(r.file_id);
-      for (const r of viewRows as Array<{ file_id: string }>) allFileIds.add(r.file_id);
-      for (const r of shareRows as Array<{ file_id: string }>) allFileIds.add(r.file_id);
+      for (const r of ratingResult.results) allFileIds.add(r.file_id);
+      for (const r of commentResult.results) allFileIds.add(r.file_id);
+      for (const r of viewResult.results) allFileIds.add(r.file_id);
+      for (const r of shareResult.results) allFileIds.add(r.file_id);
       const locations = await resolveFileLocations([...allFileIds]);
       const locate = (fileId: string) => locations.get(fileId) ?? { name: "Unknown file", classLabel: "Unknown class" };
 
-      const ratings: AdminRatingRow[] = (
-        ratingRows as Array<{ file_id: string; average: number; count: number; last_rated_at: string }>
-      ).map((r) => ({
+      const ratings: AdminRatingRow[] = ratingResult.results.map((r) => ({
         fileId: r.file_id,
         fileName: locate(r.file_id).name,
         classLabel: locate(r.file_id).classLabel,
         driveUrl: driveFileUrl(r.file_id),
-        average: r.average,
-        count: r.count,
+        average: Number(r.average),
+        count: Number(r.count),
         lastRatedAt: r.last_rated_at,
       }));
 
-      const comments: AdminCommentRow[] = (
-        commentRows as Array<{ id: number; file_id: string; body: string; created_at: string }>
-      ).map((r) => ({
-        id: r.id,
+      const comments: AdminCommentRow[] = commentResult.results.map((r) => ({
+        id: Number(r.id),
         fileId: r.file_id,
         fileName: locate(r.file_id).name,
         classLabel: locate(r.file_id).classLabel,
@@ -1977,44 +2000,44 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         createdAt: r.created_at,
       }));
 
-      const views: AdminViewRow[] = (
-        viewRows as Array<{ file_id: string; view_count: number; last_day: string }>
-      ).map((r) => ({
+      const views: AdminViewRow[] = viewResult.results.map((r) => ({
         fileId: r.file_id,
         fileName: locate(r.file_id).name,
         classLabel: locate(r.file_id).classLabel,
         driveUrl: driveFileUrl(r.file_id),
-        viewCount: r.view_count,
-        allTimeViewCount: allTimeViews.get(r.file_id)?.count ?? r.view_count,
+        viewCount: Number(r.view_count),
+        allTimeViewCount: allTimeViews.get(r.file_id)?.count ?? Number(r.view_count),
         lastViewedOn: r.last_day,
         lastViewedAt: allTimeViews.get(r.file_id)?.lastViewedAt ?? null,
       }));
 
-      const shares: AdminShareRow[] = (
-        shareRows as Array<{ file_id: string; share_count: number; last_shared_at: string }>
-      ).map((r) => ({
+      const shares: AdminShareRow[] = shareResult.results.map((r) => ({
         fileId: r.file_id,
         fileName: locate(r.file_id).name,
         classLabel: locate(r.file_id).classLabel,
         driveUrl: driveFileUrl(r.file_id),
-        shareCount: r.share_count,
+        shareCount: Number(r.share_count),
         lastSharedAt: r.last_shared_at,
       }));
 
       // All-time file counts for the four tiles: a 24h window is usually
       // quiet, and "0" alone cannot distinguish "nothing today" from "this
       // panel has never had data".
-      const allTimeRows = await sql.query(
-        `SELECT
-           (SELECT COUNT(DISTINCT file_id) FROM resource_ratings)::int AS ratings,
-           (SELECT COUNT(DISTINCT file_id) FROM resource_comments)::int AS comments,
-           (SELECT COUNT(*) FROM resource_views WHERE view_count > 0)::int AS views,
-           (SELECT COUNT(*) FROM resource_shares WHERE share_count > 0)::int AS shares`
-      );
-      const allTimeFileCounts = (allTimeRows[0] ?? { ratings: 0, comments: 0, views: 0, shares: 0 }) as Record<
-        "ratings" | "comments" | "views" | "shares",
-        number
-      >;
+      const allTimeRow = await db
+        .prepare(
+          `SELECT
+             (SELECT COUNT(DISTINCT file_id) FROM resource_ratings) AS ratings,
+             (SELECT COUNT(DISTINCT file_id) FROM resource_comments) AS comments,
+             (SELECT COUNT(*) FROM resource_views WHERE view_count > 0) AS views,
+             (SELECT COUNT(*) FROM resource_shares WHERE share_count > 0) AS shares`
+        )
+        .first<{ ratings?: number; comments?: number; views?: number; shares?: number }>();
+      const allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares", number> = {
+        ratings: Number(allTimeRow?.ratings ?? 0),
+        comments: Number(allTimeRow?.comments ?? 0),
+        views: Number(allTimeRow?.views ?? 0),
+        shares: Number(allTimeRow?.shares ?? 0),
+      };
 
       return { configured: true, range: data.range, ratings, comments, views, shares, allTimeFileCounts };
     } catch (error) {

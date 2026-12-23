@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader, getRequestIP } from "@tanstack/react-start/server";
-import { sql } from "./db";
+import { getDb, nowIso } from "./db";
 
 // ---------------------------------------------------------------------
 // Campaign attribution (table: campaign_visits).
@@ -109,14 +109,17 @@ export const recordCampaignVisit = createServerFn({ method: "POST" })
     };
   })
   .handler(async ({ data }): Promise<CampaignVisitResult> => {
-    if (!sql) return { ok: false };
+    const db = getDb();
+    if (!db) return { ok: false };
     if (!withinWriteLimit(readClientIp())) return { ok: false };
 
     try {
-      await sql.query(
-        `INSERT INTO campaign_visits (source, medium, campaign, content, term, landing_path, referrer_host, country)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
+      await db
+        .prepare(
+          `INSERT INTO campaign_visits (source, medium, campaign, content, term, landing_path, referrer_host, country, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
           data.source,
           data.medium,
           data.campaign,
@@ -125,8 +128,9 @@ export const recordCampaignVisit = createServerFn({ method: "POST" })
           data.landingPath,
           data.referrerHost,
           readCountry(),
-        ],
-      );
+          nowIso(),
+        )
+        .run();
       return { ok: true };
     } catch (error) {
       console.error("[campaign] failed to record visit", error);

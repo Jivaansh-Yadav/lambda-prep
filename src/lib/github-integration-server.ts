@@ -2,11 +2,11 @@
 //
 // Server-only GitHub Actions client for the admin "Manage Resources"
 // panel's "Update resource datasets" button. Reads the PAT + target
-// repo/workflow from Neon (table: github_integration) and talks to the
+// repo/workflow from Cloudflare D1 (table: github_integration) and talks to the
 // GitHub REST API directly over fetch — no @octokit dependency needed for
 // this narrow use case (dispatch a workflow, then poll its run status).
 
-import { sql } from "./db";
+import { getDb } from "./db";
 
 import { GITHUB_API, anonHeaders, authHeaders, githubGet } from "./github-fetch";
 import {
@@ -32,17 +32,15 @@ export type GithubIntegrationConfig = {
 
 /**
  * Reads the single-row GitHub integration config (PAT + repo + workflow
- * file) from Neon. Returns null if the row doesn't exist yet, or if `sql`
- * isn't configured (no DATABASE_URL).
+ * file) from D1. Returns null if the row doesn't exist yet, or if the
+ * D1 `DB` binding isn't configured.
  */
 export async function getGithubIntegrationConfig(): Promise<GithubIntegrationConfig | null> {
-  if (!sql) return null;
-  const rows = await sql.query(
-    "SELECT pat, owner, repo, workflow_file, ref FROM github_integration WHERE id = true LIMIT 1"
-  );
-  const row = rows[0] as
-    | { pat: string; owner: string; repo: string; workflow_file: string; ref: string }
-    | undefined;
+  const db = getDb();
+  if (!db) return null;
+  const row = await db
+    .prepare("SELECT pat, owner, repo, workflow_file, ref FROM github_integration WHERE id = 1 LIMIT 1")
+    .first<{ pat: string; owner: string; repo: string; workflow_file: string; ref: string }>();
   if (!row) return null;
   return { pat: row.pat, owner: row.owner, repo: row.repo, workflowFile: row.workflow_file, ref: row.ref };
 }

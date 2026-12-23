@@ -1,8 +1,146 @@
-import { neon } from "@neondatabase/serverless";
+import { AsyncLocalStorage } from "node:async_hooks";
 
-// Singleton Neon HTTP client. @neondatabase/serverless is the client Neon's
-// own skill docs recommend for serverless/edge runtimes (no persistent TCP
-// connection, works over fetch) — see .agents/skills/neon-postgres/SKILL.md.
-const databaseUrl = process.env["DATABASE_URL"];
+// Structural types matching Cloudflare's D1 runtime binding so we avoid
+// pulling @cloudflare/workers-types globals into the browser DOM tsconfig.
+export interface D1ResultMeta {
+  changes?: number;
+  last_row_id?: number;
+  [key: string]: unknown;
+}
 
-export const sql = databaseUrl ? neon(databaseUrl) : null;
+export interface D1Result<T = Record<string, unknown>> {
+  results: T[];
+  success: boolean;
+  meta: D1ResultMeta;
+}
+
+export interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+  run<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+}
+
+export interface D1Database {
+  prepare(query: string): D1PreparedStatement;
+  batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
+}
+
+export type D1Env = { DB?: D1Database | null | undefined };
+
+// Request-scoped storage populated in src/server.ts from Cloudflare's `fetch(req, env, ctx)`.
+// TanStack Start server functions don't receive `env` directly, so this lets
+// `getDb()` read the bound D1 database safely per request under nodejs_compat.
+const dbEnvStorage = new AsyncLocalStorage<D1Env>();
+
+function isD1Database(value: unknown): value is D1Database {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as D1Database).prepare === "function" &&
+    typeof (value as D1Database).batch === "function"
+  );
+}
+
+/**
+ * Runs a request handler with the Cloudflare environment bound so server
+ * functions calling `getDb()` can access `env.DB`.
+ */
+export function runWithDbEnv<T>(env: unknown, fn: () => T): T {
+  const candidate =
+    typeof env === "object" && env !== null ? (env as D1Env) : {};
+  return dbEnvStorage.run(candidate, fn);
+}
+
+/**
+ * Returns the Cloudflare D1 binding (`env.DB`) when passed explicitly or bound
+ * to the current request context, or `null` when D1 is not configured.
+ */
+export function getDb(env?: D1Env): D1Database | null {
+  const source = env !== undefined ? env : dbEnvStorage.getStore();
+  const db = source?.DB;
+  return isD1Database(db) ? db : null;
+}
+
+/** Canonical ISO-8601 UTC timestamp string matching D1's schema default. */
+export function nowIso(date: Date = new Date()): string {
+  return date.toISOString();
+}
+
+const IST_DAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/**
+ * Returns today's calendar date in IST as 'YYYY-MM-DD'.
+ * Replaces Postgres: (now() AT TIME ZONE 'Asia/Kolkata')::date
+ */
+export function todayIST(date: Date = new Date()): string {
+  const parts = IST_DAY_FORMATTER.formatToParts(date);
+  const year = parts.find((p) => p.type === "year")?.value ?? "";
+  const month = parts.find((p) => p.type === "month")?.value ?? "";
+  const day = parts.find((p) => p.type === "day")?.value ?? "";
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Returns the IST calendar date `days` before `date` as 'YYYY-MM-DD'.
+ * Replaces Postgres: (now() AT TIME ZONE 'Asia/Kolkata')::date - $n::int
+ */
+export function daysAgoIST(days: number, date: Date = new Date()): string {
+  const anchor = todayIST(date);
+  const ms = Date.parse(`${anchor}T00:00:00Z`) - Math.trunc(days) * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Safe chunk size for SQLite/D1 `IN (?, ...)` lists.
+ * Cloudflare D1 limits bound parameters per statement to 100.
+ */
+export const D1_IN_CHUNK_SIZE = 90;
+
+/** Splits an array into fixed-size chunks for D1's bound-parameter limit. */
+export function chunkArray<T>(items: readonly T[], size: number = D1_IN_CHUNK_SIZE): T[][] {
+  if (items.length === 0) return [];
+  const step = Math.max(1, Math.min(Math.trunc(size), D1_IN_CHUNK_SIZE));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += step) {
+    chunks.push(items.slice(i, i + step));
+  }
+  return chunks;
+}
+
+/** Builds a comma-separated placeholder string ("?, ?, ?") for `IN (...)`. */
+export function placeholders(count: number): string {
+  if (count <= 0) return "";
+  return Array.from({ length: count }, () => "?").join(", ");
+}
+
+/**
+ * Parses a JSON TEXT column from D1 (defensively accepting an already-parsed
+ * object as well). Returns `null` when missing or malformed.
+ */
+export function parseJsonColumn<T>(value: unknown): T | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "object") return value as T;
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return null;
+  }
+}
+
+const CACHE_RANGE_PATTERN =
+  /^(24h|7d|14d|30d|90d|365d|all|custom:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}(:(hour|day))?)$/;
+
+/**
+ * Validates cache keys for `cloudflare_analytics_cache` and
+ * `cloudflare_rum_cache` (replaces Postgres regex CHECK omitted in SQLite).
+ */
+export function isValidCacheRange(range: string): boolean {
+  return CACHE_RANGE_PATTERN.test(range);
+}

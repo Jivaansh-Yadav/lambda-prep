@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { sql } from "./db";
+import { chunkArray, daysAgoIST, getDb, nowIso, placeholders, todayIST } from "./db";
 import { parseFileIdBatch } from "./file-id-batch";
 import { resolveFileMetadata } from "./resource-lookup-server";
 import { RateLimiter } from "./rate-limit";
@@ -19,23 +19,21 @@ export type ResourceViewSummary = { count: number };
 
 /** Current lifetime count for one file (0 when unknown or unconfigured). */
 async function readViewCount(fileId: string): Promise<number> {
-  if (!sql) return 0;
+  const db = getDb();
+  if (!db) return 0;
   try {
-    const rows = await sql.query(`SELECT view_count FROM resource_views WHERE file_id = $1`, [fileId]);
-    const row = rows[0] as { view_count: number } | undefined;
-    return row?.view_count ?? 0;
+    const row = await db
+      .prepare(`SELECT view_count FROM resource_views WHERE file_id = ?`)
+      .bind(fileId)
+      .first<{ view_count: number }>();
+    return Number(row?.view_count ?? 0);
   } catch {
     return 0;
   }
 }
 
-/** Calendar timezone for the "today" buckets behind the Trending section.
- * The audience is ICSE/ISC students in India, so a day has to roll over at
- * midnight IST rather than midnight UTC — a file watched at 1 AM IST would
- * otherwise still count towards the previous day. Postgres does the bucketing
- * (`now() AT TIME ZONE 'Asia/Kolkata'`), so the writes and the reads below can
- * never disagree about which day it is, no matter which instance served them. */
-const TRENDING_TIMEZONE = "Asia/Kolkata";
+/** Calendar day bucketing for Trending uses `todayIST()` / `daysAgoIST()` in
+ * Asia/Kolkata so days roll over at midnight IST rather than midnight UTC. */
 
 // View writes are anonymous and public, so they need a brake: one IP could
 // otherwise inflate a file's counters (and its Trending rank) in a loop.
@@ -70,7 +68,8 @@ export const recordResourceView = createServerFn({ method: "POST" })
     return { fileId };
   })
   .handler(async ({ data }): Promise<ResourceViewSummary> => {
-    if (!sql) return { count: 0 };
+    const db = getDb();
+    if (!db) return { count: 0 };
 
     const metadata = await resolveFileMetadata(data.fileId);
     if (!metadata) return { count: 0 };
@@ -89,40 +88,43 @@ export const recordResourceView = createServerFn({ method: "POST" })
       return { count: await readViewCount(data.fileId) };
     }
 
-    try {
-      const rows = await sql.query(
+    const now = nowIso();
+    const day = todayIST();
+    const upsertLifetime = db
+      .prepare(
         `INSERT INTO resource_views (file_id, view_count, last_viewed_at)
-         VALUES ($1, 1, now())
-         ON CONFLICT (file_id) DO UPDATE SET view_count = resource_views.view_count + 1, last_viewed_at = now()
-         RETURNING view_count`,
-        [data.fileId]
-      );
-      const row = rows[0] as { view_count: number } | undefined;
-      // Same view, second table: a per-day bucket that the Trending section
-      // reads. Kept separate from the lifetime counter above so "top files
-      // today" never has to scan a log, and so a day's ranking resets itself
-      // without any scheduled job. The class/subject/source/name columns are
-      // denormalised at write time — the viewer already knows them, and that
-      // keeps the read path a single indexed query instead of resolving ids
-      // against the whole resource catalog on every class page.
-      await sql.query(
+         VALUES (?, 1, ?)
+         ON CONFLICT (file_id) DO UPDATE SET view_count = resource_views.view_count + 1, last_viewed_at = excluded.last_viewed_at
+         RETURNING view_count`
+      )
+      .bind(data.fileId, now);
+    const upsertDaily = db
+      .prepare(
         `INSERT INTO resource_daily_views (file_id, day, view_count, class_slug, subject, source, file_name)
-         VALUES ($1, (now() AT TIME ZONE $2)::date, 1, $3, $4, $5, $6)
+         VALUES (?, ?, 1, ?, ?, ?, ?)
          ON CONFLICT (file_id, day) DO UPDATE SET
            view_count = resource_daily_views.view_count + 1,
-           class_slug = COALESCE(EXCLUDED.class_slug, resource_daily_views.class_slug),
-           subject = COALESCE(EXCLUDED.subject, resource_daily_views.subject),
-           source = COALESCE(EXCLUDED.source, resource_daily_views.source),
-           file_name = COALESCE(EXCLUDED.file_name, resource_daily_views.file_name)`,
-        [data.fileId, TRENDING_TIMEZONE, metadata.classSlug, metadata.subject, metadata.source, metadata.name]
-      ).catch((error: unknown) => {
-        // Trending is a nice-to-have; never let it break the view counter.
-        console.error("[resource-views] failed to record daily view", error);
-      });
-      return { count: row?.view_count ?? 0 };
+           class_slug = COALESCE(excluded.class_slug, resource_daily_views.class_slug),
+           subject = COALESCE(excluded.subject, resource_daily_views.subject),
+           source = COALESCE(excluded.source, resource_daily_views.source),
+           file_name = COALESCE(excluded.file_name, resource_daily_views.file_name)`
+      )
+      .bind(data.fileId, day, metadata.classSlug, metadata.subject, metadata.source, metadata.name);
+
+    try {
+      const [viewsResult] = await db.batch<{ view_count: number }>([upsertLifetime, upsertDaily]);
+      return { count: Number(viewsResult?.results[0]?.view_count ?? 0) };
     } catch (error) {
-      console.error("[resource-views] failed to record view", error);
-      return { count: 0 };
+      // Trending is a nice-to-have; fall back to recording the lifetime counter alone
+      // if the daily bucket write fails unexpectedly.
+      console.error("[resource-views] batch write failed, retrying lifetime view only", error);
+      try {
+        const row = await upsertLifetime.first<{ view_count: number }>();
+        return { count: Number(row?.view_count ?? 0) };
+      } catch (fallbackError) {
+        console.error("[resource-views] failed to record view", fallbackError);
+        return { count: 0 };
+      }
     }
   });
 
@@ -162,23 +164,17 @@ export const getTrendingFiles = createServerFn({ method: "POST" })
     return { classSlug: d.classSlug, subject, limit };
   })
   .handler(async ({ data }): Promise<TrendingResult> => {
-    if (!sql) return { files: [], days: 1 };
+    const db = getDb();
+    if (!db) return { files: [], days: 1 };
     try {
-      // One query over the widest window, then the widening itself happens in
-      // memory — cheapest possible read (a class/week of rows is tiny) and no
-      // cascade of round trips for the common "today already has 5" case.
-      const rows = await sql.query(
-        `SELECT file_id, file_name, subject, source,
-                day::text AS day, view_count,
-                (now() AT TIME ZONE $1)::date::text AS today
-         FROM resource_daily_views
-         WHERE day > (now() AT TIME ZONE $1)::date - $2::int
-           AND class_slug = $3
-           AND ($4::text IS NULL OR subject = $4)
-           AND subject IS NOT NULL
-           AND source IS NOT NULL`,
-        [TRENDING_TIMEZONE, TRENDING_MAX_DAYS, data.classSlug, data.subject]
-      );
+      const today = todayIST();
+      const cutoffDay = daysAgoIST(TRENDING_MAX_DAYS);
+      const hasSubject = data.subject !== null;
+      const subjectClause = hasSubject ? "AND subject = ?" : "";
+      const bindParams = hasSubject
+        ? [cutoffDay, data.classSlug, data.subject]
+        : [cutoffDay, data.classSlug];
+
       type Row = {
         file_id: string;
         file_name: string | null;
@@ -186,14 +182,24 @@ export const getTrendingFiles = createServerFn({ method: "POST" })
         source: string;
         day: string;
         view_count: number;
-        today: string;
       };
-      const all = rows as Row[];
-      const first = all[0];
-      if (!first) return { files: [], days: 1 };
+      const result = await db
+        .prepare(
+          `SELECT file_id, file_name, subject, source, day, view_count
+           FROM resource_daily_views
+           WHERE day > ?
+             AND class_slug = ?
+             ${subjectClause}
+             AND subject IS NOT NULL
+             AND source IS NOT NULL`
+        )
+        .bind(...bindParams)
+        .all<Row>();
+      const all = result.results;
+      if (all.length === 0) return { files: [], days: 1 };
 
       const DAY_MS = 86_400_000;
-      const todayMs = Date.parse(`${first.today}T00:00:00Z`);
+      const todayMs = Date.parse(`${today}T00:00:00Z`);
       const daysAgo = (day: string) => Math.round((todayMs - Date.parse(`${day}T00:00:00Z`)) / DAY_MS);
 
       let files: TrendingFile[] = [];
@@ -202,9 +208,10 @@ export const getTrendingFiles = createServerFn({ method: "POST" })
         const totals = new Map<string, TrendingFile>();
         for (const row of all) {
           if (daysAgo(row.day) > window - 1) continue;
+          const viewCount = Number(row.view_count);
           const seen = totals.get(row.file_id);
           if (seen) {
-            seen.views += row.view_count;
+            seen.views += viewCount;
             continue;
           }
           totals.set(row.file_id, {
@@ -212,7 +219,7 @@ export const getTrendingFiles = createServerFn({ method: "POST" })
             name: row.file_name ?? "Untitled file",
             subject: row.subject,
             source: row.source === "cisce" ? ("cisce" as const) : ("community" as const),
-            views: row.view_count,
+            views: viewCount,
           });
         }
         files = [...totals.values()]
@@ -239,10 +246,13 @@ export const getResourceViewCount = createServerFn({ method: "POST" })
     return { fileId: d.fileId };
   })
   .handler(async ({ data }): Promise<ResourceViewSummary> => {
-    if (!sql) return { count: 0 };
-    const rows = await sql.query(`SELECT view_count FROM resource_views WHERE file_id = $1`, [data.fileId]);
-    const row = rows[0] as { view_count: number } | undefined;
-    return { count: row?.view_count ?? 0 };
+    const db = getDb();
+    if (!db) return { count: 0 };
+    const row = await db
+      .prepare(`SELECT view_count FROM resource_views WHERE file_id = ?`)
+      .bind(data.fileId)
+      .first<{ view_count: number }>();
+    return { count: Number(row?.view_count ?? 0) };
   });
 
 /** Batch view-count lookup for a set of file ids, mirroring
@@ -256,14 +266,19 @@ export const getResourceViewsBatch = createServerFn({ method: "POST" })
     return { fileIds: parseFileIdBatch(d?.fileIds) };
   })
   .handler(async ({ data }): Promise<Record<string, number>> => {
-    if (!sql || data.fileIds.length === 0) return {};
-    const rows = await sql.query(
-      `SELECT file_id, view_count FROM resource_views WHERE file_id = ANY($1)`,
-      [data.fileIds]
-    );
+    const db = getDb();
+    if (!db || data.fileIds.length === 0) return {};
     const out: Record<string, number> = {};
-    for (const row of rows as Array<{ file_id: string; view_count: number }>) {
-      out[row.file_id] = row.view_count;
+    for (const chunk of chunkArray(data.fileIds)) {
+      const result = await db
+        .prepare(
+          `SELECT file_id, view_count FROM resource_views WHERE file_id IN (${placeholders(chunk.length)})`
+        )
+        .bind(...chunk)
+        .all<{ file_id: string; view_count: number }>();
+      for (const row of result.results) {
+        out[row.file_id] = Number(row.view_count);
+      }
     }
     return out;
   });

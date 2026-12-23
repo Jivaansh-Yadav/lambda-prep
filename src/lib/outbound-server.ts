@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader, getRequestIP } from "@tanstack/react-start/server";
-import { sql } from "./db";
+import { getDb, nowIso } from "./db";
 
 // ---------------------------------------------------------------------
 // Outbound clicks (table: outbound_clicks).
@@ -128,15 +128,27 @@ export const recordOutboundClick = createServerFn({ method: "POST" })
     };
   })
   .handler(async ({ data }): Promise<OutboundClickResult> => {
-    if (!sql) return { ok: false };
+    const db = getDb();
+    if (!db) return { ok: false };
     if (!withinWriteLimit(readClientIp())) return { ok: false };
 
     try {
-      await sql.query(
-        `INSERT INTO outbound_clicks (destination, entry, board, class_slug, subject, path, country)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [data.destination, data.entry, data.board, data.classSlug, data.subject, data.path, readCountry()],
-      );
+      await db
+        .prepare(
+          `INSERT INTO outbound_clicks (destination, entry, board, class_slug, subject, path, country, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          data.destination,
+          data.entry,
+          data.board,
+          data.classSlug,
+          data.subject,
+          data.path,
+          readCountry(),
+          nowIso(),
+        )
+        .run();
       return { ok: true };
     } catch (error) {
       console.error("[outbound] failed to record click", error);

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestIP } from "@tanstack/react-start/server";
-import { sql } from "./db";
+import { chunkArray, getDb, nowIso, placeholders } from "./db";
 import {
   createUploadSession,
   findDriveFileByName,
@@ -188,7 +188,7 @@ export const createContributionUploadSession = createServerFn({ method: "POST" }
     return { size, uploadName, details };
   })
   .handler(async ({ data }): Promise<UploadSessionResult> => {
-    if (!sql) return { ok: false, reason: "Contribution storage isn't configured." };
+    if (!getDb()) return { ok: false, reason: "Contribution storage isn't configured." };
     if (isRateLimited(getClientIp())) {
       return { ok: false, reason: "Too many submissions — please try again later." };
     }
@@ -257,20 +257,27 @@ const CONTRIBUTION_NAME_SUFFIX = / - \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?:\.[A-
  * reversible for 30 days.
  */
 async function sweepOrphanedContributionUploads(config: DriveIntegrationConfig): Promise<void> {
-  if (!sql) return;
+  const db = getDb();
+  if (!db) return;
   const cutoff = new Date(Date.now() - ORPHAN_GRACE_MS).toISOString();
   const candidates = (await listDriveFilesCreatedBefore(config, CONTRIBUTIONS_FOLDER_ID, cutoff, 20))
     .filter((entry) => CONTRIBUTION_NAME_SUFFIX.test(entry.name))
     .slice(0, ORPHAN_SWEEP_LIMIT * 4);
   if (candidates.length === 0) return;
 
-  const known = await sql.query(
-    "SELECT drive_file_id FROM resource_contributions WHERE drive_file_id = ANY($1::text[])",
-    [candidates.map((entry) => entry.id)]
-  );
-  const claimed = new Set(
-    known.map((row) => String((row as { drive_file_id: string | null }).drive_file_id ?? ""))
-  );
+  const claimed = new Set<string>();
+  const candidateIds = candidates.map((entry) => entry.id);
+  for (const chunk of chunkArray(candidateIds)) {
+    const known = await db
+      .prepare(
+        `SELECT drive_file_id FROM resource_contributions WHERE drive_file_id IN (${placeholders(chunk.length)})`
+      )
+      .bind(...chunk)
+      .all<{ drive_file_id: string | null }>();
+    for (const row of known.results) {
+      if (row.drive_file_id) claimed.add(String(row.drive_file_id));
+    }
+  }
 
   const orphans = candidates.filter((entry) => !claimed.has(entry.id)).slice(0, ORPHAN_SWEEP_LIMIT);
   for (const orphan of orphans) {
@@ -318,7 +325,7 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
     return { uploadUrl, token, size, driveFileName, details };
   })
   .handler(async ({ data }): Promise<SubmitUploadedResult> => {
-    if (!sql) return { ok: false, reason: "Contribution storage isn't configured." };
+    if (!getDb()) return { ok: false, reason: "Contribution storage isn't configured." };
 
     const config = await getDriveIntegrationConfig();
     if (!config) {
@@ -375,23 +382,29 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
       return { ok: false, reason: "That file type isn't accepted." };
     }
 
+    const db = getDb();
+    if (!db) {
+      return { ok: false, reason: "The file uploaded, but contribution storage isn't configured." };
+    }
+
     try {
       // Idempotent: a retried confirm (or a double submit) returns the row
       // that already exists instead of creating a second one.
-      const existing = await sql.query(
-        "SELECT id FROM resource_contributions WHERE drive_file_id = $1 LIMIT 1",
-        [uploaded.id]
-      );
-      const existingRow = existing[0] as { id: number } | undefined;
+      const existingRow = await db
+        .prepare("SELECT id FROM resource_contributions WHERE drive_file_id = ? LIMIT 1")
+        .bind(uploaded.id)
+        .first<{ id: number }>();
       if (existingRow) return { ok: true, id: Number(existingRow.id) };
 
-      const rows = await sql.query(
-        `INSERT INTO resource_contributions
-           (submission_type, file_name, class_slug, subject, description, contributor_alias,
-            drive_file_id, drive_file_link, contact_method)
-         VALUES ('upload', $1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id`,
-        [
+      const row = await db
+        .prepare(
+          `INSERT INTO resource_contributions
+             (submission_type, file_name, class_slug, subject, description, contributor_alias,
+              drive_file_id, drive_file_link, contact_method, created_at)
+           VALUES ('upload', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id`
+        )
+        .bind(
           data.details.fileName,
           data.details.classLabel || data.details.classSlug,
           data.details.subject,
@@ -400,9 +413,9 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
           uploaded.id,
           uploaded.webViewLink,
           data.details.contactMethod,
-        ]
-      );
-      const row = rows[0] as { id: number } | undefined;
+          nowIso()
+        )
+        .first<{ id: number }>();
       return { ok: true, id: row ? Number(row.id) : 0 };
     } catch (error) {
       console.error("[contribute] failed to insert upload contribution", error);
@@ -430,19 +443,22 @@ export const submitContributionLink = createServerFn({ method: "POST" })
     return { driveLink, details };
   })
   .handler(async ({ data }): Promise<SubmitContributionResult> => {
-    if (!sql) return { ok: false, reason: "Contribution storage isn't configured." };
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Contribution storage isn't configured." };
     if (isRateLimited(getClientIp())) {
       return { ok: false, reason: "Too many submissions — please try again later." };
     }
 
     try {
-      const rows = await sql.query(
-        `INSERT INTO resource_contributions
-           (submission_type, file_name, class_slug, subject, description, contributor_alias,
-            shared_drive_link, contact_method)
-         VALUES ('drive_link', $1, $2, $3, $4, $5, $6, $7)
-         RETURNING id`,
-        [
+      const row = await db
+        .prepare(
+          `INSERT INTO resource_contributions
+             (submission_type, file_name, class_slug, subject, description, contributor_alias,
+              shared_drive_link, contact_method, created_at)
+           VALUES ('drive_link', ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id`
+        )
+        .bind(
           data.details.fileName,
           data.details.classLabel || data.details.classSlug,
           data.details.subject,
@@ -450,10 +466,10 @@ export const submitContributionLink = createServerFn({ method: "POST" })
           data.details.contributorAlias || null,
           data.driveLink,
           data.details.contactMethod,
-        ]
-      );
-      const row = rows[0] as { id: number } | undefined;
-      return { ok: true, id: row?.id ?? 0 };
+          nowIso()
+        )
+        .first<{ id: number }>();
+      return { ok: true, id: Number(row?.id ?? 0) };
     } catch (error) {
       console.error("[contribute] failed to insert link contribution", error);
       return { ok: false, reason: "Could not save your submission. Try again." };
@@ -522,19 +538,22 @@ export const getAdminContributions = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<AdminContributionsResult> => {
     await requirePasscode();
 
-    if (!sql) {
-      return { configured: false, reason: "Database isn't configured (missing DATABASE_URL)." };
+    const db = getDb();
+    if (!db) {
+      return { configured: false, reason: "Database isn't configured (missing D1 DB binding)." };
     }
 
     try {
-      const rows = await sql.query(
-        `SELECT id, created_at, submission_type, file_name, class_slug, subject, description,
-                contributor_alias, drive_file_id, drive_file_link, shared_drive_link, contact_method,
-                status
-         FROM resource_contributions
-         ORDER BY created_at DESC`
-      );
-      return { configured: true, contributions: (rows as Record<string, unknown>[]).map(mapContributionRow) };
+      const result = await db
+        .prepare(
+          `SELECT id, created_at, submission_type, file_name, class_slug, subject, description,
+                  contributor_alias, drive_file_id, drive_file_link, shared_drive_link, contact_method,
+                  status
+           FROM resource_contributions
+           ORDER BY created_at DESC`
+        )
+        .all<Record<string, unknown>>();
+      return { configured: true, contributions: result.results.map(mapContributionRow) };
     } catch (error) {
       return {
         configured: false,
@@ -563,15 +582,18 @@ export const updateContributionStatus = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<UpdateContributionStatusResult> => {
     await requirePasscode();
 
-    if (!sql) return { ok: false, reason: "Database isn't configured." };
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Database isn't configured." };
 
     try {
-      await sql.query(
-        `UPDATE resource_contributions
-         SET status = $1, reviewed_at = now()
-         WHERE id = $2`,
-        [data.status, data.id]
-      );
+      await db
+        .prepare(
+          `UPDATE resource_contributions
+           SET status = ?, reviewed_at = ?
+           WHERE id = ?`
+        )
+        .bind(data.status, nowIso(), data.id)
+        .run();
       return { ok: true };
     } catch (error) {
       console.error("[contribute] failed to update status", error);

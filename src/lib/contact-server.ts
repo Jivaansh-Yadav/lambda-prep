@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestIP } from "@tanstack/react-start/server";
-import { sql } from "./db";
+import { getDb, nowIso } from "./db";
 import { requirePasscode } from "./admin-server";
 
 // ---------------------------------------------------------------------
@@ -91,19 +91,21 @@ export type SubmitContactMessageResult = { ok: true; id: number } | { ok: false;
 export const submitContactMessage = createServerFn({ method: "POST" })
   .validator((data: unknown) => validateContactMessage(data as Record<string, unknown>))
   .handler(async ({ data }): Promise<SubmitContactMessageResult> => {
-    if (!sql) return { ok: false, reason: "Messaging isn't configured right now." };
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Messaging isn't configured right now." };
     if (isRateLimited(getClientIp())) {
       return { ok: false, reason: "Too many messages sent — please try again later." };
     }
 
     try {
-      const rows = await sql.query(
-        `INSERT INTO contact_messages (name, email, subject, message, social_handle)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id`,
-        [data.name, data.email, data.subject, data.message, data.socialHandle || null]
-      );
-      const row = rows[0] as { id: number } | undefined;
+      const row = await db
+        .prepare(
+          `INSERT INTO contact_messages (name, email, subject, message, social_handle, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           RETURNING id`
+        )
+        .bind(data.name, data.email, data.subject, data.message, data.socialHandle || null, nowIso())
+        .first<{ id: number }>();
       return { ok: true, id: Number(row?.id ?? 0) };
     } catch (error) {
       console.error("[contact] failed to insert message", error);
@@ -156,17 +158,20 @@ export const getAdminContactMessages = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<AdminContactMessagesResult> => {
     await requirePasscode();
 
-    if (!sql) {
-      return { configured: false, reason: "Database isn't configured (missing DATABASE_URL)." };
+    const db = getDb();
+    if (!db) {
+      return { configured: false, reason: "Database isn't configured (missing D1 DB binding)." };
     }
 
     try {
-      const rows = await sql.query(
-        `SELECT id, created_at, name, email, subject, message, status, social_handle
-         FROM contact_messages
-         ORDER BY created_at DESC`
-      );
-      return { configured: true, messages: (rows as Record<string, unknown>[]).map(mapContactMessageRow) };
+      const result = await db
+        .prepare(
+          `SELECT id, created_at, name, email, subject, message, status, social_handle
+           FROM contact_messages
+           ORDER BY created_at DESC`
+        )
+        .all<Record<string, unknown>>();
+      return { configured: true, messages: result.results.map(mapContactMessageRow) };
     } catch (error) {
       return {
         configured: false,
@@ -189,15 +194,18 @@ export const updateContactMessageStatus = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<UpdateContactMessageStatusResult> => {
     await requirePasscode();
 
-    if (!sql) return { ok: false, reason: "Database isn't configured." };
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Database isn't configured." };
 
     try {
-      await sql.query(
-        `UPDATE contact_messages
-         SET status = $1, reviewed_at = now()
-         WHERE id = $2`,
-        [data.status, data.id]
-      );
+      await db
+        .prepare(
+          `UPDATE contact_messages
+           SET status = ?, reviewed_at = ?
+           WHERE id = ?`
+        )
+        .bind(data.status, nowIso(), data.id)
+        .run();
       return { ok: true };
     } catch (error) {
       console.error("[contact] failed to update status", error);
