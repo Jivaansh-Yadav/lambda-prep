@@ -150,6 +150,37 @@ function withSecurityHeaders(response: Response, pathname: string): Response {
   });
 }
 
+/**
+ * Resolves the Cloudflare Workers/Pages `env` binding object.
+ *
+ * Nitro 3's Cloudflare Pages runtime calls `augmentReq(req, { env, context })`
+ * and then invokes the SSR service with `fetch(request)` only — leaving the
+ * `env` and `ctx` parameters `undefined`. Checking `request.runtime.cloudflare.env`
+ * and `globalThis.__env__` ensures D1 (`env.DB`) and secrets (`ADMIN_PASSCODE`,
+ * `ADMIN_SESSION_SECRET`) are always available in production and dev.
+ */
+function resolveCloudflareEnv(request: Request, env: unknown): unknown {
+  if (typeof env === "object" && env !== null && Object.keys(env).length > 0) {
+    return env;
+  }
+  const reqRuntime = (
+    request as { runtime?: { cloudflare?: { env?: unknown; context?: unknown } } }
+  ).runtime?.cloudflare?.env;
+  if (typeof reqRuntime === "object" && reqRuntime !== null) {
+    return reqRuntime;
+  }
+  const globalEnv = (globalThis as { __env__?: unknown }).__env__;
+  if (typeof globalEnv === "object" && globalEnv !== null) {
+    return globalEnv;
+  }
+  return env;
+}
+
+function resolveCloudflareCtx(request: Request, ctx: unknown): unknown {
+  if (ctx !== undefined && ctx !== null) return ctx;
+  return (request as { runtime?: { cloudflare?: { context?: unknown } } }).runtime?.cloudflare?.context;
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     // Short links (/drive, /github). public/_redirects covers hosts that read
@@ -164,13 +195,18 @@ export default {
       });
     }
 
+    const runtimeEnv = resolveCloudflareEnv(request, env);
+    const runtimeCtx = resolveCloudflareCtx(request, ctx);
+
     if (url.pathname === BEACON_ENDPOINT) {
-      return withSecurityHeaders(await handleEngagementBeacon(request, env), url.pathname);
+      return withSecurityHeaders(await handleEngagementBeacon(request, runtimeEnv), url.pathname);
     }
 
     try {
       const handler = await getServerEntry();
-      const response = await runWithDbEnv(env, () => handler.fetch(request, env, ctx));
+      const response = await runWithDbEnv(runtimeEnv, () =>
+        handler.fetch(request, runtimeEnv, runtimeCtx),
+      );
       return withSecurityHeaders(await normalizeCatastrophicSsrResponse(response), url.pathname);
     } catch (error) {
       console.error(error);

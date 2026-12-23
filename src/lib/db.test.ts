@@ -75,6 +75,18 @@ describe("db helpers", () => {
         // Empty binding falls back to process.env rather than hiding a configured value.
         expect(getEnvVar(key)).toBe("node-value");
       });
+
+      const globalObj = globalThis as { __env__?: Record<string, unknown> };
+      const prevGlobal = globalObj.__env__;
+      const globalDb = createFakeD1();
+      globalObj.__env__ = { [key]: "global-env-secret", DB: globalDb };
+      try {
+        expect(getEnvVar(key)).toBe("global-env-secret");
+        expect(getDb()).toBe(globalDb);
+      } finally {
+        if (prevGlobal === undefined) delete globalObj.__env__;
+        else globalObj.__env__ = prevGlobal;
+      }
     } finally {
       if (previous === undefined) delete process.env[key];
       else process.env[key] = previous;

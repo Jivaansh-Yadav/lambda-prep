@@ -55,26 +55,40 @@ export function runWithDbEnv<T>(env: unknown, fn: () => T): T {
   return dbEnvStorage.run(candidate, fn);
 }
 
+function getGlobalEnv(): D1Env | undefined {
+  const candidate = (globalThis as { __env__?: unknown }).__env__;
+  return typeof candidate === "object" && candidate !== null ? (candidate as D1Env) : undefined;
+}
+
 /**
  * Returns the Cloudflare D1 binding (`env.DB`) when passed explicitly or bound
  * to the current request context, or `null` when D1 is not configured.
  */
 export function getDb(env?: D1Env): D1Database | null {
-  const source = env !== undefined ? env : dbEnvStorage.getStore();
-  const db = source?.DB;
-  return isD1Database(db) ? db : null;
+  if (env !== undefined) {
+    return isD1Database(env.DB) ? env.DB : null;
+  }
+  const storeDb = dbEnvStorage.getStore()?.DB;
+  if (isD1Database(storeDb)) return storeDb;
+  const globalDb = getGlobalEnv()?.DB;
+  return isD1Database(globalDb) ? globalDb : null;
 }
 
 /**
  * Reads a runtime environment variable or secret from the request-scoped
- * Cloudflare `env` binding first, falling back to `process.env` for Node/Vitest.
- * Must be called at request time rather than module top-level because Workers
- * only expose secrets inside `fetch(request, env, ctx)`.
+ * Cloudflare `env` binding first, then `globalThis.__env__`, falling back to
+ * `process.env` for Node/Vitest. Must be called at request time rather than
+ * module top-level because Workers only expose secrets inside `fetch(request, env, ctx)`.
  */
 export function getEnvVar(name: string): string | undefined {
   const store = dbEnvStorage.getStore();
   if (store && Object.prototype.hasOwnProperty.call(store, name)) {
     const value = store[name];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  const globalEnv = getGlobalEnv();
+  if (globalEnv && Object.prototype.hasOwnProperty.call(globalEnv, name)) {
+    const value = globalEnv[name];
     if (typeof value === "string" && value.length > 0) return value;
   }
   if (typeof process !== "undefined" && process.env) {
