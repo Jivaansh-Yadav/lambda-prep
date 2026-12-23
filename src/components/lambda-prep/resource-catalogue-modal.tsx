@@ -7,6 +7,12 @@ import {
   X,
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ADMIN_TONE_STYLES,
+  ExportCsvButton,
+  ResourceDeltaBadge,
+  downloadCsv,
+} from '@/components/lambda-prep/admin-analytics/admin-ui';
 import { Button } from '@/components/ui/button';
 import {
   ModalClose,
@@ -60,23 +66,7 @@ function DeltaLabel({ delta, compact = false }: { delta: number | null; compact?
   if (delta === null) {
     return compact ? null : <span className="font-mono text-xs text-muted-foreground">—</span>;
   }
-  if (delta === 0) {
-    return (
-      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-        {compact ? '±0' : '0'}
-      </span>
-    );
-  }
-  const positive = delta > 0;
-  return (
-    <span
-      className={`font-mono text-[11px] font-medium tabular-nums ${
-        positive ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
-      }`}
-    >
-      {positive ? `+${formatNum(delta)}` : `−${formatNum(Math.abs(delta))}`}
-    </span>
-  );
+  return <ResourceDeltaBadge delta={delta} size="xs" />;
 }
 
 function SummaryStrip({
@@ -94,11 +84,11 @@ function SummaryStrip({
   const commIsc = counts.bySource.community['isc-11'].total + counts.bySource.community['isc-12'].total;
 
   return (
-    <div className="grid grid-cols-1 divide-y rounded-lg border bg-muted/20 sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
-      <div className="p-3.5">
-        <p className="text-xs text-muted-foreground">{label} · Grand total</p>
-        <div className="mt-1 flex items-baseline gap-2">
-          <span className="font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.indigo.border} ${ADMIN_TONE_STYLES.indigo.surface}`}>
+        <p className="text-xs font-medium text-muted-foreground">{label} · Grand total</p>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
             {formatNum(counts.grandTotal)}
           </span>
           {delta !== null && <DeltaLabel delta={delta} compact />}
@@ -108,9 +98,9 @@ function SummaryStrip({
         </p>
       </div>
 
-      <div className="p-3.5">
-        <p className="text-xs text-muted-foreground">Official CISCE sum</p>
-        <p className="mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+      <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.teal.border} ${ADMIN_TONE_STYLES.teal.surface}`}>
+        <p className="text-xs font-medium text-muted-foreground">Official CISCE sum</p>
+        <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
           {formatNum(counts.sourceSums.cisce)}
         </p>
         <p className="mt-1 text-xs tabular-nums text-muted-foreground">
@@ -118,9 +108,9 @@ function SummaryStrip({
         </p>
       </div>
 
-      <div className="p-3.5">
-        <p className="text-xs text-muted-foreground">Community sum</p>
-        <p className="mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+      <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.violet.border} ${ADMIN_TONE_STYLES.violet.surface}`}>
+        <p className="text-xs font-medium text-muted-foreground">Community sum</p>
+        <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
           {formatNum(counts.sourceSums.community)}
         </p>
         <p className="mt-1 text-xs tabular-nums text-muted-foreground">
@@ -128,9 +118,9 @@ function SummaryStrip({
         </p>
       </div>
 
-      <div className="p-3.5">
-        <p className="text-xs text-muted-foreground">Board sums</p>
-        <p className="mt-1 font-mono text-lg font-semibold tracking-tight tabular-nums text-foreground">
+      <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.amber.border} ${ADMIN_TONE_STYLES.amber.surface}`}>
+        <p className="text-xs font-medium text-muted-foreground">Board sums</p>
+        <p className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-foreground">
           ICSE {formatNum(counts.boardSums.icse)}
           <span className="mx-1.5 font-normal text-muted-foreground">/</span>
           ISC {formatNum(counts.boardSums.isc)}
@@ -213,8 +203,8 @@ function RunSubjectDrawer({
         </div>
       </div>
 
-      <div className="mt-3 overflow-x-auto rounded-md border bg-background">
-        <table className="w-full border-collapse text-xs">
+      <div className="mt-3 overflow-x-auto rounded-2xl border border-border/70 bg-background">
+        <table className="w-full border-collapse text-sm">
           <thead>
             <tr className="border-b bg-muted/30 text-left text-muted-foreground">
               <th className="px-3 py-2 font-medium">Subject</th>
@@ -350,22 +340,66 @@ export function ResourceCatalogueModal({
     ? `Latest run #${latestCompletedRun.runNumber || latestCompletedRun.runId}`
     : 'Current site build';
 
+  function handleExportCatalogue() {
+    downloadCsv(
+      'lambda-prep-resource-catalogue',
+      [
+        'Run',
+        'Date',
+        'Event',
+        'Status',
+        'CISCE ICSE 9',
+        'CISCE ICSE 10',
+        'CISCE ISC 11',
+        'CISCE ISC 12',
+        'CISCE Sum',
+        'Community ICSE 9',
+        'Community ICSE 10',
+        'Community ISC 11',
+        'Community ISC 12',
+        'Community Sum',
+        'Misc',
+        'Grand Total',
+        'Delta',
+      ],
+      runs.map((r) => [
+        `#${r.runNumber || r.runId}`,
+        r.createdAt,
+        formatTrigger(r.event),
+        runStatusText(r),
+        r.counts?.bySource.cisce['icse-9'].total ?? '',
+        r.counts?.bySource.cisce['icse-10'].total ?? '',
+        r.counts?.bySource.cisce['isc-11'].total ?? '',
+        r.counts?.bySource.cisce['isc-12'].total ?? '',
+        r.counts?.sourceSums.cisce ?? '',
+        r.counts?.bySource.community['icse-9'].total ?? '',
+        r.counts?.bySource.community['icse-10'].total ?? '',
+        r.counts?.bySource.community['isc-11'].total ?? '',
+        r.counts?.bySource.community['isc-12'].total ?? '',
+        r.counts?.sourceSums.community ?? '',
+        r.counts?.miscTotal ?? '',
+        r.counts?.grandTotal ?? '',
+        r.deltaFromPrevious ?? '',
+      ]),
+    );
+  }
+
   return (
     <ModalRoot open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <ModalSurface
-        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-5"
-        className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border bg-background text-foreground shadow-xl"
+        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-5"
+        className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-violet-500/25 bg-background text-foreground shadow-2xl"
       >
         {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 bg-gradient-to-r from-violet-500/[0.08] via-indigo-500/[0.05] to-transparent px-6 py-5">
           <div className="min-w-0">
             <ModalTitle asChild>
-              <h2 className="text-base font-semibold tracking-tight text-foreground">
-                Resource catalogue
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">
+                Resource catalogue history
               </h2>
             </ModalTitle>
             <ModalDescription asChild>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <p className="mt-1 text-sm text-muted-foreground">
                 {result?.ok ? (
                   <>
                     <span className="font-mono">{result.repo}</span> ·{' '}
@@ -373,22 +407,24 @@ export function ResourceCatalogueModal({
                     {runs.length === 1 ? '' : 's'}
                   </>
                 ) : (
-                  'Per-run resource counts and sums from the update-resources GitHub Actions workflow.'
+                  'Per-run resource counts and deltas from the update-resources GitHub Actions workflow.'
                 )}
               </p>
             </ModalDescription>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <ExportCsvButton onClick={handleExportCatalogue} disabled={runs.length === 0} />
             <Button
               variant="outline"
-              size="sm"
+              size="icon"
               onClick={() => void load()}
               disabled={loading}
-              className="whitespace-nowrap"
+              title="Refresh catalogue history"
+              aria-label="Refresh catalogue history"
+              className="h-9 w-9 rounded-xl"
             >
-              {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-              Refresh
+              {loading ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
             </Button>
             <ModalClose asChild>
               <Button
@@ -396,8 +432,9 @@ export function ResourceCatalogueModal({
                 size="icon"
                 aria-label="Close resource catalogue"
                 onClick={onClose}
+                className="h-9 w-9 rounded-full"
               >
-                <X size={16} />
+                <X size={18} />
               </Button>
             </ModalClose>
           </div>
@@ -451,7 +488,7 @@ export function ResourceCatalogueModal({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
-                  className="inline-flex items-center gap-1 rounded-lg border bg-muted/30 p-1"
+                  className="inline-flex items-center gap-1 rounded-2xl border border-border/80 bg-muted/40 p-1"
                   role="tablist"
                   aria-label="Catalogue table view"
                 >
@@ -460,9 +497,9 @@ export function ResourceCatalogueModal({
                     role="tab"
                     aria-selected={viewMode === 'types'}
                     onClick={() => setViewMode('types')}
-                    className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all sm:text-sm ${
                       viewMode === 'types'
-                        ? 'bg-background text-foreground shadow-xs'
+                        ? 'bg-background text-violet-700 shadow-sm dark:text-violet-300'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -473,9 +510,9 @@ export function ResourceCatalogueModal({
                     role="tab"
                     aria-selected={viewMode === 'sums'}
                     onClick={() => setViewMode('sums')}
-                    className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all sm:text-sm ${
                       viewMode === 'sums'
-                        ? 'bg-background text-foreground shadow-xs'
+                        ? 'bg-background text-violet-700 shadow-sm dark:text-violet-300'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -483,14 +520,14 @@ export function ResourceCatalogueModal({
                   </button>
                 </div>
 
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground sm:text-sm">
                   Click any completed run to inspect its per-subject and misc breakdown.
                 </p>
               </div>
 
-              <div className="overflow-x-auto rounded-lg border">
+              <div className="overflow-x-auto rounded-2xl border border-border/70">
                 {viewMode === 'types' ? (
-                  <table className="w-full min-w-[920px] border-collapse text-xs">
+                  <table className="w-full min-w-[920px] border-collapse text-sm">
                     <thead>
                       <tr className="border-b bg-muted/40 text-[11px] text-muted-foreground">
                         <th rowSpan={2} className="px-3 py-2 text-left font-medium align-bottom">

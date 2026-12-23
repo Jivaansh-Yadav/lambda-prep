@@ -42,40 +42,42 @@ export function AdminCardInfo({
         aria-label={`About ${title}`}
         aria-haspopup="dialog"
         title={`About ${title}`}
-        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground/80 transition-all hover:border-indigo-500/25 hover:bg-indigo-500/10 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 dark:hover:text-indigo-300"
       >
-        <Info size={14} />
+        <Info size={16} />
       </button>
       {open &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[1px]"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
             onClick={close}
             role="presentation"
           >
             <div
-              className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl border border-border bg-background p-6 shadow-xl"
+              className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-500/25 bg-background shadow-2xl"
               onClick={(e) => e.stopPropagation()}
               role="dialog"
               aria-modal="true"
               aria-label={`About ${title}`}
             >
-              <div className="mb-3 flex items-start justify-between gap-4">
-                <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                  <Info size={16} className="shrink-0 text-indigo-500 dark:text-indigo-400" />
+              <div className="flex items-start justify-between gap-4 border-b border-border/70 bg-gradient-to-r from-indigo-500/[0.09] via-violet-500/[0.06] to-transparent px-6 py-5">
+                <h3 className="flex items-center gap-3 text-lg font-semibold text-foreground">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 dark:bg-indigo-400/20 dark:text-indigo-300">
+                    <Info size={18} />
+                  </span>
                   {title}
                 </h3>
                 <button
                   type="button"
                   autoFocus
                   onClick={close}
-                  className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   aria-label="Close"
                 >
-                  <X size={17} />
+                  <X size={18} />
                 </button>
               </div>
-              <div className="space-y-3 overflow-auto text-sm leading-relaxed text-muted-foreground">
+              <div className="space-y-4 overflow-auto px-6 py-5 text-[15px] leading-relaxed text-muted-foreground">
                 {children}
               </div>
             </div>
@@ -90,7 +92,7 @@ export function AdminCardInfo({
 export function AdminInfoNote({ lead, children }: { lead: string; children?: ReactNode }) {
   return (
     <p>
-      <strong className="font-medium text-foreground">{lead}</strong>
+      <strong className="font-semibold text-foreground">{lead}</strong>
       {children ? <> {children}</> : null}
     </p>
   );

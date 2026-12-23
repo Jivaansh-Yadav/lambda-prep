@@ -23,6 +23,7 @@ import {
   CircleDashed,
   Clock,
   Eye,
+  EyeOff,
   ExternalLink,
   File,
   FileImage,
@@ -71,6 +72,7 @@ import {
   triggerDatasetUpdate,
   getDatasetUpdateStatus,
   getDatasetUpdateOverview,
+  getResourceCatalogueHistory,
   getAdminResourceStats,
   getAdminLatestCommit,
   uploadResource,
@@ -106,9 +108,20 @@ import {
   type AnalyticsDashboardMode,
 } from '@/components/lambda-prep/admin-analytics/deep-analytics-view';
 import {
+  ADMIN_TONE_STYLES,
+  AdminChartTooltip,
+  AdminPanel,
+  type AdminTone,
+  CopyButton,
+  ExportCsvButton,
+  ResourceDeltaBadge,
+  downloadCsv,
+} from '@/components/lambda-prep/admin-analytics/admin-ui';
+import {
   AdminCardInfo,
   AdminInfoNote,
 } from '@/components/lambda-prep/admin-analytics/info-popover';
+import type { CatalogueWorkflowRunRow, ResourceCountsSummary } from '@/lib/resource-catalogue';
 import { compareValues, sortRows, timeValue, type SortState } from '@/lib/table-sort';
 import {
   formatBucketTooltip,
@@ -201,6 +214,7 @@ function AdminPage() {
   const [resourceStatsLoading, setResourceStatsLoading] = useState(false);
   const [resourceStatsError, setResourceStatsError] = useState<string | null>(null);
   const [analyticsMode, setAnalyticsMode] = useState<AnalyticsDashboardMode>('summary');
+  const [showPasscode, setShowPasscode] = useState(false);
 
   async function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
@@ -549,6 +563,37 @@ function AdminPage() {
     setResourceStatsError(null);
   }
 
+  // Keyboard QoL shortcuts: 1-6 switch workspace views, R refreshes current data.
+  useEffect(() => {
+    if (!authed) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      const keyMap: Record<string, AdminSection | null> = {
+        '1': null,
+        '2': 'analytics',
+        '3': 'stats',
+        '4': 'manage',
+        '5': 'contributions',
+        '6': 'messages',
+      };
+      if (e.key in keyMap) {
+        e.preventDefault();
+        setOpenSection(keyMap[e.key]!);
+      } else if (e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        refreshAll();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authed, range, openSection, customFrom, customTo]);
+
   const rangeLabel = analyticsRangeLabel(range, customFrom, customTo);
 
   // First paint asks the server about the cookie; show a placeholder instead
@@ -556,36 +601,64 @@ function AdminPage() {
   if (authed === null) {
     return (
       <div className="flex min-h-[70vh] items-center justify-center px-4">
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="animate-spin" size={16} /> Checking session…
-        </p>
+        <div className="flex items-center gap-3 rounded-full border border-indigo-500/20 bg-card px-5 py-3 text-sm font-medium text-muted-foreground shadow-sm">
+          <Loader2 className="animate-spin text-indigo-500" size={17} /> Checking session…
+        </div>
       </div>
     );
   }
 
   if (!authed) {
     return (
-      <div className="flex min-h-[70vh] items-center justify-center px-4">
-        <form onSubmit={handleUnlock} className="w-full max-w-sm space-y-4 rounded-xl border border-border/70 bg-card p-6 shadow-sm">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
-              <Lock size={17} />
+      <div className="flex min-h-[72vh] items-center justify-center px-4 py-12">
+        <form
+          onSubmit={handleUnlock}
+          className="w-full max-w-md space-y-6 rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-indigo-500/[0.06] via-card to-violet-500/[0.05] p-8 shadow-xl"
+        >
+          <div className="flex items-center gap-4">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/14 text-indigo-600 shadow-xs dark:bg-indigo-400/20 dark:text-indigo-300">
+              <Lock size={22} />
             </span>
             <div>
-              <h1 className="text-lg font-semibold leading-tight text-foreground">Admin access</h1>
-              <p className="text-xs text-muted-foreground">Enter passcode to open the workspace.</p>
+              <h1 className="text-2xl font-bold leading-tight text-foreground">Admin access</h1>
+              <p className="mt-0.5 text-sm text-muted-foreground">Enter your passcode to open the analytics suite.</p>
             </div>
           </div>
-          <Input
-            type="password"
-            value={passcode}
-            onChange={(e) => setPasscode(e.target.value)}
-            placeholder="Passcode"
-            autoFocus
-          />
-          {error && <p className="text-sm text-destructive">{error}</p>}
-          <Button type="submit" disabled={loading} className="w-full">
-            {loading ? 'Checking…' : 'Unlock'}
+          <div className="relative">
+            <Input
+              type={showPasscode ? 'text' : 'password'}
+              value={passcode}
+              onChange={(e) => setPasscode(e.target.value)}
+              placeholder="Enter passcode"
+              className="h-12 rounded-2xl border-border/80 bg-background/90 pr-12 text-base"
+              autoFocus
+            />
+            <button
+              type="button"
+              onClick={() => setShowPasscode((prev) => !prev)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-xl p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+            >
+              {showPasscode ? <EyeOff size={17} /> : <Eye size={17} />}
+            </button>
+          </div>
+          {error && (
+            <p className="rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <Button
+            type="submit"
+            disabled={loading}
+            className="h-12 w-full rounded-2xl bg-indigo-600 text-sm font-semibold text-white shadow-sm transition-all hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+          >
+            {loading ? (
+              <span className="inline-flex items-center gap-2">
+                <Loader2 size={16} className="animate-spin" /> Checking…
+              </span>
+            ) : (
+              'Unlock Admin Panel'
+            )}
           </Button>
         </form>
       </div>
@@ -597,49 +670,52 @@ function AdminPage() {
 
   const NAV_META: Record<
     NavKey,
-    { title: string; subtitle: string; icon: React.ReactNode; iconClass: string; activeBg: string }
+    { title: string; subtitle: string; icon: React.ReactNode; tone: AdminTone; shortcut: string }
   > = {
     overview: {
       title: 'Overview',
-      subtitle: 'Unified traffic, reading time, and workspace health',
-      icon: <LayoutDashboard size={16} />,
-      iconClass: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
-      activeBg: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300',
+      subtitle: 'Your live snapshot of visitors, reading rhythm & resources',
+      icon: <LayoutDashboard size={19} />,
+      tone: 'indigo',
+      shortcut: '1',
     },
     analytics: {
       title: 'Deep analytics',
-      subtitle: 'Merged Cloudflare edge, RUM, D1 engagement & search terms',
-      icon: <Activity size={16} />,
-      iconClass: 'bg-violet-500/12 text-violet-600 dark:text-violet-400',
-      activeBg: 'bg-violet-500/10 text-violet-700 dark:text-violet-300',
+      subtitle:
+        analyticsMode === 'summary'
+          ? 'The crux of traffic, engagement, pages & audience trends'
+          : 'Full breakdown across every source, route, query & metric',
+      icon: <Activity size={19} />,
+      tone: 'violet',
+      shortcut: '2',
     },
     stats: {
       title: 'Resource stats',
-      subtitle: 'Views, reading time, ratings, comments & shares',
-      icon: <Star size={16} />,
-      iconClass: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
-      activeBg: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+      subtitle: 'Views, study time, ratings, comments & shares',
+      icon: <Star size={19} />,
+      tone: 'amber',
+      shortcut: '3',
     },
     manage: {
       title: 'Manage resources',
-      subtitle: 'Upload, organize Drive files & rebuild datasets',
-      icon: <FolderOpen size={16} />,
-      iconClass: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
-      activeBg: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+      subtitle: 'Drive folder library & GitHub Actions sync workflow',
+      icon: <FolderOpen size={19} />,
+      tone: 'emerald',
+      shortcut: '4',
     },
     contributions: {
       title: 'Contributions',
       subtitle: 'Review community-submitted notes and papers',
-      icon: <HeartHandshake size={16} />,
-      iconClass: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
-      activeBg: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
+      icon: <HeartHandshake size={19} />,
+      tone: 'rose',
+      shortcut: '5',
     },
     messages: {
       title: 'Contact messages',
       subtitle: 'Read and triage incoming feedback',
-      icon: <Mail size={16} />,
-      iconClass: 'bg-sky-500/12 text-sky-600 dark:text-sky-400',
-      activeBg: 'bg-sky-500/10 text-sky-700 dark:text-sky-300',
+      icon: <Mail size={19} />,
+      tone: 'sky',
+      shortcut: '6',
     },
   };
 
@@ -649,6 +725,7 @@ function AdminPage() {
   ];
 
   const activeMeta = NAV_META[activeKey];
+  const activeToneStyles = ADMIN_TONE_STYLES[activeMeta.tone];
   const showRangeControls = activeKey === 'overview' || activeKey === 'analytics' || activeKey === 'stats';
   const isRefreshing =
     loading ||
@@ -657,31 +734,46 @@ function AdminPage() {
     (activeKey === 'stats' && resourceStatsLoading);
 
   const selectNav = (key: NavKey) => setOpenSection(key === 'overview' ? null : key);
+  const currentTabUrl =
+    typeof window !== 'undefined' ? window.location.href : '';
 
   return (
-    <div className="mx-auto flex w-full max-w-[1520px] flex-col gap-6 px-4 py-6 lg:flex-row lg:items-start lg:gap-6 lg:py-8">
-      {/* Persistent Desktop Sidebar */}
-      <aside className="hidden lg:sticky lg:top-6 lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:rounded-2xl lg:border lg:border-border/70 lg:bg-card lg:p-3.5">
-        <div className="mb-4 flex items-center gap-2.5 px-2 pt-1">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
-            <LayoutDashboard size={16} />
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-foreground">Admin Panel</p>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {result?.configured ? result.trackedHost : 'Lambda Prep'}
-            </p>
+    <div className="mx-auto flex w-full max-w-[1580px] flex-col gap-6 px-4 py-6 lg:flex-row lg:items-start lg:gap-7 lg:py-8">
+      {/* Persistent Curvy Desktop Sidebar */}
+      <aside className="hidden lg:sticky lg:top-6 lg:flex lg:w-[272px] lg:shrink-0 lg:flex-col lg:rounded-3xl lg:border lg:border-indigo-500/20 lg:bg-card lg:p-4 lg:shadow-sm dark:lg:border-indigo-400/20">
+        <div className="mb-5 flex items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-indigo-500/[0.08] to-violet-500/[0.06] px-3 py-3 dark:from-indigo-400/12 dark:to-violet-400/10">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm dark:bg-indigo-500">
+              <LayoutDashboard size={19} />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-base font-bold text-foreground">Admin Panel</p>
+              <p className="truncate text-xs text-muted-foreground">
+                {result?.configured ? result.trackedHost : 'Lambda Prep'}
+              </p>
+            </div>
           </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleLock}
+            title="Lock admin panel (sign out)"
+            aria-label="Lock admin panel"
+            className="h-9 w-9 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-300"
+          >
+            <Lock size={17} />
+          </Button>
         </div>
 
-        <nav className="flex-1 space-y-5" aria-label="Admin navigation">
+        <nav className="flex-1 space-y-6" aria-label="Admin navigation">
           {NAV_GROUPS.map((group) => (
-            <div key={group.label} className="space-y-1">
-              <p className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+            <div key={group.label} className="space-y-1.5">
+              <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
                 {group.label}
               </p>
               {group.keys.map((key) => {
                 const item = NAV_META[key];
+                const styles = ADMIN_TONE_STYLES[item.tone];
                 const isActive = activeKey === key;
                 return (
                   <button
@@ -689,14 +781,23 @@ function AdminPage() {
                     type="button"
                     onClick={() => selectNav(key)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left text-[15px] font-medium transition-all ${
                       isActive
-                        ? item.activeBg
-                        : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                        ? `${styles.border} ${styles.surface} font-semibold ${styles.accentText} shadow-xs`
+                        : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
                     }`}
                   >
-                    <span className="shrink-0">{item.icon}</span>
-                    <span className="truncate">{item.title}</span>
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.title}</span>
+                    </span>
+                    <kbd
+                      className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] xl:inline-block ${
+                        isActive ? 'bg-background/70 text-foreground/80' : 'text-muted-foreground/50'
+                      }`}
+                    >
+                      {item.shortcut}
+                    </kbd>
                   </button>
                 );
               })}
@@ -704,44 +805,42 @@ function AdminPage() {
           ))}
         </nav>
 
-        <div className="mt-6 space-y-2.5 border-t border-border/60 pt-3">
-          {result?.configured && (
-            <p className="px-2 text-[11px] text-muted-foreground">
-              {result.cache.hit ? 'Cached' : 'Live'} ·{' '}
+        {result?.configured && (
+          <div className="mt-6 rounded-2xl border border-border/60 bg-muted/30 px-3.5 py-3">
+            <p className="text-xs font-medium text-muted-foreground">
+              {result.cache.hit ? 'Cached snapshot' : 'Live snapshot'}
+            </p>
+            <p className="mt-0.5 font-mono text-xs tabular-nums text-foreground">
               {formatClockLabel(result.cache.fetchedAt)} {SITE_TIMEZONE_LABEL}
             </p>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleLock}
-            className="w-full justify-start gap-2 text-muted-foreground hover:text-foreground"
-            title="Sign out of this browser and require the passcode again"
-          >
-            <Lock size={14} /> Lock panel
-          </Button>
-        </div>
+          </div>
+        )}
       </aside>
 
       {/* Mobile horizontal navigation */}
       <div className="flex flex-col gap-3 lg:hidden">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
-              <LayoutDashboard size={15} />
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-indigo-500/20 bg-card px-4 py-2.5 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white dark:bg-indigo-500">
+              <LayoutDashboard size={18} />
             </span>
-            <span className="text-sm font-semibold text-foreground">Admin Panel</span>
+            <span className="text-base font-bold text-foreground">Admin Panel</span>
           </div>
-          <Button variant="ghost" size="sm" onClick={handleLock} className="gap-1.5 text-xs text-muted-foreground">
-            <Lock size={13} /> Lock
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleLock}
+            title="Lock admin panel (sign out)"
+            aria-label="Lock admin panel"
+            className="h-9 w-9 shrink-0 rounded-full text-muted-foreground hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-300"
+          >
+            <Lock size={17} />
           </Button>
         </div>
-        <nav
-          className="flex gap-1.5 overflow-x-auto pb-1"
-          aria-label="Admin navigation"
-        >
+        <nav className="flex gap-2 overflow-x-auto pb-1" aria-label="Admin navigation">
           {NAV_GROUPS.flatMap((g) => g.keys).map((key) => {
             const item = NAV_META[key];
+            const styles = ADMIN_TONE_STYLES[item.tone];
             const isActive = activeKey === key;
             return (
               <button
@@ -749,10 +848,10 @@ function AdminPage() {
                 type="button"
                 onClick={() => selectNav(key)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium transition-all ${
                   isActive
-                    ? `border-border/80 ${item.activeBg}`
-                    : 'border-transparent bg-muted/40 text-muted-foreground hover:text-foreground'
+                    ? `${styles.border} ${styles.surface} font-semibold ${styles.accentText}`
+                    : 'border-border/60 bg-card text-muted-foreground hover:text-foreground'
                 }`}
               >
                 {item.icon}
@@ -765,49 +864,53 @@ function AdminPage() {
 
       {/* Main Workspace Pane */}
       <main className="min-w-0 flex-1 space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border/70 bg-card px-5 py-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${activeMeta.iconClass}`}>
+        <header
+          className={`flex flex-wrap items-center justify-between gap-4 rounded-3xl border px-6 py-5 shadow-sm ${activeToneStyles.border} ${activeToneStyles.surface}`}
+        >
+          <div className="flex min-w-0 items-center gap-4">
+            <span
+              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${activeToneStyles.iconBg}`}
+            >
               {activeMeta.icon}
             </span>
             <div className="min-w-0">
-              <h1 className="truncate text-lg font-semibold leading-tight text-foreground sm:text-xl">
+              <h1 className="truncate text-xl font-bold leading-tight text-foreground sm:text-2xl">
                 {activeMeta.title}
               </h1>
-              <p className="truncate text-xs text-muted-foreground">{activeMeta.subtitle}</p>
+              <p className="mt-0.5 truncate text-sm text-muted-foreground">{activeMeta.subtitle}</p>
             </div>
           </div>
 
-          {showRangeControls && (
-            <div className="flex flex-wrap items-center gap-2">
-              {activeKey === 'analytics' && (
-                <div
-                  className="inline-flex items-center rounded-lg border border-border/70 bg-muted/30 p-0.5"
-                  role="group"
-                  aria-label="Analytics view mode"
-                >
-                  {(
-                    [
-                      ['summary', 'Summary'],
-                      ['detailed', 'Full Detailed'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setAnalyticsMode(key)}
-                      aria-pressed={analyticsMode === key}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                        analyticsMode === key
-                          ? 'bg-background text-foreground shadow-xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {activeKey === 'analytics' && (
+              <div
+                className="inline-flex items-center rounded-2xl border border-violet-500/25 bg-background/70 p-1 backdrop-blur-sm"
+                role="group"
+                aria-label="Analytics view mode"
+              >
+                {(
+                  [
+                    ['summary', 'Summary'],
+                    ['detailed', 'Full Detailed'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setAnalyticsMode(key)}
+                    aria-pressed={analyticsMode === key}
+                    className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-sm font-semibold transition-all ${
+                      analyticsMode === key
+                        ? 'bg-violet-600 text-white shadow-sm dark:bg-violet-500'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {showRangeControls && (
               <RangeSelect
                 value={range}
                 onChange={handleRangeChange}
@@ -817,27 +920,32 @@ function AdminPage() {
                 to={customTo}
                 onCustomChange={handleCustomRangeChange}
               />
+            )}
+            {currentTabUrl && (
+              <CopyButton value={currentTabUrl} label="Copy link to this view" iconOnly className="h-10 w-10 rounded-2xl" />
+            )}
+            {showRangeControls && (
               <Button
                 variant="outline"
-                size="sm"
+                size="icon"
                 onClick={refreshAll}
                 disabled={isRefreshing}
-                title="Read Cloudflare live and refresh D1 analytics rollups"
-                className="gap-1.5"
+                title={isRefreshing ? 'Refreshing…' : 'Refresh analytics (R)'}
+                aria-label="Refresh analytics"
+                className="h-10 w-10 shrink-0 rounded-2xl border-border/80 bg-background/80 hover:border-indigo-500/40 hover:bg-indigo-500/10"
               >
                 {isRefreshing ? (
-                  <Loader2 size={14} className="animate-spin" />
+                  <Loader2 size={18} className="animate-spin text-indigo-500" />
                 ) : (
-                  <RefreshCw size={14} />
+                  <RefreshCw size={18} />
                 )}
-                {isRefreshing ? 'Refreshing…' : 'Refresh'}
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </header>
 
         {error && (
-          <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <div className="rounded-2xl border border-destructive/35 bg-destructive/10 px-5 py-3.5 text-sm text-destructive">
             {error}
           </div>
         )}
@@ -974,14 +1082,14 @@ function RangeSelect<T extends string>({
 }) {
   const today = isoDaysAgo(0);
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2.5">
       <Select value={value} onValueChange={(next) => onChange(next as T)}>
-        <SelectTrigger className="h-9 w-[150px] text-sm">
+        <SelectTrigger className="h-10 w-[174px] rounded-2xl border-border/80 bg-background/80 text-sm font-medium">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="rounded-2xl">
           {ranges.map((r) => (
-            <SelectItem key={r} value={r}>
+            <SelectItem key={r} value={r} className="rounded-xl text-sm">
               {labels[r] ?? r}
             </SelectItem>
           ))}
@@ -996,9 +1104,9 @@ function RangeSelect<T extends string>({
             max={to || today}
             onChange={(e) => onCustomChange(e.target.value, to)}
             aria-label="Start date"
-            className="h-9 w-[148px] shrink-0 text-sm"
+            className="h-10 w-[158px] shrink-0 text-sm"
           />
-          <span className="text-xs text-muted-foreground">to</span>
+          <span className="text-sm text-muted-foreground">to</span>
           <Input
             type="date"
             value={to}
@@ -1006,7 +1114,7 @@ function RangeSelect<T extends string>({
             max={today}
             onChange={(e) => onCustomChange(from, e.target.value)}
             aria-label="End date"
-            className="h-9 w-[148px] shrink-0 text-sm"
+            className="h-10 w-[158px] shrink-0 text-sm"
           />
         </div>
       )}
@@ -1307,15 +1415,34 @@ function CampaignSourcesSection({
   });
 
   return (
-    <Card className="mt-6">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
-        <CardTitle>Campaign sources — {label}</CardTitle>
-        <CardInfo title="Campaign sources">
-          <InfoNote lead="Counted by this app, not by Cloudflare.">
-            Reddit, Discord, Slack and Gmail send no referrer, and the Web Analytics dataset drops query
-            strings, so these numbers come from the landing URL's own utm tags — one row per session per
-            distinct set of tags.
-          </InfoNote>
+    <AdminPanel tone="violet">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-semibold text-foreground">Campaign sources — {label}</h3>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {result.total.toLocaleString()} {result.total === 1 ? 'session' : 'sessions'} arrived with a UTM tag
+            {result.allTimeTotal > result.total && (
+              <> · {result.allTimeTotal.toLocaleString()} all time</>
+            )}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <ExportCsvButton
+            onClick={() =>
+              downloadCsv(
+                'lambda-prep-campaigns',
+                ['Source', 'Medium', 'Campaign', 'Sessions', 'Last seen'],
+                rows.map((r) => [r.source, r.medium ?? '', r.campaign ?? '', r.sessions, r.lastSeenAt]),
+              )
+            }
+            disabled={rows.length === 0}
+          />
+          <CardInfo title="Campaign sources">
+            <InfoNote lead="Counted by this app, not by Cloudflare.">
+              Reddit, Discord, Slack and Gmail send no referrer, and the Web Analytics dataset drops query
+              strings, so these numbers come from the landing URL's own utm tags — one row per session per
+              distinct set of tags.
+            </InfoNote>
           <InfoNote lead="A link only appears here if it carries a source tag.">
             Share something like{' '}
             <span className="break-all font-mono text-xs">
@@ -1328,15 +1455,9 @@ function CampaignSourcesSection({
             this table against the zone's page loads when a campaign looks quiet.
           </InfoNote>
         </CardInfo>
-      </CardHeader>
-      <CardContent>
-        <p className="text-sm text-muted-foreground">
-          {result.total.toLocaleString()} {result.total === 1 ? 'session' : 'sessions'} arrived with a campaign tag
-          {result.allTimeTotal > result.total && (
-            <> · {result.allTimeTotal.toLocaleString()} recorded all time</>
-          )}
-          .
-        </p>
+        </div>
+      </div>
+      <div>
 
         {result.rows.length === 0 ? (
           <div className="mt-4 space-y-2 text-sm text-muted-foreground">
@@ -1416,8 +1537,8 @@ function CampaignSourcesSection({
             </p>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </AdminPanel>
   );
 }
 
@@ -1470,31 +1591,44 @@ function DoxxmarksExitsSection({
   });
 
   return (
-    <Card className="mt-6">
-      <CardHeader>
-        <CardTitle>Sent to Doxxmarks — {label}</CardTitle>
-        <CardInfo title="Sent to Doxxmarks">
-          <InfoNote lead="Counted by this app, not by Cloudflare.">
-            A click that opens another site in a new tab never reaches this site's page views, so the click
-            itself is recorded here — one row per session, so a repeat click in the same tab is not counted
-            twice.
-          </InfoNote>
-          <InfoNote lead="Every link carries utm tags.">
-            <span className="font-mono">utm_source=lambda-prep</span> plus an entry-specific{' '}
-            <span className="font-mono">utm_medium</span> — <span className="font-mono">lp</span> for the
-            landing page, header, quick search and 404 page, <span className="font-mono">class-hub</span> for
-            the Open Doxxmarks action on a class page — so Doxxmarks' own analytics sees the same arrivals.
-          </InfoNote>
-        </CardInfo>
-      </CardHeader>
-      <CardContent>
-        <p className="text-sm text-muted-foreground">
-          {result.total.toLocaleString()} {result.total === 1 ? 'visitor' : 'visitors'} opened Doxxmarks from this site
-          {result.allTimeTotal > result.total && (
-            <> · {result.allTimeTotal.toLocaleString()} recorded all time</>
-          )}
-          .
-        </p>
+    <AdminPanel tone="rose">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-semibold text-foreground">Sent to Doxxmarks — {label}</h3>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {result.total.toLocaleString()} {result.total === 1 ? 'visitor' : 'visitors'} opened Doxxmarks
+            {result.allTimeTotal > result.total && (
+              <> · {result.allTimeTotal.toLocaleString()} all time</>
+            )}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <ExportCsvButton
+            onClick={() =>
+              downloadCsv(
+                'lambda-prep-doxxmarks-exits',
+                ['Entry', 'Board', 'Class', 'Subject', 'Visitors', 'Last click'],
+                rows.map((r) => [r.entry, r.board ?? '', r.classSlug ?? '', r.subject ?? '', r.clicks, r.lastSeenAt]),
+              )
+            }
+            disabled={rows.length === 0}
+          />
+          <CardInfo title="Sent to Doxxmarks">
+            <InfoNote lead="Counted by this app, not by Cloudflare.">
+              A click that opens another site in a new tab never reaches this site's page views, so the click
+              itself is recorded here — one row per session, so a repeat click in the same tab is not counted
+              twice.
+            </InfoNote>
+            <InfoNote lead="Every link carries utm tags.">
+              <span className="font-mono">utm_source=lambda-prep</span> plus an entry-specific{' '}
+              <span className="font-mono">utm_medium</span> — <span className="font-mono">lp</span> for the
+              landing page, header, quick search and 404 page, <span className="font-mono">class-hub</span> for
+              the Open Doxxmarks action on a class page — so Doxxmarks' own analytics sees the same arrivals.
+            </InfoNote>
+          </CardInfo>
+        </div>
+      </div>
+      <div>
 
         {result.rows.length === 0 ? (
           <div className="mt-4 space-y-2 text-sm text-muted-foreground">
@@ -1546,8 +1680,8 @@ function DoxxmarksExitsSection({
             </Table>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </AdminPanel>
   );
 }
 
@@ -1618,90 +1752,103 @@ function LatestCommitCard() {
   }, []);
 
   return (
-    <Card className="h-full">
-      <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-        <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-          <GitCommit size={14} className="text-sky-500" />
+    <AdminPanel tone="sky" className="flex h-full flex-col">
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2.5 text-base font-semibold text-foreground">
+          <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.sky.iconBg}`}>
+            <GitCommit size={17} />
+          </span>
           Latest deploy commit
-        </CardTitle>
+        </h3>
         <AdminCardInfo title="Latest commit">
           <AdminInfoNote lead="Most recent commit on the linked GitHub repository.">
             Fetched via the already-stored GitHub token so admins can verify whether the latest resource sync or code change is live.
           </AdminInfoNote>
         </AdminCardInfo>
-      </CardHeader>
-      <CardContent className="space-y-2">
+      </div>
+      <div className="flex flex-1 flex-col justify-between gap-4">
         {!state && (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Loader2 size={13} className="animate-spin" /> Loading commit…
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 size={15} className="animate-spin text-sky-500" /> Loading commit…
           </p>
         )}
-        {state && !state.ok && <p className="text-xs text-muted-foreground">{state.reason}</p>}
+        {state && !state.ok && <p className="text-sm text-muted-foreground">{state.reason}</p>}
         {state?.ok && (
-          <div className="space-y-2.5">
+          <>
             <a
               href={state.commit.htmlUrl}
               target="_blank"
               rel="noreferrer"
-              className="group flex items-start justify-between gap-2 rounded-lg border border-border/60 bg-muted/25 p-3 transition-colors hover:border-border hover:bg-muted/45"
+              className="group flex items-start justify-between gap-3 rounded-2xl border border-sky-500/20 bg-background/70 p-4 transition-all hover:border-sky-500/45 hover:bg-sky-500/[0.06]"
               title={state.commit.message}
             >
-              <span className="line-clamp-2 text-sm font-medium text-foreground group-hover:underline">
+              <span className="line-clamp-3 text-[15px] font-medium leading-snug text-foreground group-hover:underline">
                 {state.commit.message}
               </span>
-              <ExternalLink size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
+              <ExternalLink size={16} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
             </a>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <a
-                href={state.commit.htmlUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono text-sky-600 hover:underline dark:text-sky-400"
-              >
-                {state.commit.shortSha}
-              </a>
-              <span>·</span>
-              <span>{state.commit.authorName}</span>
-              <span>·</span>
-              <span>{formatRelativeTime(state.commit.authoredAt)}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground sm:text-[13px]">
+                <a
+                  href={state.commit.htmlUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono font-semibold text-sky-600 hover:underline dark:text-sky-300"
+                >
+                  {state.commit.shortSha}
+                </a>
+                <span>·</span>
+                <span>{state.commit.authorName}</span>
+                <span>·</span>
+                <span>{formatRelativeTime(state.commit.authoredAt)}</span>
+              </div>
+              <CopyButton value={state.commit.shortSha} label="Copy SHA" iconOnly />
             </div>
-          </div>
+          </>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </AdminPanel>
   );
 }
+
+type WorkflowTabSummary = {
+  isRunning: boolean;
+  delta: number | null;
+  grandTotal: number | null;
+};
 
 type DatasetWorkflowPanelProps = {
   rootFolderUrl: string | null;
   /** Called when a tracked run reaches a terminal state, so the caller can
    * refresh the Drive listing it just rebuilt. */
   onFinished: () => void;
+  /** Live workflow summary surfaced to the parent tab badge. */
+  onWorkflowSummary?: (summary: WorkflowTabSummary) => void;
 };
 
 const WORKFLOW_TONE_CLASS: Record<ReturnType<typeof statusTone>, string> = {
   success: 'text-emerald-600 dark:text-emerald-400',
-  running: 'text-primary',
+  running: 'text-indigo-600 dark:text-indigo-400',
   queued: 'text-muted-foreground',
-  failed: 'text-destructive',
+  failed: 'text-rose-600 dark:text-rose-400',
   skipped: 'text-muted-foreground/70',
   neutral: 'text-muted-foreground',
 };
 
 const WORKFLOW_BADGE_CLASS: Record<ReturnType<typeof statusTone>, string> = {
-  success: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-  running: 'border-primary/30 bg-primary/10 text-primary',
-  queued: 'border-border bg-muted text-muted-foreground',
-  failed: 'border-destructive/30 bg-destructive/10 text-destructive',
-  skipped: 'border-border bg-muted text-muted-foreground',
-  neutral: 'border-border bg-muted text-muted-foreground',
+  success: 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300',
+  running: 'border-indigo-500/30 bg-indigo-500/12 text-indigo-700 dark:border-indigo-400/30 dark:bg-indigo-400/15 dark:text-indigo-300',
+  queued: 'border-border bg-muted/70 text-muted-foreground',
+  failed: 'border-rose-500/30 bg-rose-500/12 text-rose-700 dark:border-rose-400/30 dark:bg-rose-400/15 dark:text-rose-300',
+  skipped: 'border-border bg-muted/60 text-muted-foreground',
+  neutral: 'border-border bg-muted/60 text-muted-foreground',
 };
 
-function WorkflowStatusIcon({ status, conclusion, size = 14 }: { status: string; conclusion: string | null; size?: number }) {
+function WorkflowStatusIcon({ status, conclusion, size = 15 }: { status: string; conclusion: string | null; size?: number }) {
   const tone = statusTone(status, conclusion);
-  if (tone === 'running') return <Loader2 size={size} className="animate-spin text-primary" />;
+  if (tone === 'running') return <Loader2 size={size} className="animate-spin text-indigo-600 dark:text-indigo-400" />;
   if (tone === 'success') return <CheckCircle2 size={size} className="text-emerald-600 dark:text-emerald-400" />;
-  if (tone === 'failed') return <XCircle size={size} className="text-destructive" />;
+  if (tone === 'failed') return <XCircle size={size} className="text-rose-600 dark:text-rose-400" />;
   if (tone === 'skipped') return <MinusCircle size={size} className="text-muted-foreground/70" />;
   return <CircleDashed size={size} className="text-muted-foreground" />;
 }
@@ -1717,8 +1864,6 @@ function workflowConclusionLabel(status: string, conclusion: string | null): str
 }
 
 function stepDuration(step: WorkflowStep, now: number): string {
-  // A queued step hasn't started yet — GitHub reports no timestamps for it,
-  // so don't invent a duration from the run's start time.
   if (step.status === 'queued' || !step.startedAt) return '—';
   const start = new Date(step.startedAt).getTime();
   const end = step.completedAt ? new Date(step.completedAt).getTime() : now;
@@ -1739,38 +1884,42 @@ function CategoryRow({ group, now }: { group: CategoryGroup; now: number }) {
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/40"
+        className="flex w-full items-center gap-2.5 px-4 py-3 text-left transition-colors hover:bg-violet-500/[0.04]"
         aria-expanded={open}
       >
-        {open ? <ChevronDown size={13} className="shrink-0 text-muted-foreground" /> : <ChevronRight size={13} className="shrink-0 text-muted-foreground" />}
+        {open ? (
+          <ChevronDown size={15} className="shrink-0 text-muted-foreground" />
+        ) : (
+          <ChevronRight size={15} className="shrink-0 text-muted-foreground" />
+        )}
         <WorkflowStatusIcon status={group.status} conclusion={group.conclusion} />
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{group.label}</span>
-        <span className={`shrink-0 text-[11px] ${hasFailure ? 'text-destructive' : 'text-muted-foreground'}`}>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{group.label}</span>
+        <span className={`shrink-0 font-mono text-xs tabular-nums ${hasFailure ? 'text-rose-600 dark:text-rose-400' : 'text-muted-foreground'}`}>
           {completed}/{group.steps.length} · {formatDuration(group.durationMs)}
         </span>
-        <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${WORKFLOW_BADGE_CLASS[tone]}`}>
+        <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${WORKFLOW_BADGE_CLASS[tone]}`}>
           {workflowConclusionLabel(group.status, group.conclusion)}
         </span>
       </button>
 
       {open && (
-        <ul className="space-y-1 pb-2 pl-9 pr-3">
+        <ul className="space-y-1.5 pb-3 pl-11 pr-4">
           {group.steps.map((step) => (
-            <li key={`${step.categoryKey}-${step.number}-${step.name}`} className="flex items-center gap-2 text-[11px]">
-              <WorkflowStatusIcon status={step.status} conclusion={step.conclusion} size={12} />
+            <li key={`${step.categoryKey}-${step.number}-${step.name}`} className="flex items-center gap-2.5 text-xs">
+              <WorkflowStatusIcon status={step.status} conclusion={step.conclusion} size={13} />
               <span
                 className={
                   step.status === 'in_progress'
                     ? 'min-w-0 flex-1 truncate font-medium text-foreground'
                     : step.conclusion && !['success', 'skipped', 'neutral'].includes(step.conclusion)
-                      ? 'min-w-0 flex-1 truncate text-destructive'
+                      ? 'min-w-0 flex-1 truncate text-rose-600 dark:text-rose-400'
                       : 'min-w-0 flex-1 truncate text-muted-foreground'
                 }
                 title={`${step.name}${step.conclusion ? ` — ${step.conclusion.replace(/_/g, ' ')}` : ''}`}
               >
                 {step.displayName}
               </span>
-              <span className={`shrink-0 font-mono ${WORKFLOW_TONE_CLASS[statusTone(step.status, step.conclusion)]}`}>
+              <span className={`shrink-0 font-mono tabular-nums ${WORKFLOW_TONE_CLASS[statusTone(step.status, step.conclusion)]}`}>
                 {stepDuration(step, now)}
               </span>
             </li>
@@ -1783,16 +1932,14 @@ function CategoryRow({ group, now }: { group: CategoryGroup; now: number }) {
 
 /**
  * Live GitHub Actions tracker for the dataset refresh workflow.
- *
- * GitHub only exposes step-level status while a run is in flight (logs
- * arrive after it finishes), so the detail here comes from the workflow
- * being split into `[Category]` steps. The panel attaches to whichever run
- * is newest on mount — including a scheduled one it didn't start — and
- * keeps polling until the run finishes.
+ * Displays resource up/down delta badges alongside the catalogue snapshot and
+ * every recent workflow run via `getResourceCatalogueHistory`.
  */
-function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPanelProps) {
+function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: DatasetWorkflowPanelProps) {
   const [run, setRun] = useState<WorkflowRunStatus | null>(null);
   const [history, setHistory] = useState<WorkflowRunSummary[]>([]);
+  const [catalogueRuns, setCatalogueRuns] = useState<CatalogueWorkflowRunRow[]>([]);
+  const [localSnapshot, setLocalSnapshot] = useState<ResourceCountsSummary | null>(null);
   const [meta, setMeta] = useState<{ repo: string; workflowFile: string } | null>(null);
   const [trackedRunId, setTrackedRunId] = useState<number | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
@@ -1807,8 +1954,27 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
   const progress = run ? runProgress(run, now) : null;
   const groups = run ? categorizeRun(run) : [];
 
-  // Re-render once a second while a run is live so the elapsed clock and
-  // step durations tick between the 3s polls.
+  const catalogueByRunId = useMemo(() => {
+    const map = new Map<number, CatalogueWorkflowRunRow>();
+    for (const row of catalogueRuns) map.set(row.runId, row);
+    return map;
+  }, [catalogueRuns]);
+
+  const latestCatalogueRun = useMemo(
+    () => catalogueRuns.find((row) => row.counts !== null) ?? null,
+    [catalogueRuns],
+  );
+  const snapshotCounts = latestCatalogueRun?.counts ?? localSnapshot;
+  const snapshotDelta = latestCatalogueRun?.deltaFromPrevious ?? null;
+
+  useEffect(() => {
+    onWorkflowSummary?.({
+      isRunning,
+      delta: snapshotDelta,
+      grandTotal: snapshotCounts?.grandTotal ?? null,
+    });
+  }, [isRunning, snapshotDelta, snapshotCounts?.grandTotal, onWorkflowSummary]);
+
   useEffect(() => {
     if (!isRunning) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -1818,7 +1984,14 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
   async function loadOverview() {
     setLoadingOverview(true);
     try {
-      const res = await getDatasetUpdateOverview({ data: {} }).catch(() => null);
+      const [res, catRes] = await Promise.all([
+        getDatasetUpdateOverview({ data: {} }).catch(() => null),
+        getResourceCatalogueHistory({ data: { limit: 15 } }).catch(() => null),
+      ]);
+      if (catRes?.ok) {
+        setCatalogueRuns(catRes.runs);
+        setLocalSnapshot(catRes.localSnapshot);
+      }
       if (!res) {
         setError('Could not reach the GitHub integration.');
         return;
@@ -1845,9 +2018,6 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
     void loadOverview();
   }, []);
 
-  // Self-scheduling poll: one status call, then 3s later the next, so a slow
-  // GitHub response can't stack up overlapping requests the way setInterval
-  // does. Stops as soon as the run leaves queued/in_progress.
   useEffect(() => {
     if (trackedRunId === null) return;
     let cancelled = false;
@@ -1893,8 +2063,6 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
       const res = await triggerDatasetUpdate({ data: {} });
       if (!res.ok) {
         setError(res.reason);
-        // A run was already going — track it instead of dead-ending on the
-        // error, since that's almost certainly what the admin wanted to see.
         if (res.activeRunId) {
           setTrackedRunId(res.activeRunId);
           const status = await getDatasetUpdateStatus({
@@ -1914,6 +2082,7 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
   }
 
   const overallTone = progress ? statusTone(run?.status ?? 'queued', run?.conclusion ?? null) : 'neutral';
+  const activeCatalogue = run ? catalogueByRunId.get(run.runId) : undefined;
   const headline = !run
     ? null
     : progress?.isQueued
@@ -1925,128 +2094,226 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
         : workflowConclusionLabel(run.status, run.conclusion);
 
   return (
-    <div className="mb-6 rounded-lg border bg-muted/20 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-foreground">Update resource datasets</p>
+    <div className="rounded-3xl border border-violet-500/20 bg-gradient-to-br from-violet-500/[0.06] via-card to-card p-6 shadow-sm dark:border-violet-400/20 dark:from-violet-400/[0.08]">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+            <GitCommit size={20} />
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <p className="text-lg font-semibold tracking-tight text-foreground">Update resource datasets</p>
+              <ResourceDeltaBadge delta={snapshotDelta} size="sm" showUnit />
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Run and monitor the GitHub Actions workflow that crawls Google Drive and rebuilds JSON datasets.
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
-            size="sm"
             onClick={() => setCatalogueOpen(true)}
-            className="whitespace-nowrap"
+            className="h-10 gap-2 whitespace-nowrap rounded-2xl border-violet-500/25 bg-violet-500/[0.06] text-sm font-medium text-violet-700 hover:border-violet-500/45 hover:bg-violet-500/12 dark:border-violet-400/25 dark:text-violet-300"
             title="View per-run resource counts and sums from the update-resources workflow"
           >
-            <Layers size={14} />
+            <Layers size={16} />
             Resource catalogue
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void loadOverview()} disabled={loadingOverview}>
-            {loadingOverview ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-            Status
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={() => void loadOverview()}
+            disabled={loadingOverview}
+            className="h-10 w-10 rounded-2xl border-border/80 bg-background/80"
+            title="Refresh workflow status"
+            aria-label="Refresh workflow status"
+          >
+            {loadingOverview ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
           </Button>
-          <Button size="sm" onClick={() => setShowConfirm(true)} disabled={triggering || isRunning}>
-            {triggering ? 'Starting…' : isRunning ? 'Running…' : 'Update resource datasets'}
+          <Button
+            onClick={() => setShowConfirm(true)}
+            disabled={triggering || isRunning}
+            className="h-10 rounded-2xl bg-violet-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 dark:bg-violet-500 dark:hover:bg-violet-400 dark:text-slate-950"
+          >
+            {triggering ? 'Starting…' : isRunning ? 'Running…' : 'Update datasets'}
           </Button>
-          <CardInfo title="Update resource datasets">
-            <InfoNote lead="Re-crawls Drive, regenerates the committed JSON datasets and commits the result.">
-              It runs as the{' '}
-              <span className="font-mono">{meta?.workflowFile ?? 'update-resources.yml'}</span> GitHub Actions
-              workflow, so it keeps running if this page is closed.
-            </InfoNote>
-            <InfoNote lead="Progress is step-level while a run is in flight.">
-              GitHub only exposes step status during the run, so the tracker reads the workflow's{' '}
-              <span className="font-mono">[Category]</span> steps to show which part is working. Logs arrive
-              after it finishes — open the run on GitHub for those.
-            </InfoNote>
-            <InfoNote lead="A run cannot be stopped from here.">
-              It can take several minutes, and the site keeps serving the previous datasets until the new
-              commit deploys.
-            </InfoNote>
-          </CardInfo>
+          <AdminCardInfo title="Update resource datasets">
+            <AdminInfoNote lead="Re-crawls Drive, regenerates the committed JSON datasets and commits the result.">
+              It runs as the <span className="font-mono">{meta?.workflowFile ?? 'update-resources.yml'}</span> GitHub Actions workflow, so it keeps running even if this page is closed.
+            </AdminInfoNote>
+            <AdminInfoNote lead="Up / down badges track total file count changes.">
+              Each completed run compares its indexed total against the previous completed run so you can spot newly added or removed resources instantly.
+            </AdminInfoNote>
+            <AdminInfoNote lead="A run cannot be stopped from here.">
+              It can take several minutes, and the site keeps serving the previous datasets until the new commit deploys.
+            </AdminInfoNote>
+          </AdminCardInfo>
         </div>
       </div>
 
-      {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
+      {/* Catalogue snapshot strip */}
+      <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.violet.border} ${ADMIN_TONE_STYLES.violet.surface}`}>
+          <p className="text-xs font-medium text-muted-foreground">Total resources</p>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
+              {snapshotCounts ? snapshotCounts.grandTotal.toLocaleString() : '—'}
+            </span>
+            <ResourceDeltaBadge delta={snapshotDelta} size="xs" />
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {latestCatalogueRun ? `As of run #${latestCatalogueRun.runNumber}` : localSnapshot ? 'Local snapshot' : 'No snapshot yet'}
+          </p>
+        </div>
+        <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.indigo.border} ${ADMIN_TONE_STYLES.indigo.surface}`}>
+          <p className="text-xs font-medium text-muted-foreground">Official CISCE</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
+            {snapshotCounts ? snapshotCounts.sourceSums.cisce.toLocaleString() : '—'}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {snapshotCounts ? `ICSE ${snapshotCounts.boardSums.icse.toLocaleString()} · ISC ${snapshotCounts.boardSums.isc.toLocaleString()}` : 'Board breakdown'}
+          </p>
+        </div>
+        <div className={`rounded-2xl border p-4 ${ADMIN_TONE_STYLES.emerald.border} ${ADMIN_TONE_STYLES.emerald.surface}`}>
+          <p className="text-xs font-medium text-muted-foreground">Community</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
+            {snapshotCounts ? snapshotCounts.sourceSums.community.toLocaleString() : '—'}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {snapshotCounts ? `${snapshotCounts.miscTotal.toLocaleString()} misc files` : 'Student-shared files'}
+          </p>
+        </div>
+        <div className={`rounded-2xl border p-4 ${isRunning ? ADMIN_TONE_STYLES.sky.border : ADMIN_TONE_STYLES.neutral.border} bg-background/70`}>
+          <p className="text-xs font-medium text-muted-foreground">Latest run status</p>
+          <div className="mt-1.5 flex items-center gap-2">
+            {run ? (
+              <>
+                <WorkflowStatusIcon status={run.status} conclusion={run.conclusion} size={18} />
+                <span className="text-lg font-semibold text-foreground">
+                  {workflowConclusionLabel(run.status, run.conclusion)}
+                </span>
+              </>
+            ) : (
+              <span className="text-lg font-semibold text-muted-foreground">—</span>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {run ? `Run #${run.runNumber || run.runId} · ${formatRelativeTime(run.startedAt ?? run.createdAt)}` : 'Waiting for history'}
+          </p>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
 
       {trackedRunId !== null && !run && (
-        <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 size={13} className="animate-spin" /> Dispatching run… waiting for GitHub to queue it.
+        <p className="mt-4 flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 size={15} className="animate-spin text-violet-500" /> Dispatching run… waiting for GitHub to queue it.
         </p>
       )}
 
       {run && progress && (
-        <div className="mt-4 overflow-hidden rounded-lg border bg-background/70">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        <div className="mt-5 overflow-hidden rounded-2xl border border-violet-500/20 bg-background/80 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/70 bg-violet-500/[0.04] px-4 py-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm">
               <a
                 href={run.htmlUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono font-medium text-primary hover:underline"
+                className="font-mono font-semibold text-violet-600 hover:underline dark:text-violet-300"
               >
                 Run #{run.runNumber || run.runId}
               </a>
-              <span className="rounded-full border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="rounded-full border border-border/70 bg-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
                 {run.event === 'schedule' ? 'scheduled' : run.event === 'workflow_dispatch' ? 'manual' : run.event}
               </span>
-              <span className="text-muted-foreground">
+              <ResourceDeltaBadge delta={activeCatalogue?.deltaFromPrevious} size="xs" />
+              <span className="text-xs text-muted-foreground">
                 started {formatRelativeTime(run.startedAt ?? run.createdAt)}
               </span>
             </div>
-            <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${WORKFLOW_BADGE_CLASS[overallTone]}`}>
+            <span className={`shrink-0 rounded-full border px-3 py-1 text-xs font-semibold ${WORKFLOW_BADGE_CLASS[overallTone]}`}>
               {workflowConclusionLabel(run.status, run.conclusion)}
             </span>
           </div>
 
-          <div className="space-y-1.5 px-3 py-2.5">
-            <div className="flex items-start justify-between gap-3 text-[11px]">
-              <span className={`min-w-0 truncate ${progress.isRunning ? 'text-foreground' : 'text-muted-foreground'}`} title={headline ?? ''}>
-                {progress.isRunning && <Loader2 size={11} className="mr-1 inline animate-spin align-[-1px]" />}
+          <div className="space-y-2 px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+              <span className={`min-w-0 truncate ${progress.isRunning ? 'font-medium text-foreground' : 'text-muted-foreground'}`} title={headline ?? ''}>
+                {progress.isRunning && <Loader2 size={13} className="mr-1.5 inline animate-spin align-[-2px] text-violet-500" />}
                 {headline}
               </span>
-              <span className="shrink-0 font-mono text-muted-foreground">
+              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                 {progress.completedSteps}/{progress.totalSteps} steps · {formatDuration(progress.elapsedMs)}
                 {progress.isRunning && progress.etaMs !== null ? ` · ~${formatDuration(progress.etaMs)} left` : ''}
               </span>
             </div>
-            <Progress value={progress.percent} className="h-1.5" />
+            <Progress value={progress.percent} className="h-2 rounded-full" />
           </div>
 
-          <ul className="divide-y border-t">
+          <ul className="divide-y divide-border/60 border-t border-border/70">
             {groups.map((group) => (
               <CategoryRow key={group.key} group={group} now={now} />
             ))}
           </ul>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-[11px] text-muted-foreground">
-            <a href={run.htmlUrl} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-primary hover:underline">
-              Open run on GitHub <ExternalLink size={11} />
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
+            <a href={run.htmlUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 font-medium text-violet-600 hover:underline dark:text-violet-300">
+              Open run on GitHub <ExternalLink size={12} />
             </a>
-            <span className="font-mono">
-              {meta ? `${meta.repo} · ${meta.workflowFile}` : `sha ${run.headSha.slice(0, 7)}`}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono">
+                {meta ? `${meta.repo} · ${meta.workflowFile}` : `sha ${run.headSha.slice(0, 7)}`}
+              </span>
+              <CopyButton value={run.headSha.slice(0, 7)} label="Copy SHA" iconOnly />
+            </div>
           </div>
         </div>
       )}
 
       {history.length > 0 && (
-        <div className="mt-4">
-          <p className="text-[11px] font-medium text-muted-foreground">Recent runs</p>
-          <ul className="mt-1 divide-y rounded-lg border bg-background/60">
+        <div className="mt-5">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recent runs</p>
+            <button
+              type="button"
+              onClick={() => setCatalogueOpen(true)}
+              className="text-xs font-medium text-violet-600 hover:underline dark:text-violet-300"
+            >
+              Inspect full catalogue →
+            </button>
+          </div>
+          <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border/80 bg-background/70">
             {history.map((entry) => {
               const tone = statusTone(entry.status, entry.conclusion);
               const active = run?.runId === entry.runId;
+              const cat = catalogueByRunId.get(entry.runId);
               return (
-                <li key={entry.runId} className={`flex items-center gap-2 px-3 py-1.5 text-[11px] ${active ? 'bg-muted/40' : ''}`}>
-                  <a href={entry.htmlUrl} target="_blank" rel="noreferrer" className="font-mono text-primary hover:underline">
+                <li
+                  key={entry.runId}
+                  className={`flex flex-wrap items-center gap-2.5 px-4 py-2.5 text-xs transition-colors hover:bg-violet-500/[0.04] sm:text-sm ${
+                    active ? 'bg-violet-500/[0.06]' : ''
+                  }`}
+                >
+                  <WorkflowStatusIcon status={entry.status} conclusion={entry.conclusion} size={14} />
+                  <a href={entry.htmlUrl} target="_blank" rel="noreferrer" className="font-mono font-semibold text-violet-600 hover:underline dark:text-violet-300">
                     #{entry.runNumber || entry.runId}
                   </a>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
                     {entry.event === 'schedule' ? 'scheduled' : entry.event === 'workflow_dispatch' ? 'manual' : entry.event} ·{' '}
                     {formatRelativeTime(entry.createdAt)}
                   </span>
-                  <span className={`shrink-0 ${WORKFLOW_TONE_CLASS[tone]}`}>
+                  {cat?.counts && (
+                    <span className="hidden font-mono text-xs tabular-nums text-muted-foreground sm:inline">
+                      {cat.counts.grandTotal.toLocaleString()} files
+                    </span>
+                  )}
+                  <ResourceDeltaBadge delta={cat?.deltaFromPrevious} size="xs" />
+                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${WORKFLOW_BADGE_CLASS[tone]}`}>
                     {workflowConclusionLabel(entry.status, entry.conclusion)}
                   </span>
                 </li>
@@ -2058,56 +2325,66 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
 
       {showConfirm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
           onClick={() => setShowConfirm(false)}
           role="presentation"
         >
           <div
-            className="w-full max-w-md rounded-lg border bg-background p-6 shadow-lg"
+            className="w-full max-w-md overflow-hidden rounded-3xl border border-violet-500/25 bg-background shadow-2xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="Confirm dataset update"
           >
-            <h3 className="text-base font-semibold text-foreground">Update resource datasets?</h3>
-            <p className="mt-2 text-sm text-muted-foreground">
-              This re-crawls the Google Drive folder below, regenerates every committed JSON dataset, and
-              commits the result to the repo. It runs as a GitHub Actions workflow and is{' '}
-              <span className="font-medium text-foreground">not stoppable</span> once started — it can take
-              several minutes.
-            </p>
-            <div className="mt-3 rounded-md border bg-muted/30 p-3">
-              <p className="text-xs font-medium text-muted-foreground">Drive folder to be crawled</p>
-              {rootFolderUrl ? (
-                <a
-                  href={rootFolderUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-1 flex items-center gap-1.5 break-all text-sm text-primary hover:underline"
-                >
-                  {rootFolderUrl} <ExternalLink size={13} className="shrink-0" />
-                </a>
-              ) : (
-                <p className="mt-1 text-sm text-muted-foreground">Unknown — Drive isn't configured.</p>
-              )}
+            <div className="border-b border-violet-500/15 bg-gradient-to-r from-violet-500/[0.1] to-indigo-500/[0.06] px-6 py-5">
+              <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
+                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+                  <GitCommit size={18} />
+                </span>
+                Update resource datasets?
+              </h3>
             </div>
-            {meta && (
-              <div className="mt-3 rounded-md border bg-muted/30 p-3">
-                <p className="text-xs font-medium text-muted-foreground">Workflow category breakdown</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {WORKFLOW_CATEGORIES.filter((category) => category.key !== 'runner' && category.key !== 'other')
-                    .map((category) => category.label)
-                    .join(' → ')}
-                </p>
+            <div className="space-y-4 p-6">
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                This re-crawls the Google Drive folder below, regenerates every committed JSON dataset, and commits the result to the repo. It runs as a GitHub Actions workflow and is{' '}
+                <span className="font-semibold text-foreground">not stoppable</span> once started — it can take several minutes.
+              </p>
+              <div className="rounded-2xl border border-border/80 bg-muted/30 p-3.5">
+                <p className="text-xs font-medium text-muted-foreground">Drive folder to be crawled</p>
+                {rootFolderUrl ? (
+                  <a
+                    href={rootFolderUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-1 flex items-center gap-1.5 break-all text-sm font-medium text-violet-600 hover:underline dark:text-violet-300"
+                  >
+                    {rootFolderUrl} <ExternalLink size={13} className="shrink-0" />
+                  </a>
+                ) : (
+                  <p className="mt-1 text-sm text-muted-foreground">Unknown — Drive isn't configured.</p>
+                )}
               </div>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <Button variant="outline" size="sm" onClick={() => setShowConfirm(false)}>
-                Cancel
-              </Button>
-              <Button size="sm" onClick={() => void handleTrigger()}>
-                Start update
-              </Button>
+              {meta && (
+                <div className="rounded-2xl border border-border/80 bg-muted/30 p-3.5">
+                  <p className="text-xs font-medium text-muted-foreground">Workflow category breakdown</p>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {WORKFLOW_CATEGORIES.filter((category) => category.key !== 'runner' && category.key !== 'other')
+                      .map((category) => category.label)
+                      .join(' → ')}
+                  </p>
+                </div>
+              )}
+              <div className="flex justify-end gap-2.5 pt-2">
+                <Button variant="outline" className="rounded-2xl" onClick={() => setShowConfirm(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  className="rounded-2xl bg-violet-600 text-white hover:bg-violet-700 dark:bg-violet-500 dark:text-slate-950"
+                  onClick={() => void handleTrigger()}
+                >
+                  Start update
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -2119,6 +2396,12 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished }: DatasetWorkflowPane
 }
 
 function ManageResourcesCard() {
+  const [manageTab, setManageTab] = useState<'drive' | 'workflow'>('drive');
+  const [workflowSummary, setWorkflowSummary] = useState<WorkflowTabSummary>({
+    isRunning: false,
+    delta: null,
+    grandTotal: null,
+  });
   const [state, setState] = useState<ManageResourcesResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2341,22 +2624,78 @@ function ManageResourcesCard() {
     : 'Upload files';
 
   return (
-    <Card>
-      {/* pt-6 restores the top padding CardHeader used to supply, so the
-          workflow panel's border no longer touches the card's own border. */}
-      <CardContent className="pt-6">
-        {uploadError && <p className="mb-4 text-sm text-destructive">{uploadError}</p>}
+    <AdminPanel tone={manageTab === 'workflow' ? 'violet' : 'emerald'} className="space-y-6">
+      {/* Two clear workspace tabs: Drive folder browser vs GitHub Actions workflow */}
+      <div
+        className="flex flex-wrap items-center gap-2.5 border-b border-border/70 pb-4"
+        role="tablist"
+        aria-label="Manage resources sections"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={manageTab === 'drive'}
+          onClick={() => setManageTab('drive')}
+          className={`inline-flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition-all sm:text-[15px] ${
+            manageTab === 'drive'
+              ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 shadow-xs dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-300'
+              : 'border-border/60 bg-muted/35 text-muted-foreground hover:border-emerald-500/25 hover:bg-muted/60 hover:text-foreground'
+          }`}
+        >
+          <FolderOpen size={17} />
+          Drive folder resources
+          {state?.configured && (
+            <span className="rounded-full bg-background/80 px-2 py-0.5 font-mono text-xs tabular-nums text-foreground/80">
+              {state.files.length}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={manageTab === 'workflow'}
+          onClick={() => setManageTab('workflow')}
+          className={`inline-flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition-all sm:text-[15px] ${
+            manageTab === 'workflow'
+              ? 'border-violet-500/40 bg-violet-500/12 text-violet-700 shadow-xs dark:border-violet-400/40 dark:bg-violet-400/15 dark:text-violet-300'
+              : 'border-border/60 bg-muted/35 text-muted-foreground hover:border-violet-500/25 hover:bg-muted/60 hover:text-foreground'
+          }`}
+        >
+          {workflowSummary.isRunning ? (
+            <Loader2 size={16} className="animate-spin text-violet-600 dark:text-violet-300" />
+          ) : (
+            <GitCommit size={17} />
+          )}
+          GitHub Actions workflow
+          <ResourceDeltaBadge delta={workflowSummary.delta} size="xs" />
+        </button>
+      </div>
 
+      {/* Keep workflow mounted so live run polling continues across tab switches */}
+      <div className={manageTab === 'workflow' ? 'block' : 'hidden'} role="tabpanel" aria-label="GitHub Actions workflow">
         <DatasetWorkflowPanel
           rootFolderUrl={state?.configured ? state.rootFolderUrl : null}
           onFinished={() => void load(currentFolderIdRef.current)}
+          onWorkflowSummary={setWorkflowSummary}
         />
+      </div>
 
-        {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+      <div className={manageTab === 'drive' ? 'block' : 'hidden'} role="tabpanel" aria-label="Drive folder resources">
+        {uploadError && (
+          <div className="mb-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+            {uploadError}
+          </div>
+        )}
+
+        {error && (
+          <div className="mb-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
 
         {state && !state.configured && (
-          <div className="rounded-lg border bg-muted/30 p-4">
-            <p className="text-sm font-medium text-foreground">Drive integration not configured</p>
+          <div className="rounded-2xl border border-border/80 bg-muted/30 p-5">
+            <p className="text-base font-semibold text-foreground">Drive integration not configured</p>
             <p className="mt-2 text-sm text-muted-foreground">{state.reason}</p>
           </div>
         )}
@@ -2365,12 +2704,14 @@ function ManageResourcesCard() {
           <>
             <div className="manage-resources-header">
               <div className="manage-resources-title-group">
-                <h2 className="manage-resources-title">
-                  <FolderOpen size={18} strokeWidth={1.7} />
+                <h2 className="manage-resources-title flex items-center gap-2.5">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.emerald.iconBg}`}>
+                    <FolderOpen size={18} strokeWidth={1.8} />
+                  </span>
                   Drive folder
                 </h2>
-                <p className="manage-resources-subtitle">
-                  <span className="manage-resources-subtitle-name">{currentFolderName}</span>
+                <p className="manage-resources-subtitle text-sm">
+                  <span className="manage-resources-subtitle-name font-medium text-foreground">{currentFolderName}</span>
                   {state.files.length > 0 && (
                     <>
                       {' '}
@@ -2379,21 +2720,17 @@ function ManageResourcesCard() {
                   )}
                 </p>
               </div>
-              <CardInfo title="Manage resources">
-                <InfoNote lead="This lists the live Google Drive folder, not the committed JSON datasets.">
-                  What you see here is what Drive holds right now; what students see is whatever the last
-                  dataset build committed and deployed.
-                </InfoNote>
-                <InfoNote lead="Upload fills the folder you are currently in.">
-                  Renames and deletes are applied to Drive immediately. Uploads need a real Google account with
-                  Editor access on the folder — the read-only service account cannot write, which is what the
-                  amber warning means when it appears.
-                </InfoNote>
-                <InfoNote lead="Publishing is a second step.">
-                  Run Update resource datasets above after a change: it re-crawls this folder, regenerates the
-                  datasets and commits them, so the site only catches up once that commit has deployed.
-                </InfoNote>
-              </CardInfo>
+              <AdminCardInfo title="Manage resources">
+                <AdminInfoNote lead="This lists the live Google Drive folder, not the committed JSON datasets.">
+                  What you see here is what Drive holds right now; what students see is whatever the last dataset build committed and deployed.
+                </AdminInfoNote>
+                <AdminInfoNote lead="Upload fills the folder you are currently in.">
+                  Renames and deletes are applied to Drive immediately. Uploads need a real Google account with Editor access on the folder.
+                </AdminInfoNote>
+                <AdminInfoNote lead="Publishing is a second step.">
+                  Run the GitHub Actions workflow after a change: it re-crawls this folder, regenerates the datasets, and commits them so the site updates once deployed.
+                </AdminInfoNote>
+              </AdminCardInfo>
             </div>
 
             {hasOAuth === false && (
@@ -2419,6 +2756,7 @@ function ManageResourcesCard() {
               <Button
                 variant="outline"
                 size="sm"
+                className="rounded-2xl border-emerald-500/25 bg-emerald-500/[0.05] text-emerald-700 hover:border-emerald-500/45 hover:bg-emerald-500/10 dark:text-emerald-300"
                 onClick={openNewFolder}
                 disabled={folderCreating}
                 title={`Create a folder inside ${currentFolderName}`}
@@ -2429,6 +2767,7 @@ function ManageResourcesCard() {
               <Button
                 variant="outline"
                 size="sm"
+                className="rounded-2xl border-indigo-500/25 bg-indigo-500/[0.05] text-indigo-700 hover:border-indigo-500/45 hover:bg-indigo-500/10 dark:text-indigo-300"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading}
                 title="Upload one or more files into the current folder"
@@ -2436,9 +2775,16 @@ function ManageResourcesCard() {
                 {uploading ? <Loader2 size={14} className="animate-spin" /> : <FilePlus2 size={14} />}
                 {uploadLabel}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => void load(currentFolderId)} disabled={loading}>
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-9 w-9 rounded-2xl"
+                onClick={() => void load(currentFolderId)}
+                disabled={loading}
+                title="Refresh folder"
+                aria-label="Refresh folder"
+              >
                 <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />
-                {loading ? 'Refreshing…' : 'Refresh'}
               </Button>
               {currentFolderUrl && (
                 <a
@@ -2656,50 +3002,63 @@ function ManageResourcesCard() {
             {renamingId && renameError && <p className="mt-3 text-sm text-destructive">{renameError}</p>}
           </>
         )}
-      </CardContent>
+      </div>
 
       {folderModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
           onClick={() => !folderCreating && setFolderModalOpen(false)}
           role="presentation"
         >
           <div
-            className="w-full max-w-md rounded-lg border bg-background p-6 shadow-lg"
+            className="w-full max-w-md overflow-hidden rounded-3xl border border-emerald-500/25 bg-background shadow-2xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="New folder"
           >
-            <h3 className="text-base font-semibold text-foreground">New folder</h3>
-            <p className="mt-1 break-words text-xs text-muted-foreground">
-              Created inside <span className="font-medium text-foreground">{currentFolderName}</span>.
-            </p>
-            <Input
-              autoFocus
-              value={folderName}
-              onChange={(e) => setFolderName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void confirmNewFolder();
-                if (e.key === 'Escape' && !folderCreating) setFolderModalOpen(false);
-              }}
-              placeholder="Folder name"
-              className="mt-3 h-9"
-              aria-label="Folder name"
-            />
-            {folderError && <p className="mt-3 text-sm text-destructive">{folderError}</p>}
-            <div className="mt-5 flex justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setFolderModalOpen(false)}
-                disabled={folderCreating}
-              >
-                Cancel
-              </Button>
-              <Button size="sm" onClick={() => void confirmNewFolder()} disabled={folderCreating}>
-                {folderCreating ? 'Creating…' : 'Create folder'}
-              </Button>
+            <div className="border-b border-emerald-500/15 bg-gradient-to-r from-emerald-500/[0.1] to-teal-500/[0.06] px-6 py-5">
+              <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
+                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.emerald.iconBg}`}>
+                  <FolderPlus size={18} />
+                </span>
+                New folder
+              </h3>
+              <p className="mt-1 break-words text-xs text-muted-foreground">
+                Created inside <span className="font-semibold text-foreground">{currentFolderName}</span>
+              </p>
+            </div>
+            <div className="p-6">
+              <Input
+                autoFocus
+                value={folderName}
+                onChange={(e) => setFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void confirmNewFolder();
+                  if (e.key === 'Escape' && !folderCreating) setFolderModalOpen(false);
+                }}
+                placeholder="Folder name"
+                className="h-11 rounded-2xl text-sm"
+                aria-label="Folder name"
+              />
+              {folderError && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{folderError}</p>}
+              <div className="mt-5 flex justify-end gap-2.5">
+                <Button
+                  variant="outline"
+                  className="rounded-2xl"
+                  onClick={() => setFolderModalOpen(false)}
+                  disabled={folderCreating}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  className="rounded-2xl bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+                  onClick={() => void confirmNewFolder()}
+                  disabled={folderCreating}
+                >
+                  {folderCreating ? 'Creating…' : 'Create folder'}
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -2707,35 +3066,43 @@ function ManageResourcesCard() {
 
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
           onClick={() => !deleting && setDeleteTarget(null)}
           role="presentation"
         >
           <div
-            className="w-full max-w-md rounded-lg border bg-background p-6 shadow-lg"
+            className="w-full max-w-md overflow-hidden rounded-3xl border border-rose-500/25 bg-background shadow-2xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="Confirm delete"
           >
-            <h3 className="text-base font-semibold text-foreground">Delete this file?</h3>
-            <p className="mt-2 break-words text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">{deleteTarget.name}</span> will be moved to the
-              Drive trash. It stays recoverable there for 30 days.
-            </p>
-            {deleteError && <p className="mt-3 text-sm text-destructive">{deleteError}</p>}
-            <div className="mt-5 flex justify-end gap-2">
-              <Button variant="outline" size="sm" onClick={() => setDeleteTarget(null)} disabled={deleting}>
-                Cancel
-              </Button>
-              <Button variant="destructive" size="sm" onClick={() => void confirmDelete()} disabled={deleting}>
-                {deleting ? 'Deleting…' : 'Delete'}
-              </Button>
+            <div className="border-b border-rose-500/15 bg-gradient-to-r from-rose-500/[0.1] to-pink-500/[0.06] px-6 py-5">
+              <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
+                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
+                  <Trash2 size={18} />
+                </span>
+                Delete this file?
+              </h3>
+            </div>
+            <div className="p-6">
+              <p className="break-words text-sm leading-relaxed text-muted-foreground">
+                <span className="font-semibold text-foreground">{deleteTarget.name}</span> will be moved to the Drive trash. It stays recoverable there for 30 days.
+              </p>
+              {deleteError && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{deleteError}</p>}
+              <div className="mt-5 flex justify-end gap-2.5">
+                <Button variant="outline" className="rounded-2xl" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+                  Cancel
+                </Button>
+                <Button variant="destructive" className="rounded-2xl" onClick={() => void confirmDelete()} disabled={deleting}>
+                  {deleting ? 'Deleting…' : 'Delete'}
+                </Button>
+              </div>
             </div>
           </div>
         </div>
       )}
-    </Card>
+    </AdminPanel>
   );
 }
 
@@ -2746,54 +3113,19 @@ const STATS_TABS: Array<{
   label: string;
   noun: string;
   icon: typeof Star;
-  iconClass: string;
+  tone: AdminTone;
   barColor: string;
 }> = [
-  {
-    key: 'views',
-    label: 'Views',
-    noun: 'files',
-    icon: Eye,
-    iconClass: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
-    barColor: '#6366f1',
-  },
-  {
-    key: 'time',
-    label: 'Time spent',
-    noun: 'files',
-    icon: Clock,
-    iconClass: 'bg-teal-500/12 text-teal-600 dark:text-teal-400',
-    barColor: '#14b8a6',
-  },
-  {
-    key: 'ratings',
-    label: 'Ratings',
-    noun: 'files',
-    icon: Star,
-    iconClass: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
-    barColor: '#f59e0b',
-  },
-  {
-    key: 'comments',
-    label: 'Comments',
-    noun: 'comments',
-    icon: MessageSquareText,
-    iconClass: 'bg-sky-500/12 text-sky-600 dark:text-sky-400',
-    barColor: '#0ea5e9',
-  },
-  {
-    key: 'shares',
-    label: 'Shares',
-    noun: 'files',
-    icon: Share2,
-    iconClass: 'bg-violet-500/12 text-violet-600 dark:text-violet-400',
-    barColor: '#8b5cf6',
-  },
+  { key: 'views', label: 'Views', noun: 'files', icon: Eye, tone: 'indigo', barColor: '#6366f1' },
+  { key: 'time', label: 'Time spent', noun: 'files', icon: Clock, tone: 'teal', barColor: '#14b8a6' },
+  { key: 'ratings', label: 'Ratings', noun: 'files', icon: Star, tone: 'amber', barColor: '#f59e0b' },
+  { key: 'comments', label: 'Comments', noun: 'comments', icon: MessageSquareText, tone: 'sky', barColor: '#0ea5e9' },
+  { key: 'shares', label: 'Shares', noun: 'files', icon: Share2, tone: 'violet', barColor: '#8b5cf6' },
 ];
 
-/** "Resource stats" panel: five colorful summary tiles (views, time spent,
- * ratings, comments, shares), inline charts for Top 10 reading time and
- * activity distribution, and sortable drill-down modal tables. */
+/** "Resource stats" panel: five vibrant curvy summary tiles, inline charts for
+ * Top 10 reading time, Top 10 views, and activity distribution, plus
+ * searchable & exportable drill-down modal tables. */
 function ResourceStatsCard({
   range,
   rangeLabel,
@@ -2817,6 +3149,10 @@ function ResourceStatsCard({
     () => (state?.configured ? state.time.reduce((sum, r) => sum + r.sessions, 0) : 0),
     [state],
   );
+  const totalViews = useMemo(
+    () => (state?.configured ? state.views.reduce((sum, r) => sum + r.viewCount, 0) : 0),
+    [state],
+  );
 
   const topTimeChart = useMemo(() => {
     if (!state?.configured) return [];
@@ -2832,6 +3168,19 @@ function ResourceStatsCard({
       }));
   }, [state]);
 
+  const topViewsChart = useMemo(() => {
+    if (!state?.configured) return [];
+    return [...state.views]
+      .sort((a, b) => b.viewCount - a.viewCount)
+      .slice(0, 10)
+      .map((r) => ({
+        name: r.fileName.length > 26 ? `${r.fileName.slice(0, 25)}…` : r.fileName,
+        fullName: r.fileName,
+        views: r.viewCount,
+        allTime: r.allTimeViewCount,
+      }));
+  }, [state]);
+
   const activityDistribution = useMemo(() => {
     if (!state?.configured) return [];
     return STATS_TABS.map((t) => ({
@@ -2844,185 +3193,260 @@ function ResourceStatsCard({
 
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-3 pb-3">
+      <AdminPanel tone="indigo">
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
           <div>
-            <CardTitle className="text-base">Activity summary — {rangeLabel}</CardTitle>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {range === '24h' ? 'Rolling hourly buckets' : 'IST calendar day buckets'} · Click any card to inspect its sortable table
+            <h3 className="text-xl font-bold tracking-tight text-foreground">
+              Activity summary — {rangeLabel}
+            </h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {range === '24h' ? 'Rolling hourly buckets' : 'IST calendar day buckets'} · Click any card to inspect its searchable, exportable table
             </p>
           </div>
-          <CardInfo title="Resource activity summary">
-            <InfoNote lead="Five signals tracked per resource file.">
-              Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling hourly buckets so views and reading time match across midnight; Today uses the current IST calendar day.
-            </InfoNote>
-            <InfoNote lead="Time spent measures visible reading time.">
+          <AdminCardInfo title="Resource activity summary">
+            <AdminInfoNote lead="Five signals tracked per resource file.">
+              Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling hourly buckets so views and reading time align across midnight; Today uses the current IST calendar day.
+            </AdminInfoNote>
+            <AdminInfoNote lead="Time spent measures visible reading time.">
               Flushes on tab switch, page hide, or closing the preview (even inside the cross-origin Drive PDF iframe).
-            </InfoNote>
-            <InfoNote lead="Shares keep a running total only.">
+            </AdminInfoNote>
+            <AdminInfoNote lead="Shares keep a running total only.">
               The window selects which files were shared recently while the count stays all-time.
-            </InfoNote>
-          </CardInfo>
-        </CardHeader>
-        <CardContent>
-          {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+            </AdminInfoNote>
+          </AdminCardInfo>
+        </div>
 
-          {loading && !state && (
-            <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-              <Loader2 size={16} className="animate-spin" /> Loading resource stats…
-            </div>
-          )}
+        {error && (
+          <div className="mb-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
 
-          {state && !state.configured && (
-            <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
-              <p className="text-sm font-medium text-foreground">{state.reason}</p>
-            </div>
-          )}
+        {loading && !state && (
+          <div className="flex items-center justify-center gap-2.5 py-12 text-sm text-muted-foreground">
+            <Loader2 size={18} className="animate-spin text-indigo-500" /> Loading resource stats…
+          </div>
+        )}
 
-          {state?.configured && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              {STATS_TABS.map(({ key, label, noun, icon: Icon, iconClass }) => {
-                const count = state[key].length;
-                const allTime = state.allTimeFileCounts[key];
-                const headline = key === 'time' ? formatDurationMs(totalTimeMs) : count.toLocaleString();
-                const sub =
-                  key === 'time'
-                    ? `${count.toLocaleString()} files · ${totalSessions.toLocaleString()} sessions`
+        {state && !state.configured && (
+          <div className="rounded-2xl border border-border/80 bg-muted/30 p-5">
+            <p className="text-base font-semibold text-foreground">{state.reason}</p>
+          </div>
+        )}
+
+        {state?.configured && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            {STATS_TABS.map(({ key, label, noun, icon: Icon, tone }) => {
+              const s = ADMIN_TONE_STYLES[tone];
+              const count = state[key].length;
+              const allTime = state.allTimeFileCounts[key];
+              const headline =
+                key === 'time'
+                  ? formatDurationMs(totalTimeMs)
+                  : key === 'views'
+                    ? totalViews.toLocaleString()
+                    : count.toLocaleString();
+              const sub =
+                key === 'time'
+                  ? `${count.toLocaleString()} files · ${totalSessions.toLocaleString()} sessions`
+                  : key === 'views'
+                    ? `${count.toLocaleString()} active files`
                     : `${noun} · click to open`;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setOpenTab(key)}
-                    className="group flex flex-col items-start rounded-xl border border-border/70 bg-card p-4 text-left transition-colors hover:border-border hover:bg-muted/30"
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${iconClass}`}>
-                        <Icon size={15} />
-                      </span>
-                      <ChevronRight
-                        size={14}
-                        className="text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
-                      />
-                    </div>
-                    <span className="mt-3 text-xs font-medium text-muted-foreground">{label}</span>
-                    <span className="mt-0.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
-                      {headline}
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setOpenTab(key)}
+                  className={`group flex flex-col items-start rounded-3xl border p-5 text-left transition-all hover:-translate-y-0.5 hover:shadow-md ${s.border} ${s.hoverBorder} ${s.surface}`}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className={`flex h-11 w-11 items-center justify-center rounded-2xl ${s.iconBg}`}>
+                      <Icon size={20} />
                     </span>
-                    <span className="mt-1 text-[11px] text-muted-foreground">
-                      {sub}
-                      {allTime > count && (
-                        <span className="block opacity-75">{allTime.toLocaleString()} all time</span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                    <ChevronRight
+                      size={16}
+                      className="text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                    />
+                  </div>
+                  <span className="mt-4 text-sm font-medium text-muted-foreground">{label}</span>
+                  <span className="mt-1 font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
+                    {headline}
+                  </span>
+                  <span className="mt-1.5 text-xs text-muted-foreground">
+                    {sub}
+                    {allTime > count && (
+                      <span className="block opacity-80">{allTime.toLocaleString()} all time</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </AdminPanel>
 
       {state?.configured && (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-          <Card className="xl:col-span-2">
-            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+          <AdminPanel tone="teal">
+            <div className="mb-4 flex items-start justify-between gap-3">
               <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Clock size={15} className="text-teal-500" />
+                <h3 className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-foreground">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
+                    <Clock size={18} />
+                  </span>
                   Top resources by reading time
-                </CardTitle>
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
                   Total visible minutes spent per file in {rangeLabel}
                 </p>
               </div>
-              <CardInfo title="Top resources by reading time">
+              <AdminCardInfo title="Top resources by reading time">
                 <AdminInfoNote lead="Ranks the 10 most-studied files in the selected window.">
-                  Bars show cumulative visible reading time in minutes. Click &ldquo;Open full table&rdquo; to inspect exact sessions, average time per session, and Drive links.
+                  Bars show cumulative visible reading time in minutes. Click &ldquo;Open table&rdquo; to search, sort, or export exact sessions and Drive links.
                 </AdminInfoNote>
-              </CardInfo>
-            </CardHeader>
-            <CardContent>
-              {topTimeChart.length === 0 ? (
-                <div className="flex h-64 flex-col items-center justify-center gap-1 text-center text-sm text-muted-foreground">
-                  <p>No reading time recorded for {rangeLabel} yet.</p>
-                  <p className="text-xs opacity-80">
-                    Make sure the latest schema.sql has been applied to D1 to enable time tracking.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="h-72 sm:h-80">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={topTimeChart}
-                        layout="vertical"
-                        margin={{ left: 8, right: 20, top: 4, bottom: 4 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" horizontal={false} className="stroke-border/40" />
-                        <XAxis
-                          type="number"
-                          tick={{ fontSize: 11 }}
-                          tickFormatter={(v: number) => `${v}m`}
-                        />
-                        <YAxis type="category" dataKey="name" width={155} tick={{ fontSize: 11 }} />
-                        <Tooltip
-                          formatter={(_val: number, _name: string, item: { payload?: { activeMs: number; sessions: number; fullName: string } }) => {
-                            const p = item?.payload;
-                            if (!p) return ['', 'Time'];
-                            return [
-                              `${formatDurationMs(p.activeMs)} (${p.sessions} ${p.sessions === 1 ? 'session' : 'sessions'})`,
-                              p.fullName,
-                            ];
-                          }}
-                        />
-                        <Bar dataKey="minutes" fill="#14b8a6" radius={[0, 5, 5, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                  <div className="mt-3 flex justify-end">
-                    <Button variant="outline" size="sm" onClick={() => setOpenTab('time')}>
-                      Open full reading-time table
-                    </Button>
-                  </div>
-                </>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-              <div>
-                <CardTitle className="text-base">Activity distribution</CardTitle>
-                <p className="mt-0.5 text-xs text-muted-foreground">Active items per signal</p>
+              </AdminCardInfo>
+            </div>
+            {topTimeChart.length === 0 ? (
+              <div className="flex h-72 flex-col items-center justify-center gap-1.5 text-center text-sm text-muted-foreground">
+                <p className="text-base font-medium text-foreground/80">No reading time recorded for {rangeLabel} yet.</p>
+                <p className="text-xs opacity-80">Time tracking updates automatically as students read previews.</p>
               </div>
-              <CardInfo title="Activity distribution">
+            ) : (
+              <>
+                <div className="h-80">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={topTimeChart}
+                      layout="vertical"
+                      margin={{ left: 8, right: 20, top: 4, bottom: 4 }}
+                    >
+                      <defs>
+                        <linearGradient id="statsTimeGrad" x1="0" y1="0" x2="1" y2="0">
+                          <stop offset="0%" stopColor="#14b8a6" />
+                          <stop offset="100%" stopColor="#06b6d4" />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false} className="stroke-border/40" />
+                      <XAxis type="number" tick={{ fontSize: 12 }} tickFormatter={(v: number) => `${v}m`} />
+                      <YAxis type="category" dataKey="name" width={165} tick={{ fontSize: 12 }} />
+                      <Tooltip
+                        cursor={{ fill: 'rgba(20, 184, 166, 0.08)' }}
+                        content={
+                          <AdminChartTooltip
+                            valueFormatter={(val) => `${val.toFixed(1)} min`}
+                          />
+                        }
+                      />
+                      <Bar dataKey="minutes" name="Reading time" fill="url(#statsTimeGrad)" radius={[0, 12, 12, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-4 flex justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => setOpenTab('time')}
+                    className="h-9 rounded-2xl border-teal-500/25 bg-teal-500/[0.05] text-xs font-semibold text-teal-700 hover:bg-teal-500/10 dark:text-teal-300"
+                  >
+                    Open reading-time table →
+                  </Button>
+                </div>
+              </>
+            )}
+          </AdminPanel>
+
+          <AdminPanel tone="indigo">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-foreground">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.indigo.iconBg}`}>
+                    <Eye size={18} />
+                  </span>
+                  Top resources by views
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Most opened resource files in {rangeLabel}
+                </p>
+              </div>
+              <AdminCardInfo title="Top resources by views">
+                <AdminInfoNote lead="Ranks the 10 most-opened files in the selected window.">
+                  Open the full table to compare recent views against all-time totals and jump straight to the file on Drive.
+                </AdminInfoNote>
+              </AdminCardInfo>
+            </div>
+            {topViewsChart.length === 0 ? (
+              <div className="flex h-72 flex-col items-center justify-center text-sm text-muted-foreground">
+                No file views recorded in {rangeLabel}.
+              </div>
+            ) : (
+              <>
+                <div className="h-80">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={topViewsChart}
+                      layout="vertical"
+                      margin={{ left: 8, right: 20, top: 4, bottom: 4 }}
+                    >
+                      <defs>
+                        <linearGradient id="statsViewsGrad" x1="0" y1="0" x2="1" y2="0">
+                          <stop offset="0%" stopColor="#6366f1" />
+                          <stop offset="100%" stopColor="#8b5cf6" />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false} className="stroke-border/40" />
+                      <XAxis type="number" tick={{ fontSize: 12 }} allowDecimals={false} />
+                      <YAxis type="category" dataKey="name" width={165} tick={{ fontSize: 12 }} />
+                      <Tooltip
+                        cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}
+                        content={<AdminChartTooltip />}
+                      />
+                      <Bar dataKey="views" name="Views" fill="url(#statsViewsGrad)" radius={[0, 12, 12, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-4 flex justify-end">
+                  <Button
+                    variant="outline"
+                    onClick={() => setOpenTab('views')}
+                    className="h-9 rounded-2xl border-indigo-500/25 bg-indigo-500/[0.05] text-xs font-semibold text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                  >
+                    Open views table →
+                  </Button>
+                </div>
+              </>
+            )}
+          </AdminPanel>
+
+          <AdminPanel tone="violet" className="xl:col-span-2">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold tracking-tight text-foreground">Activity distribution</h3>
+                <p className="mt-1 text-sm text-muted-foreground">Active items per signal in {rangeLabel}</p>
+              </div>
+              <AdminCardInfo title="Activity distribution">
                 <AdminInfoNote lead="Side-by-side count of active files or comments across all five resource signals.">
                   Helps spot whether students are mostly viewing PDFs, reading deeply, rating, commenting, or sharing.
                 </AdminInfoNote>
-              </CardInfo>
-            </CardHeader>
-            <CardContent>
-              <div className="h-72 sm:h-80">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={activityDistribution}
-                    margin={{ left: 0, right: 8, top: 8, bottom: 4 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-border/40" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                    <Tooltip formatter={(val: number) => [val.toLocaleString(), 'Items']} />
-                    <Bar dataKey="count" radius={[5, 5, 0, 0]}>
-                      {activityDistribution.map((entry) => (
-                        <Cell key={entry.key} fill={entry.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </CardContent>
-          </Card>
+              </AdminCardInfo>
+            </div>
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={activityDistribution} margin={{ left: 0, right: 12, top: 8, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-border/40" />
+                  <XAxis dataKey="label" tick={{ fontSize: 13 }} />
+                  <YAxis tick={{ fontSize: 12 }} allowDecimals={false} />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(139, 92, 246, 0.08)' }}
+                    content={<AdminChartTooltip />}
+                  />
+                  <Bar dataKey="count" name="Active items" radius={[12, 12, 0, 0]} maxBarSize={68}>
+                    {activityDistribution.map((entry) => (
+                      <Cell key={entry.key} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </AdminPanel>
         </div>
       )}
 
@@ -3157,11 +3581,11 @@ function StatsModal({
 }: {
   tab: StatsTab;
   state: Extract<AdminResourceStatsResult, { configured: true }>;
-  /** The window those rows describe, printed in the title and the empty
-   * states so the modal cannot be read as an all-time table. */
   rangeLabel: string;
   onClose: () => void;
 }) {
+  const [search, setSearch] = useState('');
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -3172,6 +3596,7 @@ function StatsModal({
 
   const tabMeta = STATS_TABS.find((t) => t.key === tab)!;
   const Icon = tabMeta.icon;
+  const toneStyles = ADMIN_TONE_STYLES[tabMeta.tone];
 
   const [ratingSort, sortRatings] = useSortState<'file' | 'average' | 'count' | 'last'>('last');
   const [commentSort, sortComments] = useSortState<'file' | 'submitted'>('submitted');
@@ -3181,259 +3606,429 @@ function StatsModal({
   });
   const [shareSort, sortShares] = useSortState<'file' | 'shares' | 'last'>('last');
 
-  const ratingRows = sortRows(state.ratings, ratingSort, {
-    file: (r) => r.fileName,
-    average: (r) => r.average,
-    count: (r) => r.count,
-    last: (r) => timeValue(r.lastRatedAt),
-  });
-  const commentRows = sortRows(state.comments, commentSort, {
-    file: (c) => c.fileName,
-    submitted: (c) => timeValue(c.createdAt),
-  });
-  const viewRows = sortRows(state.views, viewSort, {
-    file: (v) => v.fileName,
-    views: (v) => v.viewCount,
-    allTime: (v) => v.allTimeViewCount,
-    // Falls back to the day bucket for rows recorded before timestamps existed.
-    last: (v) => timeValue(v.lastViewedAt, v.lastViewedOn),
-  });
-  const timeRows = sortRows(state.time, timeSort, {
-    file: (t) => t.fileName,
-    total: (t) => t.activeMs,
-    sessions: (t) => t.sessions,
-    avg: (t) => t.avgActiveMs,
-    last: (t) => timeValue(t.lastActiveAt, t.lastActiveOn),
-  });
-  const shareRows = sortRows(state.shares, shareSort, {
-    file: (s) => s.fileName,
-    shares: (s) => s.shareCount,
-    last: (s) => timeValue(s.lastSharedAt),
-  });
+  const q = search.trim().toLowerCase();
+
+  const ratingRows = useMemo(() => {
+    const filtered = q
+      ? state.ratings.filter(
+          (r) => r.fileName.toLowerCase().includes(q) || r.classLabel.toLowerCase().includes(q),
+        )
+      : state.ratings;
+    return sortRows(filtered, ratingSort, {
+      file: (r) => r.fileName,
+      average: (r) => r.average,
+      count: (r) => r.count,
+      last: (r) => timeValue(r.lastRatedAt),
+    });
+  }, [state.ratings, q, ratingSort]);
+
+  const commentRows = useMemo(() => {
+    const filtered = q
+      ? state.comments.filter(
+          (c) =>
+            c.fileName.toLowerCase().includes(q) ||
+            c.classLabel.toLowerCase().includes(q) ||
+            c.body.toLowerCase().includes(q),
+        )
+      : state.comments;
+    return sortRows(filtered, commentSort, {
+      file: (c) => c.fileName,
+      submitted: (c) => timeValue(c.createdAt),
+    });
+  }, [state.comments, q, commentSort]);
+
+  const viewRows = useMemo(() => {
+    const filtered = q
+      ? state.views.filter(
+          (v) => v.fileName.toLowerCase().includes(q) || v.classLabel.toLowerCase().includes(q),
+        )
+      : state.views;
+    return sortRows(filtered, viewSort, {
+      file: (v) => v.fileName,
+      views: (v) => v.viewCount,
+      allTime: (v) => v.allTimeViewCount,
+      last: (v) => timeValue(v.lastViewedAt, v.lastViewedOn),
+    });
+  }, [state.views, q, viewSort]);
+
+  const timeRows = useMemo(() => {
+    const filtered = q
+      ? state.time.filter(
+          (t) => t.fileName.toLowerCase().includes(q) || t.classLabel.toLowerCase().includes(q),
+        )
+      : state.time;
+    return sortRows(filtered, timeSort, {
+      file: (t) => t.fileName,
+      total: (t) => t.activeMs,
+      sessions: (t) => t.sessions,
+      avg: (t) => t.avgActiveMs,
+      last: (t) => timeValue(t.lastActiveAt, t.lastActiveOn),
+    });
+  }, [state.time, q, timeSort]);
+
+  const shareRows = useMemo(() => {
+    const filtered = q
+      ? state.shares.filter(
+          (s) => s.fileName.toLowerCase().includes(q) || s.classLabel.toLowerCase().includes(q),
+        )
+      : state.shares;
+    return sortRows(filtered, shareSort, {
+      file: (s) => s.fileName,
+      shares: (s) => s.shareCount,
+      last: (s) => timeValue(s.lastSharedAt),
+    });
+  }, [state.shares, q, shareSort]);
+
+  const activeCount =
+    tab === 'ratings'
+      ? ratingRows.length
+      : tab === 'comments'
+        ? commentRows.length
+        : tab === 'views'
+          ? viewRows.length
+          : tab === 'time'
+            ? timeRows.length
+            : shareRows.length;
+
+  const handleExport = () => {
+    if (tab === 'ratings') {
+      downloadCsv(
+        'lambda-prep-resource-ratings',
+        ['File', 'Class', 'Average', 'Ratings', 'Last rated', 'Drive URL'],
+        ratingRows.map((r) => [r.fileName, r.classLabel, r.average.toFixed(2), r.count, r.lastRatedAt, r.driveUrl]),
+      );
+    } else if (tab === 'comments') {
+      downloadCsv(
+        'lambda-prep-resource-comments',
+        ['File', 'Class', 'Comment', 'Submitted', 'Drive URL'],
+        commentRows.map((c) => [c.fileName, c.classLabel, c.body, c.createdAt, c.driveUrl]),
+      );
+    } else if (tab === 'views') {
+      downloadCsv(
+        'lambda-prep-resource-views',
+        ['File', 'Class', 'Views', 'All time', 'Last viewed', 'Drive URL'],
+        viewRows.map((v) => [v.fileName, v.classLabel, v.viewCount, v.allTimeViewCount, v.lastViewedAt ?? v.lastViewedOn, v.driveUrl]),
+      );
+    } else if (tab === 'time') {
+      downloadCsv(
+        'lambda-prep-resource-reading-time',
+        ['File', 'Class', 'Total time', 'Total ms', 'Sessions', 'Avg / session', 'Last active', 'Drive URL'],
+        timeRows.map((t) => [t.fileName, t.classLabel, formatDurationMs(t.activeMs), t.activeMs, t.sessions, formatDurationMs(t.avgActiveMs), t.lastActiveAt ?? t.lastActiveOn, t.driveUrl]),
+      );
+    } else {
+      downloadCsv(
+        'lambda-prep-resource-shares',
+        ['File', 'Class', 'Shares (all time)', 'Last shared', 'Drive URL'],
+        shareRows.map((s) => [s.fileName, s.classLabel, s.shareCount, s.lastSharedAt, s.driveUrl]),
+      );
+    }
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onClick={onClose}
       role="presentation"
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border bg-background p-6 shadow-lg"
+        className={`flex max-h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border bg-background shadow-2xl ${toneStyles.border}`}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={tabMeta.label}
       >
-        <div className="mb-4 flex items-center justify-between gap-4">
-          <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-            <Icon size={16} /> {tabMeta.label}
-            <span className="text-xs font-normal text-muted-foreground">· {rangeLabel}</span>
-          </h3>
-          <button type="button" onClick={onClose} className="rounded-sm p-1 text-muted-foreground hover:text-foreground" aria-label="Close">
+        {/* Tinted curvy modal header */}
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-b px-6 py-5 ${toneStyles.border} ${toneStyles.surface}`}>
+          <div className="flex items-center gap-3">
+            <span className={`flex h-11 w-11 items-center justify-center rounded-2xl ${toneStyles.iconBg}`}>
+              <Icon size={20} />
+            </span>
+            <div>
+              <h3 className="flex flex-wrap items-center gap-2 text-lg font-bold text-foreground">
+                {tabMeta.label}
+                <span className={`rounded-full border px-2.5 py-0.5 font-mono text-xs font-semibold ${toneStyles.badge}`}>
+                  {activeCount.toLocaleString()}
+                </span>
+              </h3>
+              <p className="text-xs text-muted-foreground">Showing activity for {rangeLabel}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-border/70 bg-background/80 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            aria-label="Close"
+          >
             <X size={18} />
           </button>
         </div>
 
-        <div className="overflow-auto">
+        {/* Search + Export toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-muted/20 px-6 py-3">
+          <div className="relative min-w-[220px] flex-1 max-w-sm">
+            <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={tab === 'comments' ? 'Filter by file, class, or comment…' : 'Filter by file or class…'}
+              className="h-9 w-full rounded-2xl border border-border/80 bg-background pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground focus:border-indigo-500/50 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label="Clear search"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <ExportCsvButton onClick={handleExport} disabled={activeCount === 0} />
+        </div>
+
+        <div className="flex-1 overflow-auto p-6">
           {tab === 'ratings' && (
-            state.ratings.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No ratings in the {rangeLabel}.</p>
+            ratingRows.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {q ? `No ratings match “${search.trim()}”.` : `No ratings in the ${rangeLabel}.`}
+              </p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <SortableHead label="File" column="file" sort={ratingSort} onSort={sortRatings} />
-                    <TableHead>Drive link</TableHead>
-                    <SortableHead label="Average" column="average" sort={ratingSort} onSort={sortRatings} />
-                    <SortableHead label="Ratings" column="count" sort={ratingSort} onSort={sortRatings} />
-                    <SortableHead label="Last rated" column="last" sort={ratingSort} onSort={sortRatings} />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {ratingRows.map((r) => (
-                    <Fragment key={r.fileId}>
-                      <TableRow key={r.fileId} className="border-b-0">
-                        <TableCell className="max-w-xs truncate" title={r.fileName}>{r.fileName}</TableCell>
-                        <TableCell>
-                          <a href={r.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
-                            Open <ExternalLink size={13} />
-                          </a>
-                        </TableCell>
-                        <TableCell>{r.average.toFixed(1)} / 5</TableCell>
-                        <TableCell>{r.count}</TableCell>
-                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(r.lastRatedAt)}</TableCell>
-                      </TableRow>
-                      <TableRow key={`${r.fileId}-class`}>
-                        <TableCell colSpan={5} className="pt-0 text-xs text-muted-foreground">{r.classLabel}</TableCell>
-                      </TableRow>
-                    </Fragment>
-                  ))}
-                </TableBody>
-              </Table>
+              <div className="overflow-hidden rounded-2xl border border-border/80">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                    <TableRow>
+                      <SortableHead label="File" column="file" sort={ratingSort} onSort={sortRatings} />
+                      <TableHead>Drive link</TableHead>
+                      <SortableHead label="Average" column="average" sort={ratingSort} onSort={sortRatings} />
+                      <SortableHead label="Ratings" column="count" sort={ratingSort} onSort={sortRatings} />
+                      <SortableHead label="Last rated" column="last" sort={ratingSort} onSort={sortRatings} />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {ratingRows.map((r) => (
+                      <Fragment key={r.fileId}>
+                        <TableRow className="border-b-0 hover:bg-amber-500/[0.04]">
+                          <TableCell className="max-w-xs truncate font-medium" title={r.fileName}>{r.fileName}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1.5">
+                              <a href={r.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                                Open <ExternalLink size={12} />
+                              </a>
+                              <CopyButton value={r.driveUrl} label="Copy link" iconOnly />
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                            {r.average.toFixed(1)} / 5
+                          </TableCell>
+                          <TableCell className="font-mono tabular-nums">{r.count}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(r.lastRatedAt)}</TableCell>
+                        </TableRow>
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={5} className="pt-0 pb-2.5 text-xs text-muted-foreground">{r.classLabel}</TableCell>
+                        </TableRow>
+                      </Fragment>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           )}
 
           {tab === 'comments' && (
-            state.comments.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No comments in the {rangeLabel}.</p>
+            commentRows.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {q ? `No comments match “${search.trim()}”.` : `No comments in the ${rangeLabel}.`}
+              </p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <SortableHead label="File" column="file" sort={commentSort} onSort={sortComments} />
-                    <TableHead>Drive link</TableHead>
-                    <TableHead>Comment</TableHead>
-                    <SortableHead label="Submitted" column="submitted" sort={commentSort} onSort={sortComments} />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {commentRows.map((c) => (
-                    <Fragment key={c.id}>
-                      <TableRow key={c.id} className="border-b-0">
-                        <TableCell className="max-w-xs truncate" title={c.fileName}>{c.fileName}</TableCell>
-                        <TableCell>
-                          <a href={c.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
-                            Open <ExternalLink size={13} />
-                          </a>
-                        </TableCell>
-                        <TableCell className="max-w-sm whitespace-pre-wrap break-words">{c.body}</TableCell>
-                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(c.createdAt)}</TableCell>
-                      </TableRow>
-                      <TableRow key={`${c.id}-class`}>
-                        <TableCell colSpan={4} className="pt-0 text-xs text-muted-foreground">{c.classLabel}</TableCell>
-                      </TableRow>
-                    </Fragment>
-                  ))}
-                </TableBody>
-              </Table>
+              <div className="overflow-hidden rounded-2xl border border-border/80">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                    <TableRow>
+                      <SortableHead label="File" column="file" sort={commentSort} onSort={sortComments} />
+                      <TableHead>Drive link</TableHead>
+                      <TableHead>Comment</TableHead>
+                      <SortableHead label="Submitted" column="submitted" sort={commentSort} onSort={sortComments} />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {commentRows.map((c) => (
+                      <Fragment key={c.id}>
+                        <TableRow className="border-b-0 hover:bg-sky-500/[0.04]">
+                          <TableCell className="max-w-xs truncate font-medium" title={c.fileName}>{c.fileName}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1.5">
+                              <a href={c.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                                Open <ExternalLink size={12} />
+                              </a>
+                              <CopyButton value={c.driveUrl} label="Copy link" iconOnly />
+                            </div>
+                          </TableCell>
+                          <TableCell className="max-w-sm whitespace-pre-wrap break-words text-sm">{c.body}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(c.createdAt)}</TableCell>
+                        </TableRow>
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={4} className="pt-0 pb-2.5 text-xs text-muted-foreground">{c.classLabel}</TableCell>
+                        </TableRow>
+                      </Fragment>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           )}
 
           {tab === 'views' && (
-            state.views.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No views in the {rangeLabel}.</p>
+            viewRows.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {q ? `No views match “${search.trim()}”.` : `No views in the ${rangeLabel}.`}
+              </p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <SortableHead label="File" column="file" sort={viewSort} onSort={sortViews} />
-                    <TableHead>Drive link</TableHead>
-                    <SortableHead label="Views" column="views" sort={viewSort} onSort={sortViews} />
-                    <SortableHead label="All time" column="allTime" sort={viewSort} onSort={sortViews} />
-                    <SortableHead label="Last viewed" column="last" sort={viewSort} onSort={sortViews} />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {viewRows.map((v) => (
-                    <Fragment key={v.fileId}>
-                      <TableRow key={v.fileId} className="border-b-0">
-                        <TableCell className="max-w-xs truncate" title={v.fileName}>{v.fileName}</TableCell>
-                        <TableCell>
-                          <a href={v.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
-                            Open <ExternalLink size={13} />
-                          </a>
-                        </TableCell>
-                        <TableCell>{v.viewCount.toLocaleString()}</TableCell>
-                        <TableCell className="text-muted-foreground">{v.allTimeViewCount.toLocaleString()}</TableCell>
-                        <TableCell
-                          className="whitespace-nowrap text-xs text-muted-foreground"
-                          title={v.lastViewedAt ? `Exact view time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
-                        >
-                          {v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : `${formatDayLabel(v.lastViewedOn)} (day)`}
-                        </TableCell>
-                      </TableRow>
-                      <TableRow key={`${v.fileId}-class`}>
-                        <TableCell colSpan={5} className="pt-0 text-xs text-muted-foreground">{v.classLabel}</TableCell>
-                      </TableRow>
-                    </Fragment>
-                  ))}
-                </TableBody>
-              </Table>
+              <div className="overflow-hidden rounded-2xl border border-border/80">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                    <TableRow>
+                      <SortableHead label="File" column="file" sort={viewSort} onSort={sortViews} />
+                      <TableHead>Drive link</TableHead>
+                      <SortableHead label="Views" column="views" sort={viewSort} onSort={sortViews} />
+                      <SortableHead label="All time" column="allTime" sort={viewSort} onSort={sortViews} />
+                      <SortableHead label="Last viewed" column="last" sort={viewSort} onSort={sortViews} />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {viewRows.map((v) => (
+                      <Fragment key={v.fileId}>
+                        <TableRow className="border-b-0 hover:bg-indigo-500/[0.04]">
+                          <TableCell className="max-w-xs truncate font-medium" title={v.fileName}>{v.fileName}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1.5">
+                              <a href={v.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                                Open <ExternalLink size={12} />
+                              </a>
+                              <CopyButton value={v.driveUrl} label="Copy link" iconOnly />
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                            {v.viewCount.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="font-mono tabular-nums text-muted-foreground">{v.allTimeViewCount.toLocaleString()}</TableCell>
+                          <TableCell
+                            className="whitespace-nowrap text-xs text-muted-foreground"
+                            title={v.lastViewedAt ? `Exact view time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
+                          >
+                            {v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : `${formatDayLabel(v.lastViewedOn)} (day)`}
+                          </TableCell>
+                        </TableRow>
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={5} className="pt-0 pb-2.5 text-xs text-muted-foreground">{v.classLabel}</TableCell>
+                        </TableRow>
+                      </Fragment>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           )}
 
           {tab === 'time' && (
-            state.time.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No reading time recorded in {rangeLabel}.</p>
+            timeRows.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {q ? `No reading time rows match “${search.trim()}”.` : `No reading time recorded in ${rangeLabel}.`}
+              </p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <SortableHead label="File" column="file" sort={timeSort} onSort={sortTime} />
-                    <TableHead>Drive link</TableHead>
-                    <SortableHead label="Total time" column="total" sort={timeSort} onSort={sortTime} />
-                    <SortableHead label="Sessions" column="sessions" sort={timeSort} onSort={sortTime} />
-                    <SortableHead label="Avg / session" column="avg" sort={timeSort} onSort={sortTime} />
-                    <SortableHead label="Last active" column="last" sort={timeSort} onSort={sortTime} />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {timeRows.map((t) => (
-                    <Fragment key={t.fileId}>
-                      <TableRow key={t.fileId} className="border-b-0">
-                        <TableCell className="max-w-xs truncate" title={t.fileName}>{t.fileName}</TableCell>
-                        <TableCell>
-                          <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
-                            Open <ExternalLink size={13} />
-                          </a>
-                        </TableCell>
-                        <TableCell className="font-mono tabular-nums text-teal-600 dark:text-teal-400">
-                          {formatDurationMs(t.activeMs)}
-                        </TableCell>
-                        <TableCell className="font-mono tabular-nums">{t.sessions.toLocaleString()}</TableCell>
-                        <TableCell className="font-mono tabular-nums text-muted-foreground">
-                          {formatDurationMs(t.avgActiveMs)}
-                        </TableCell>
-                        <TableCell
-                          className="whitespace-nowrap text-xs text-muted-foreground"
-                          title={t.lastActiveAt ? `Exact active time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
-                        >
-                          {t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : `${formatDayLabel(t.lastActiveOn)} (day)`}
-                        </TableCell>
-                      </TableRow>
-                      <TableRow key={`${t.fileId}-class`}>
-                        <TableCell colSpan={6} className="pt-0 text-xs text-muted-foreground">{t.classLabel}</TableCell>
-                      </TableRow>
-                    </Fragment>
-                  ))}
-                </TableBody>
-              </Table>
+              <div className="overflow-hidden rounded-2xl border border-border/80">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                    <TableRow>
+                      <SortableHead label="File" column="file" sort={timeSort} onSort={sortTime} />
+                      <TableHead>Drive link</TableHead>
+                      <SortableHead label="Total time" column="total" sort={timeSort} onSort={sortTime} />
+                      <SortableHead label="Sessions" column="sessions" sort={timeSort} onSort={sortTime} />
+                      <SortableHead label="Avg / session" column="avg" sort={timeSort} onSort={sortTime} />
+                      <SortableHead label="Last active" column="last" sort={timeSort} onSort={sortTime} />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {timeRows.map((t) => (
+                      <Fragment key={t.fileId}>
+                        <TableRow className="border-b-0 hover:bg-teal-500/[0.04]">
+                          <TableCell className="max-w-xs truncate font-medium" title={t.fileName}>{t.fileName}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1.5">
+                              <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                                Open <ExternalLink size={12} />
+                              </a>
+                              <CopyButton value={t.driveUrl} label="Copy link" iconOnly />
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono font-semibold tabular-nums text-teal-600 dark:text-teal-400">
+                            {formatDurationMs(t.activeMs)}
+                          </TableCell>
+                          <TableCell className="font-mono tabular-nums">{t.sessions.toLocaleString()}</TableCell>
+                          <TableCell className="font-mono tabular-nums text-muted-foreground">
+                            {formatDurationMs(t.avgActiveMs)}
+                          </TableCell>
+                          <TableCell
+                            className="whitespace-nowrap text-xs text-muted-foreground"
+                            title={t.lastActiveAt ? `Exact active time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
+                          >
+                            {t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : `${formatDayLabel(t.lastActiveOn)} (day)`}
+                          </TableCell>
+                        </TableRow>
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={6} className="pt-0 pb-2.5 text-xs text-muted-foreground">{t.classLabel}</TableCell>
+                        </TableRow>
+                      </Fragment>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           )}
 
           {tab === 'shares' && (
-            state.shares.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No shares in the {rangeLabel}.</p>
+            shareRows.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                {q ? `No shares match “${search.trim()}”.` : `No shares in the ${rangeLabel}.`}
+              </p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <SortableHead label="File" column="file" sort={shareSort} onSort={sortShares} />
-                    <TableHead>Drive link</TableHead>
-                    <SortableHead label="Shares (all time)" column="shares" sort={shareSort} onSort={sortShares} />
-                    <SortableHead label="Last shared" column="last" sort={shareSort} onSort={sortShares} />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {shareRows.map((s) => (
-                    <Fragment key={s.fileId}>
-                      <TableRow key={s.fileId} className="border-b-0">
-                        <TableCell className="max-w-xs truncate" title={s.fileName}>{s.fileName}</TableCell>
-                        <TableCell>
-                          <a href={s.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
-                            Open <ExternalLink size={13} />
-                          </a>
-                        </TableCell>
-                        <TableCell>{s.shareCount.toLocaleString()}</TableCell>
-                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(s.lastSharedAt)}</TableCell>
-                      </TableRow>
-                      <TableRow key={`${s.fileId}-class`}>
-                        <TableCell colSpan={4} className="pt-0 text-xs text-muted-foreground">{s.classLabel}</TableCell>
-                      </TableRow>
-                    </Fragment>
-                  ))}
-                </TableBody>
-              </Table>
+              <div className="overflow-hidden rounded-2xl border border-border/80">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                    <TableRow>
+                      <SortableHead label="File" column="file" sort={shareSort} onSort={sortShares} />
+                      <TableHead>Drive link</TableHead>
+                      <SortableHead label="Shares (all time)" column="shares" sort={shareSort} onSort={sortShares} />
+                      <SortableHead label="Last shared" column="last" sort={shareSort} onSort={sortShares} />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {shareRows.map((s) => (
+                      <Fragment key={s.fileId}>
+                        <TableRow className="border-b-0 hover:bg-violet-500/[0.04]">
+                          <TableCell className="max-w-xs truncate font-medium" title={s.fileName}>{s.fileName}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1.5">
+                              <a href={s.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                                Open <ExternalLink size={12} />
+                              </a>
+                              <CopyButton value={s.driveUrl} label="Copy link" iconOnly />
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+                            {s.shareCount.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(s.lastSharedAt)}</TableCell>
+                        </TableRow>
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={4} className="pt-0 pb-2.5 text-xs text-muted-foreground">{s.classLabel}</TableCell>
+                        </TableRow>
+                      </Fragment>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
             )
           )}
         </div>
@@ -3442,28 +4037,32 @@ function StatsModal({
   );
 }
 
-const CONTRIBUTION_STATUS_META: Record<ContributionStatus, { label: string; className: string }> = {
-  pending: { label: 'Pending', className: 'contribution-badge-pending' },
-  approved: { label: 'Approved', className: 'contribution-badge-approved' },
-  rejected: { label: 'Rejected', className: 'contribution-badge-rejected' },
+const CONTRIBUTION_STATUS_META: Record<ContributionStatus, { label: string; className: string; rowBorder: string }> = {
+  pending: {
+    label: 'Pending',
+    className: 'border-amber-500/30 bg-amber-500/12 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300',
+    rowBorder: 'border-amber-500/20',
+  },
+  approved: {
+    label: 'Approved',
+    className: 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300',
+    rowBorder: 'border-emerald-500/20',
+  },
+  rejected: {
+    label: 'Rejected',
+    className: 'border-rose-500/30 bg-rose-500/12 text-rose-700 dark:border-rose-400/30 dark:bg-rose-400/15 dark:text-rose-300',
+    rowBorder: 'border-rose-500/20',
+  },
 };
 
-/** "Contributed resources" panel: lists every row from resource_contributions
- * (newest first) submitted via the public /contribute form, with a status
- * badge, the submitted details, a link to the uploaded Drive file or the
- * contributor's own shared link, and inline approve/reject actions. Doesn't
- * touch Drive or the live resource datasets itself — approving here is just
- * a review decision; actually folding an approved resource into the public
- * library is still the admin's existing "Manage resources" / "Update
- * resource datasets" workflow. */
 function ContributedResourcesCard() {
   const [state, setState] = useState<AdminContributionsResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ContributionStatus | 'all'>('all');
+  const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-
 
   async function load() {
     setLoading(true);
@@ -3503,7 +4102,17 @@ function ContributedResourcesCard() {
   }
 
   const rows = state?.configured ? state.contributions : [];
-  const visibleRows = filter === 'all' ? rows : rows.filter((r) => r.status === filter);
+  const q = search.trim().toLowerCase();
+  const visibleRows = rows.filter((r) => {
+    if (filter !== 'all' && r.status !== filter) return false;
+    if (!q) return true;
+    return (
+      r.fileName.toLowerCase().includes(q) ||
+      r.classLabel.toLowerCase().includes(q) ||
+      r.subject.toLowerCase().includes(q) ||
+      (r.contributorAlias ?? '').toLowerCase().includes(q)
+    );
+  });
   const counts = {
     all: rows.length,
     pending: rows.filter((r) => r.status === 'pending').length,
@@ -3512,167 +4121,258 @@ function ContributedResourcesCard() {
   };
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-          {(['all', 'pending', 'approved', 'rejected'] as const).map((key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilter(key)}
-              className={`contribution-filter-tab shrink-0 ${filter === key ? 'is-active' : ''}`}
-            >
-              {key === 'all' ? 'All' : CONTRIBUTION_STATUS_META[key].label} · {counts[key]}
-            </button>
-          ))}
+    <AdminPanel tone="rose" className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {(['all', 'pending', 'approved', 'rejected'] as const).map((key) => {
+            const active = filter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-semibold transition-all sm:text-sm ${
+                  active
+                    ? 'border-rose-500/40 bg-rose-500/12 text-rose-700 dark:border-rose-400/40 dark:bg-rose-400/15 dark:text-rose-300'
+                    : 'border-border/70 bg-muted/35 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                }`}
+              >
+                {key === 'all' ? 'All' : CONTRIBUTION_STATUS_META[key].label}
+                <span className="rounded-full bg-background/80 px-2 py-0.5 font-mono text-[11px] tabular-nums">
+                  {counts[key]}
+                </span>
+              </button>
+            );
+          })}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load()} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
+          <ExportCsvButton
+            onClick={() =>
+              downloadCsv(
+                'lambda-prep-contributions',
+                ['File', 'Class', 'Subject', 'Status', 'From', 'Contact', 'Link', 'Submitted'],
+                visibleRows.map((r) => [
+                  r.fileName,
+                  r.classLabel,
+                  r.subject,
+                  r.status,
+                  r.contributorAlias ?? '',
+                  r.contactMethod,
+                  r.driveFileLink ?? r.sharedDriveLink ?? '',
+                  r.createdAt,
+                ]),
+              )
+            }
+            disabled={visibleRows.length === 0}
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 rounded-2xl"
+            onClick={() => void load()}
+            disabled={loading}
+            title="Refresh contributions"
+            aria-label="Refresh contributions"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </Button>
-          <CardInfo title="Contributed resources">
-            <InfoNote lead="Every submission from the public /contribute form.">
-              Open a row to review the file or link it points at, then approve or reject it; the tab counts
-              update straight away.
-            </InfoNote>
-            <InfoNote lead="Approving does not publish it.">
-              The file still has to be folded into the real resource folders via Manage resources, and Update
-              resource datasets re-run, before students can find it.
-            </InfoNote>
-            <InfoNote lead="Rejecting keeps the row.">
-              Nothing is deleted, so a submission that is only the wrong format can be revisited instead of
-              lost.
-            </InfoNote>
-          </CardInfo>
+          <AdminCardInfo title="Contributed resources">
+            <AdminInfoNote lead="Every submission from the public /contribute form.">
+              Open a row to review the file or link it points at, then approve or reject it; the tab counts update straight away.
+            </AdminInfoNote>
+            <AdminInfoNote lead="Approving does not publish it.">
+              The file still has to be folded into the real resource folders via Manage resources, and the workflow re-run, before students can find it.
+            </AdminInfoNote>
+            <AdminInfoNote lead="Rejecting keeps the row.">
+              Nothing is deleted, so a submission that is only the wrong format can be revisited instead of lost.
+            </AdminInfoNote>
+          </AdminCardInfo>
         </div>
-      </CardHeader>
-      <CardContent>
-        {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+      </div>
 
-        {state && !state.configured && (
-          <div className="rounded-lg border bg-muted/30 p-4">
-            <p className="text-sm font-medium text-foreground">{state.reason}</p>
-          </div>
-        )}
+      {rows.length > 0 && (
+        <div className="relative max-w-sm">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by file, class, subject, or author…"
+            className="h-10 w-full rounded-2xl border border-border/80 bg-background pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground focus:border-rose-500/50 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label="Clear filter"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
 
-        {state?.configured && visibleRows.length === 0 && (
-          <p className="text-sm text-muted-foreground">No contributions {filter === 'all' ? 'yet' : `with status "${filter}"`}.</p>
-        )}
+      {error && (
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
 
-        {state?.configured && visibleRows.length > 0 && (
-          <div className="space-y-3">
-            {visibleRows.map((row) => {
-              const badge = CONTRIBUTION_STATUS_META[row.status];
-              const expanded = expandedId === row.id;
-              return (
-                <div key={row.id} className="contribution-row">
-                  <button
-                    type="button"
-                    className="contribution-row-main"
-                    onClick={() => setExpandedId(expanded ? null : row.id)}
-                  >
-                    <span className="contribution-row-icon">
-                      {row.submissionType === 'upload' ? <UploadCloud size={16} /> : <Link2 size={16} />}
+      {state && !state.configured && (
+        <div className="rounded-2xl border border-border/80 bg-muted/30 p-4">
+          <p className="text-sm font-medium text-foreground">{state.reason}</p>
+        </div>
+      )}
+
+      {state?.configured && visibleRows.length === 0 && (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          {q ? `No contributions match “${search.trim()}”.` : `No contributions ${filter === 'all' ? 'yet' : `with status "${filter}"`}.`}
+        </p>
+      )}
+
+      {state?.configured && visibleRows.length > 0 && (
+        <div className="space-y-3">
+          {visibleRows.map((row) => {
+            const badge = CONTRIBUTION_STATUS_META[row.status];
+            const expanded = expandedId === row.id;
+            return (
+              <div
+                key={row.id}
+                className={`overflow-hidden rounded-2xl border bg-background/70 transition-all hover:shadow-xs ${badge.rowBorder}`}
+              >
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/30"
+                  onClick={() => setExpandedId(expanded ? null : row.id)}
+                >
+                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
+                    {row.submissionType === 'upload' ? <UploadCloud size={17} /> : <Link2 size={17} />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold text-foreground sm:text-[15px]" title={row.fileName}>
+                      {row.fileName}
                     </span>
-                    <span className="contribution-row-title">
-                      <span className="contribution-row-filename" title={row.fileName}>{row.fileName}</span>
-                      <span className="contribution-row-meta">
-                        {row.classLabel} · {row.subject} · {formatMomentLabel(row.createdAt)}
-                      </span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {row.classLabel} · {row.subject} · {formatMomentLabel(row.createdAt)}
                     </span>
-                    <span className={`contribution-badge ${badge.className}`}>{badge.label}</span>
-                  </button>
+                  </span>
+                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${badge.className}`}>
+                    {badge.label}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-180' : ''}`}
+                  />
+                </button>
 
-                  {expanded && (
-                    <div className="contribution-row-detail">
-                      {row.description && (
-                        <p className="contribution-detail-line">
-                          <span className="contribution-detail-label">Description</span> {row.description}
-                        </p>
-                      )}
-                      {row.contributorAlias && (
-                        <p className="contribution-detail-line">
-                          <span className="contribution-detail-label">From</span> {row.contributorAlias}
-                        </p>
-                      )}
-                      <p className="contribution-detail-line">
-                        <span className="contribution-detail-label">Contact</span> {row.contactMethod}
+                {expanded && (
+                  <div className="space-y-3 border-t border-border/60 bg-muted/20 px-5 py-4 text-sm">
+                    {row.description && (
+                      <p className="text-foreground/90">
+                        <span className="mr-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Description</span>
+                        {row.description}
                       </p>
-                      <p className="contribution-detail-line">
-                        <span className="contribution-detail-label">File</span>{' '}
-                        {row.driveFileLink ? (
-                          <a href={row.driveFileLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+                    )}
+                    {row.contributorAlias && (
+                      <p className="text-foreground/90">
+                        <span className="mr-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">From</span>
+                        {row.contributorAlias}
+                      </p>
+                    )}
+                    <p className="text-foreground/90">
+                      <span className="mr-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact</span>
+                      {row.contactMethod}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-foreground/90">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">File</span>
+                      {row.driveFileLink ? (
+                        <>
+                          <a href={row.driveFileLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400">
                             Uploaded file <ExternalLink size={13} />
                           </a>
-                        ) : row.sharedDriveLink ? (
-                          <a href={row.sharedDriveLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline break-all">
+                          <CopyButton value={row.driveFileLink} label="Copy link" iconOnly />
+                        </>
+                      ) : row.sharedDriveLink ? (
+                        <>
+                          <a href={row.sharedDriveLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all font-medium text-indigo-600 hover:underline dark:text-indigo-400">
                             {row.sharedDriveLink} <ExternalLink size={13} />
                           </a>
-                        ) : (
-                          '—'
-                        )}
-                      </p>
-
-                      <div className="contribution-actions">
-                        <Button
-                          size="sm"
-                          variant={row.status === 'approved' ? 'secondary' : 'default'}
-                          disabled={updatingId === row.id}
-                          onClick={() => void setStatus(row, 'approved')}
-                        >
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant={row.status === 'rejected' ? 'secondary' : 'outline'}
-                          disabled={updatingId === row.id}
-                          onClick={() => void setStatus(row, 'rejected')}
-                        >
-                          Reject
-                        </Button>
-                        {row.status !== 'pending' && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={updatingId === row.id}
-                            onClick={() => void setStatus(row, 'pending')}
-                          >
-                            Reset to pending
-                          </Button>
-                        )}
-                      </div>
+                          <CopyButton value={row.sharedDriveLink} label="Copy link" iconOnly />
+                        </>
+                      ) : (
+                        '—'
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      <Button
+                        size="sm"
+                        className="rounded-2xl"
+                        variant={row.status === 'approved' ? 'secondary' : 'default'}
+                        disabled={updatingId === row.id}
+                        onClick={() => void setStatus(row, 'approved')}
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="rounded-2xl"
+                        variant={row.status === 'rejected' ? 'secondary' : 'outline'}
+                        disabled={updatingId === row.id}
+                        onClick={() => void setStatus(row, 'rejected')}
+                      >
+                        Reject
+                      </Button>
+                      {row.status !== 'pending' && (
+                        <Button
+                          size="sm"
+                          className="rounded-2xl"
+                          variant="ghost"
+                          disabled={updatingId === row.id}
+                          onClick={() => void setStatus(row, 'pending')}
+                        >
+                          Reset to pending
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </AdminPanel>
   );
 }
 
-const CONTACT_MESSAGE_STATUS_META: Record<ContactMessageStatus, { label: string; className: string }> = {
-  unread: { label: 'Unread', className: 'contribution-badge-pending' },
-  read: { label: 'Read', className: 'contribution-badge-approved' },
-  archived: { label: 'Archived', className: 'contribution-badge-rejected' },
+const CONTACT_MESSAGE_STATUS_META: Record<ContactMessageStatus, { label: string; className: string; rowBorder: string }> = {
+  unread: {
+    label: 'Unread',
+    className: 'border-sky-500/30 bg-sky-500/12 text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300',
+    rowBorder: 'border-sky-500/25',
+  },
+  read: {
+    label: 'Read',
+    className: 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300',
+    rowBorder: 'border-border/80',
+  },
+  archived: {
+    label: 'Archived',
+    className: 'border-border bg-muted/70 text-muted-foreground',
+    rowBorder: 'border-border/70',
+  },
 };
 
-/** "Contact messages" panel: lists every row from contact_messages
- * (newest first) submitted via the footer's "Send us a message" popup,
- * with a status badge and inline mark-as-read/archive actions. Mirrors
- * ContributedResourcesCard's shape (filter tabs, expandable rows) but for
- * the simpler name/email/subject/message fields instead of file
- * submissions. */
 function ContactMessagesCard() {
   const [state, setState] = useState<AdminContactMessagesResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ContactMessageStatus | 'all'>('all');
+  const [search, setSearch] = useState('');
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-
 
   async function load() {
     setLoading(true);
@@ -3718,7 +4418,17 @@ function ContactMessagesCard() {
   }
 
   const rows = state?.configured ? state.messages : [];
-  const visibleRows = filter === 'all' ? rows : rows.filter((r) => r.status === filter);
+  const q = search.trim().toLowerCase();
+  const visibleRows = rows.filter((r) => {
+    if (filter !== 'all' && r.status !== filter) return false;
+    if (!q) return true;
+    return (
+      r.subject.toLowerCase().includes(q) ||
+      r.name.toLowerCase().includes(q) ||
+      r.email.toLowerCase().includes(q) ||
+      r.message.toLowerCase().includes(q)
+    );
+  });
   const counts = {
     all: rows.length,
     unread: rows.filter((r) => r.status === 'unread').length,
@@ -3727,118 +4437,187 @@ function ContactMessagesCard() {
   };
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-          {(['all', 'unread', 'read', 'archived'] as const).map((key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilter(key)}
-              className={`contribution-filter-tab shrink-0 ${filter === key ? 'is-active' : ''}`}
-            >
-              {key === 'all' ? 'All' : CONTACT_MESSAGE_STATUS_META[key].label} · {counts[key]}
-            </button>
-          ))}
+    <AdminPanel tone="sky" className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {(['all', 'unread', 'read', 'archived'] as const).map((key) => {
+            const active = filter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-semibold transition-all sm:text-sm ${
+                  active
+                    ? 'border-sky-500/40 bg-sky-500/12 text-sky-700 dark:border-sky-400/40 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-border/70 bg-muted/35 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                }`}
+              >
+                {key === 'all' ? 'All' : CONTACT_MESSAGE_STATUS_META[key].label}
+                <span className="rounded-full bg-background/80 px-2 py-0.5 font-mono text-[11px] tabular-nums">
+                  {counts[key]}
+                </span>
+              </button>
+            );
+          })}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" className="shrink-0" onClick={() => void load()} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
+          <ExportCsvButton
+            onClick={() =>
+              downloadCsv(
+                'lambda-prep-contact-messages',
+                ['Subject', 'Name', 'Email', 'Social', 'Status', 'Message', 'Received'],
+                visibleRows.map((m) => [m.subject, m.name, m.email, m.socialHandle ?? '', m.status, m.message, m.createdAt]),
+              )
+            }
+            disabled={visibleRows.length === 0}
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 rounded-2xl"
+            onClick={() => void load()}
+            disabled={loading}
+            title="Refresh messages"
+            aria-label="Refresh messages"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </Button>
-          <CardInfo title="Contact messages">
-            <InfoNote lead="Every message sent through the footer's “Send us a message” popup.">
-              The tabs split them by unread, read and archived, and the counts move as you work through the
-              list.
-            </InfoNote>
-            <InfoNote lead="Opening a message marks it read.">
-              Archiving keeps it out of the unread queue without deleting it, so a follow-up can always be
-              found again.
-            </InfoNote>
-          </CardInfo>
+          <AdminCardInfo title="Contact messages">
+            <AdminInfoNote lead="Every message sent through the footer's “Send us a message” popup.">
+              The tabs split them by unread, read and archived, and the counts move as you work through the list.
+            </AdminInfoNote>
+            <AdminInfoNote lead="Opening a message marks it read.">
+              Archiving keeps it out of the unread queue without deleting it, so a follow-up can always be found again.
+            </AdminInfoNote>
+          </AdminCardInfo>
         </div>
-      </CardHeader>
-      <CardContent>
-        {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+      </div>
 
-        {state && !state.configured && (
-          <div className="rounded-lg border bg-muted/30 p-4">
-            <p className="text-sm font-medium text-foreground">{state.reason}</p>
-          </div>
-        )}
+      {rows.length > 0 && (
+        <div className="relative max-w-sm">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search subject, name, email, or message…"
+            className="h-10 w-full rounded-2xl border border-border/80 bg-background pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground focus:border-sky-500/50 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label="Clear search"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
 
-        {state?.configured && visibleRows.length === 0 && (
-          <p className="text-sm text-muted-foreground">No messages {filter === 'all' ? 'yet' : `with status "${filter}"`}.</p>
-        )}
+      {error && (
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
 
-        {state?.configured && visibleRows.length > 0 && (
-          <div className="space-y-3">
-            {visibleRows.map((row) => {
-              const badge = CONTACT_MESSAGE_STATUS_META[row.status];
-              const expanded = expandedId === row.id;
-              return (
-                <div key={row.id} className="contribution-row">
-                  <button
-                    type="button"
-                    className="contribution-row-main"
-                    onClick={() => void openRow(row)}
-                  >
-                    <span className="contribution-row-icon">
-                      <Mail size={16} />
+      {state && !state.configured && (
+        <div className="rounded-2xl border border-border/80 bg-muted/30 p-4">
+          <p className="text-sm font-medium text-foreground">{state.reason}</p>
+        </div>
+      )}
+
+      {state?.configured && visibleRows.length === 0 && (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          {q ? `No messages match “${search.trim()}”.` : `No messages ${filter === 'all' ? 'yet' : `with status "${filter}"`}.`}
+        </p>
+      )}
+
+      {state?.configured && visibleRows.length > 0 && (
+        <div className="space-y-3">
+          {visibleRows.map((row) => {
+            const badge = CONTACT_MESSAGE_STATUS_META[row.status];
+            const expanded = expandedId === row.id;
+            return (
+              <div
+                key={row.id}
+                className={`overflow-hidden rounded-2xl border bg-background/70 transition-all hover:shadow-xs ${badge.rowBorder}`}
+              >
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/30"
+                  onClick={() => void openRow(row)}
+                >
+                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.sky.iconBg}`}>
+                    <Mail size={17} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold text-foreground sm:text-[15px]" title={row.subject}>
+                      {row.subject}
                     </span>
-                    <span className="contribution-row-title">
-                      <span className="contribution-row-filename" title={row.subject}>{row.subject}</span>
-                      <span className="contribution-row-meta">
-                        {row.name} · {row.email} · {formatMomentLabel(row.createdAt)}
-                      </span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {row.name} · {row.email} · {formatMomentLabel(row.createdAt)}
                     </span>
-                    <span className={`contribution-badge ${badge.className}`}>{badge.label}</span>
-                  </button>
+                  </span>
+                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${badge.className}`}>
+                    {badge.label}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-180' : ''}`}
+                  />
+                </button>
 
-                  {expanded && (
-                    <div className="contribution-row-detail">
-                      <p className="contribution-detail-line" style={{ whiteSpace: 'pre-wrap' }}>
-                        {row.message}
+                {expanded && (
+                  <div className="space-y-3 border-t border-border/60 bg-muted/20 px-5 py-4 text-sm">
+                    <p className="whitespace-pre-wrap leading-relaxed text-foreground/95">{row.message}</p>
+                    {row.socialHandle && (
+                      <p className="text-foreground/90">
+                        <span className="mr-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Discord/Reddit</span>
+                        {row.socialHandle}
                       </p>
-                      {row.socialHandle && (
-                        <p className="contribution-detail-line">
-                          <span className="contribution-detail-label">Discord/Reddit</span> {row.socialHandle}
-                        </p>
-                      )}
-                      <p className="contribution-detail-line">
-                        <span className="contribution-detail-label">Reply to</span>{' '}
-                        <a href={`mailto:${row.email}`} className="text-primary hover:underline">{row.email}</a>
-                      </p>
-
-                      <div className="contribution-actions">
-                        {row.status !== 'archived' && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={updatingId === row.id}
-                            onClick={() => void setStatus(row, 'archived')}
-                          >
-                            Archive
-                          </Button>
-                        )}
-                        {row.status !== 'unread' && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={updatingId === row.id}
-                            onClick={() => void setStatus(row, 'unread')}
-                          >
-                            Mark as unread
-                          </Button>
-                        )}
-                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Reply to</span>
+                      <a href={`mailto:${row.email}`} className="font-medium text-sky-600 hover:underline dark:text-sky-400">
+                        {row.email}
+                      </a>
+                      <CopyButton value={row.email} label="Copy email" iconOnly />
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      {row.status !== 'archived' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="rounded-2xl"
+                          disabled={updatingId === row.id}
+                          onClick={() => void setStatus(row, 'archived')}
+                        >
+                          Archive
+                        </Button>
+                      )}
+                      {row.status !== 'unread' && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="rounded-2xl"
+                          disabled={updatingId === row.id}
+                          onClick={() => void setStatus(row, 'unread')}
+                        >
+                          Mark as unread
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </AdminPanel>
   );
 }
