@@ -14,7 +14,7 @@ import { ShareWidget } from '@/components/lambda-prep/share-widget';
 import { recordResourceView } from '@/lib/views-server';
 import { formatDayLabel } from '@/lib/time-labels';
 import { recordResourceShare, getResourceSharesBatch } from '@/lib/shares-server';
-import { trackEngagementResourceOpen } from '@/lib/engagement-tracker';
+import { startResourceTimeSession, trackEngagementResourceOpen } from '@/lib/engagement-tracker';
 import { formatFileSize } from '@/lib/format';
 import { PDF_INVERT_STORAGE_KEY } from '@/lib/viewer-preferences';
 
@@ -147,11 +147,15 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
       if (!cancelled) setViewCount(result.count);
     });
     trackEngagementResourceOpen();
+    const stopTimeSession = startResourceTimeSession(active.id);
     setShareCount(null);
     getResourceSharesBatch({ data: { fileIds: [active.id] } }).then((result) => {
       if (!cancelled) setShareCount(result[active.id] ?? 0);
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      stopTimeSession();
+    };
     // Intentionally keyed on the id alone: re-firing when the surrounding
     // subject page re-renders would double-count the view.
   }, [active.id]);

@@ -3,6 +3,7 @@
 // and the server beacon/analytics handlers so rules never drift apart.
 
 export const BEACON_ENDPOINT = "/api/analytics/beacon";
+export const RESOURCE_TIME_ENDPOINT = "/api/analytics/resource-time";
 export const MAX_BEACON_BYTES = 16_384;
 export const MAX_ACTIVE_MS_PER_FLUSH = 30 * 60 * 1000; // 30 minutes
 export const MAX_SEARCH_TERMS_PER_FLUSH = 5;
@@ -216,6 +217,26 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     outboundClicks,
     searchTerms,
   };
+}
+
+export type ResourceTimeBeaconPayload = {
+  fileId: string;
+  activeMs: number;
+  /** True on the first flush for a file opening so session counts stay exact across tab switches. */
+  isSessionStart: boolean;
+};
+
+/** Validates a per-resource reading-time beacon payload before writing to D1. */
+export function validateResourceTimePayload(raw: unknown): ResourceTimeBeaconPayload | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Record<string, unknown>;
+  if (typeof d["fileId"] !== "string") return null;
+  const fileId = d["fileId"].trim();
+  if (!fileId || fileId.length > 128) return null;
+  const activeMs = clampInt(d["activeMs"], 0, MAX_ACTIVE_MS_PER_FLUSH);
+  if (activeMs < 1000) return null; // ignore sub-second accidental switches
+  const isSessionStart = d["isSessionStart"] === true;
+  return { fileId, activeMs, isSessionStart };
 }
 
 /** Formats milliseconds into a compact human duration ("42s", "2m 18s", "1h 12m"). */

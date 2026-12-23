@@ -12,6 +12,7 @@ import {
   normalizeReferrerHost,
   normalizeSearchTerm,
   validateBeaconPayload,
+  validateResourceTimePayload,
 } from "./engagement-metrics";
 
 describe("engagement-metrics", () => {
@@ -109,5 +110,36 @@ describe("engagement-metrics", () => {
     expect(formatDurationMs(138_000)).toBe("2m 18s");
     expect(formatDurationMs(120_000)).toBe("2m");
     expect(formatDurationMs(4_320_000)).toBe("1h 12m");
+  });
+
+  it("validates and clamps per-resource reading time beacons", () => {
+    expect(validateResourceTimePayload(null)).toBeNull();
+    expect(validateResourceTimePayload({ fileId: "", activeMs: 5000 })).toBeNull();
+    expect(validateResourceTimePayload({ fileId: "a".repeat(129), activeMs: 5000 })).toBeNull();
+    expect(validateResourceTimePayload({ fileId: "drive-123", activeMs: 999 })).toBeNull();
+
+    expect(
+      validateResourceTimePayload({
+        fileId: "  drive-123  ",
+        activeMs: MAX_ACTIVE_MS_PER_FLUSH + 5000,
+        isSessionStart: true,
+      })
+    ).toEqual({
+      fileId: "drive-123",
+      activeMs: MAX_ACTIVE_MS_PER_FLUSH,
+      isSessionStart: true,
+    });
+
+    expect(
+      validateResourceTimePayload({
+        fileId: "drive-456",
+        activeMs: 12_345,
+        isSessionStart: "yes",
+      })
+    ).toEqual({
+      fileId: "drive-456",
+      activeMs: 12_345,
+      isSessionStart: false,
+    });
   });
 });

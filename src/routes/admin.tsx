@@ -1,9 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { Fragment, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { useGoBack } from '@/hooks/use-go-back';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -14,13 +15,13 @@ import {
 import {
   Activity,
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleDashed,
+  Clock,
   Eye,
   ExternalLink,
   File,
@@ -34,10 +35,11 @@ import {
   Search,
   GitCommit,
   HeartHandshake,
-  Info,
   Layers,
+  LayoutDashboard,
   Link2,
   Loader2,
+  Lock,
   Mail,
   MessageSquareText,
   MinusCircle,
@@ -46,9 +48,7 @@ import {
   Share2,
   Star,
   Trash2,
-  TrendingUp,
   UploadCloud,
-  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -83,7 +83,6 @@ import {
   ANALYTICS_RANGES,
   ANALYTICS_RANGE_OPTION_LABEL,
   analyticsRangeLabel,
-  analyticsRangeShortLabel,
   type AdminRange,
   type AnalyticsRange,
   type AdminTrafficResult,
@@ -96,14 +95,20 @@ import {
   type AdminResourceStatsResult,
   type AdminLatestCommitResult,
 } from '@/lib/admin-server';
+import { formatDurationMs } from '@/lib/engagement-metrics';
 import {
   getAdminSiteEngagement,
   type AdminSiteEngagementResult,
 } from '@/lib/engagement-server';
+import { AdminOverview } from '@/components/lambda-prep/admin-analytics/admin-overview';
 import {
   DeepAnalyticsView,
   type AnalyticsDashboardMode,
 } from '@/components/lambda-prep/admin-analytics/deep-analytics-view';
+import {
+  AdminCardInfo,
+  AdminInfoNote,
+} from '@/components/lambda-prep/admin-analytics/info-popover';
 import { compareValues, sortRows, timeValue, type SortState } from '@/lib/table-sort';
 import {
   formatBucketTooltip,
@@ -184,15 +189,6 @@ function AdminPage() {
   function setOpenSection(next: AdminSection | null) {
     void navigate({ search: (prev) => ({ ...prev, section: next ?? undefined }) });
   }
-  // Opening a section pushes `?section=...` onto this tab's own history
-  // (see the onClick handlers below), so the browser's own Back always
-  // undoes that — falling back to clearing the param only when there's
-  // nowhere left to go back to (e.g. a bookmarked/deep `?section=` URL).
-  const { canGoBack, goBack } = useGoBack();
-  function closeSection() {
-    if (canGoBack) goBack();
-    else setOpenSection(null);
-  }
   const [rumResult, setRumResult] = useState<AdminRumResult | null>(null);
   const [rumLoading, setRumLoading] = useState(false);
   const [campaignResult, setCampaignResult] = useState<AdminCampaignResult | null>(null);
@@ -201,6 +197,9 @@ function AdminPage() {
   const [doxxLoading, setDoxxLoading] = useState(false);
   const [engagementResult, setEngagementResult] = useState<AdminSiteEngagementResult | null>(null);
   const [engagementLoading, setEngagementLoading] = useState(false);
+  const [resourceStats, setResourceStats] = useState<AdminResourceStatsResult | null>(null);
+  const [resourceStatsLoading, setResourceStatsLoading] = useState(false);
+  const [resourceStatsError, setResourceStatsError] = useState<string | null>(null);
   const [analyticsMode, setAnalyticsMode] = useState<AnalyticsDashboardMode>('summary');
 
   async function handleUnlock(e: React.FormEvent) {
@@ -221,6 +220,8 @@ function AdminPage() {
         setCampaignResult(null);
         setDoxxResult(null);
         setEngagementResult(null);
+        setResourceStats(null);
+        setResourceStatsError(null);
         setAuthed(true);
         await loadTraffic(range);
       } else if (check.lockedOutSeconds) {
@@ -413,29 +414,53 @@ function AdminPage() {
     }
   }
 
-  // Same lazy pattern as the RUM panel: D1-only, but there's no reason to
-  // query it on the dashboard page where the tables aren't rendered.
+  async function loadResourceStats(forRange: AnalyticsRange, from = customFrom, to = customTo) {
+    setResourceStatsLoading(true);
+    setResourceStatsError(null);
+    try {
+      const data = await getAdminResourceStats({ data: { range: forRange, from, to } });
+      setResourceStats(data);
+    } catch (error) {
+      const message = error instanceof Error ? error.message.trim() : '';
+      if (/unauthor/i.test(message)) {
+        setError('Passcode rejected — unlock again.');
+        setAuthed(false);
+        void lockAdminSession();
+        setResourceStats(null);
+        return;
+      }
+      setResourceStatsError(
+        message && message.length <= 200
+          ? `Could not load resource stats: ${message}`
+          : 'Could not load resource stats.',
+      );
+    } finally {
+      setResourceStatsLoading(false);
+    }
+  }
+
+  // Load Overview + Deep analytics datasets whenever authenticated so the
+  // landing Overview dashboard is populated right away.
   useEffect(() => {
     if (!authed) return;
+    if ((!openSection || openSection === 'analytics') && !rumResult && !rumLoading) {
+      void loadRum(range);
+    }
+    if ((!openSection || openSection === 'analytics') && !engagementResult && !engagementLoading) {
+      void loadEngagement(range);
+    }
+    if ((!openSection || openSection === 'stats') && !resourceStats && !resourceStatsLoading) {
+      void loadResourceStats(range);
+    }
     if (openSection === 'analytics' && !campaignResult && !campaignLoading) {
       void loadCampaign(range);
     }
     if (openSection === 'analytics' && !doxxResult && !doxxLoading) {
       void loadDoxx(range);
     }
-    if (openSection === 'analytics' && !engagementResult && !engagementLoading) {
-      void loadEngagement(range);
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openSection, authed]);
 
-  // Changing the range re-fetches every dataset for the new window and
-  // discards the previous range's data (rather than keeping stale numbers
-  // visible) — the Cloudflare panels come from a per-window Neon cache on the
-  // server, so this is usually a cheap cache hit rather than a live call.
-  // Picking "Custom range" seeds a sensible default span (the last 30 days)
-  // so the picker opens on real data instead of two blank inputs, then every
-  // later date edit re-fetches through handleCustomRangeChange below.
   function handleRangeChange(next: AnalyticsRange) {
     let from = customFrom;
     let to = customTo;
@@ -452,20 +477,24 @@ function AdminPage() {
     setCampaignResult(null);
     setDoxxResult(null);
     setEngagementResult(null);
+    setResourceStats(null);
+    setResourceStatsError(null);
     if (authed) {
       void loadTraffic(next, false, from, to);
-      if (openSection === 'analytics') {
+      if (!openSection || openSection === 'analytics') {
         void loadRum(next, false, from, to);
+        void loadEngagement(next, from, to);
+      }
+      if (!openSection || openSection === 'stats') {
+        void loadResourceStats(next, from, to);
+      }
+      if (openSection === 'analytics') {
         void loadCampaign(next, from, to);
         void loadDoxx(next, from, to);
-        void loadEngagement(next, from, to);
       }
     }
   }
 
-  // Date edits only fire a request once both ends are filled in and the span
-  // is coherent (start on or before end) — a half-typed range would otherwise
-  // hit the server's validator and surface a spurious error.
   function handleCustomRangeChange(from: string, to: string) {
     setCustomFrom(from);
     setCustomTo(to);
@@ -475,39 +504,52 @@ function AdminPage() {
     setCampaignResult(null);
     setDoxxResult(null);
     setEngagementResult(null);
+    setResourceStats(null);
+    setResourceStatsError(null);
     if (!authed) return;
     void loadTraffic('custom', false, from, to);
-    if (openSection === 'analytics') {
+    if (!openSection || openSection === 'analytics') {
       void loadRum('custom', false, from, to);
+      void loadEngagement('custom', from, to);
+    }
+    if (!openSection || openSection === 'stats') {
+      void loadResourceStats('custom', from, to);
+    }
+    if (openSection === 'analytics') {
       void loadCampaign('custom', from, to);
       void loadDoxx('custom', from, to);
-      void loadEngagement('custom', from, to);
     }
   }
 
-
-  // Refresh is a live read, not a cache peek: the server drops its cache
-  // row for the range before calling Cloudflare, so the numbers shown are
-  // whatever Cloudflare has now rather than a snapshot from up to five
-  // minutes ago. Range switches still reuse a fresh cache row (that's just
-  // navigating), but an explicit Refresh never does.
   function refreshAll() {
     if (!authed) return;
     void loadTraffic(range, true);
-    if (openSection === 'analytics') {
+    if (!openSection || openSection === 'analytics') {
       void loadRum(range, true);
-      // Campaign sources, outbound clicks, and engagement rollups read D1 directly.
+      void loadEngagement(range);
+    }
+    if (!openSection || openSection === 'stats') {
+      void loadResourceStats(range);
+    }
+    if (openSection === 'analytics') {
       void loadCampaign(range);
       void loadDoxx(range);
-      void loadEngagement(range);
     }
   }
 
-  // One resolved label for the current analytics window, so every heading
-  // names the span it describes ("last 30 days", "all time", "3 Nov 2026 –
-  // 17 Nov 2026") instead of leaving a custom span unlabelled.
+  function handleLock() {
+    void lockAdminSession();
+    setAuthed(false);
+    setResult(null);
+    setRumResult(null);
+    setCampaignResult(null);
+    setDoxxResult(null);
+    setEngagementResult(null);
+    setResourceStats(null);
+    setResourceStatsError(null);
+  }
+
   const rangeLabel = analyticsRangeLabel(range, customFrom, customTo);
-  const rangeShortLabel = analyticsRangeShortLabel(range, customFrom, customTo);
 
   // First paint asks the server about the cookie; show a placeholder instead
   // of flashing the unlock form at an admin who is already signed in.
@@ -523,9 +565,17 @@ function AdminPage() {
 
   if (!authed) {
     return (
-      <div className="flex min-h-[70vh] items-center justify-center px-4">        <form onSubmit={handleUnlock} className="w-full max-w-sm space-y-4 rounded-xl border bg-card p-6 shadow">
-          <h1 className="text-lg font-semibold text-foreground">Admin access</h1>
-          <p className="text-sm text-muted-foreground">Enter the admin passcode to view analytics.</p>
+      <div className="flex min-h-[70vh] items-center justify-center px-4">
+        <form onSubmit={handleUnlock} className="w-full max-w-sm space-y-4 rounded-xl border border-border/70 bg-card p-6 shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+              <Lock size={17} />
+            </span>
+            <div>
+              <h1 className="text-lg font-semibold leading-tight text-foreground">Admin access</h1>
+              <p className="text-xs text-muted-foreground">Enter passcode to open the workspace.</p>
+            </div>
+          </div>
           <Input
             type="password"
             value={passcode}
@@ -542,75 +592,222 @@ function AdminPage() {
     );
   }
 
-  const totals = result?.configured
-    ? result.days.reduce(
-        (acc, d) => ({
-          pageLoads: acc.pageLoads + d.pageLoads,
-          visits: acc.visits + d.visits,
-        }),
-        { pageLoads: 0, visits: 0 },
-      )
-    : null;
+  type NavKey = 'overview' | AdminSection;
+  const activeKey: NavKey = openSection ?? 'overview';
 
-  // These numbers cover exactly one host — TRACKED_HOST, the canonical
-  // production host derived from SITE_URL in admin-server.ts. Other hosts in
-  // the same Cloudflare account are never queried, so they can't leak in.
-  const trackedHost = result?.configured ? result.trackedHost : null;
+  const NAV_META: Record<
+    NavKey,
+    { title: string; subtitle: string; icon: React.ReactNode; iconClass: string; activeBg: string }
+  > = {
+    overview: {
+      title: 'Overview',
+      subtitle: 'Unified traffic, reading time, and workspace health',
+      icon: <LayoutDashboard size={16} />,
+      iconClass: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
+      activeBg: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300',
+    },
+    analytics: {
+      title: 'Deep analytics',
+      subtitle: 'Merged Cloudflare edge, RUM, D1 engagement & search terms',
+      icon: <Activity size={16} />,
+      iconClass: 'bg-violet-500/12 text-violet-600 dark:text-violet-400',
+      activeBg: 'bg-violet-500/10 text-violet-700 dark:text-violet-300',
+    },
+    stats: {
+      title: 'Resource stats',
+      subtitle: 'Views, reading time, ratings, comments & shares',
+      icon: <Star size={16} />,
+      iconClass: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
+      activeBg: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+    },
+    manage: {
+      title: 'Manage resources',
+      subtitle: 'Upload, organize Drive files & rebuild datasets',
+      icon: <FolderOpen size={16} />,
+      iconClass: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
+      activeBg: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+    },
+    contributions: {
+      title: 'Contributions',
+      subtitle: 'Review community-submitted notes and papers',
+      icon: <HeartHandshake size={16} />,
+      iconClass: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
+      activeBg: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
+    },
+    messages: {
+      title: 'Contact messages',
+      subtitle: 'Read and triage incoming feedback',
+      icon: <Mail size={16} />,
+      iconClass: 'bg-sky-500/12 text-sky-600 dark:text-sky-400',
+      activeBg: 'bg-sky-500/10 text-sky-700 dark:text-sky-300',
+    },
+  };
 
-  // A section is a full-width page (driven by the ?section= query param)
-  // rather than a capped-height modal, so charts, the Drive browser and
-  // stats tables all get the full viewport width to work with instead of
-  // being squeezed into a max-w-4xl box.
-  if (openSection) {
-    const SECTION_META: Record<AdminSection, { title: string; icon: React.ReactNode }> = {
-      analytics: { title: 'Deep analytics', icon: <Activity size={18} /> },
-      manage: { title: 'Manage resources', icon: <FolderOpen size={18} /> },
-      stats: { title: 'Resource stats', icon: <Star size={18} /> },
-      contributions: { title: 'Contributed resources', icon: <HeartHandshake size={18} /> },
-      messages: { title: 'Contact messages', icon: <Mail size={18} /> },
-    };
-    const meta = SECTION_META[openSection];
-    return (
-      <div className="mx-auto w-full max-w-[1400px] px-4 py-10">
-        <button
-          type="button"
-          onClick={closeSection}
-          className="mb-6 flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft size={15} /> Admin dashboard
-        </button>
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <h1 className="flex items-center gap-2 text-2xl font-semibold text-foreground">
-            {meta.icon} {meta.title}
-          </h1>
-          {openSection === 'analytics' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                className="inline-flex items-center rounded-md border border-border/70 bg-card p-0.5"
-                role="group"
-                aria-label="Analytics view mode"
-              >
-                {(
-                  [
-                    ['summary', 'Summary'],
-                    ['detailed', 'Full Detailed'],
-                  ] as const
-                ).map(([key, label]) => (
+  const NAV_GROUPS: Array<{ label: string; keys: NavKey[] }> = [
+    { label: 'Analytics', keys: ['overview', 'analytics', 'stats'] },
+    { label: 'Management', keys: ['manage', 'contributions', 'messages'] },
+  ];
+
+  const activeMeta = NAV_META[activeKey];
+  const showRangeControls = activeKey === 'overview' || activeKey === 'analytics' || activeKey === 'stats';
+  const isRefreshing =
+    loading ||
+    (activeKey === 'overview' && (rumLoading || engagementLoading || resourceStatsLoading)) ||
+    (activeKey === 'analytics' && (rumLoading || engagementLoading || campaignLoading || doxxLoading)) ||
+    (activeKey === 'stats' && resourceStatsLoading);
+
+  const selectNav = (key: NavKey) => setOpenSection(key === 'overview' ? null : key);
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1520px] flex-col gap-6 px-4 py-6 lg:flex-row lg:items-start lg:gap-6 lg:py-8">
+      {/* Persistent Desktop Sidebar */}
+      <aside className="hidden lg:sticky lg:top-6 lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:rounded-2xl lg:border lg:border-border/70 lg:bg-card lg:p-3.5">
+        <div className="mb-4 flex items-center gap-2.5 px-2 pt-1">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+            <LayoutDashboard size={16} />
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-foreground">Admin Panel</p>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {result?.configured ? result.trackedHost : 'Lambda Prep'}
+            </p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-5" aria-label="Admin navigation">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-1">
+              <p className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                {group.label}
+              </p>
+              {group.keys.map((key) => {
+                const item = NAV_META[key];
+                const isActive = activeKey === key;
+                return (
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setAnalyticsMode(key)}
-                    aria-pressed={analyticsMode === key}
-                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-                      analyticsMode === key
-                        ? 'bg-muted text-foreground'
-                        : 'text-muted-foreground hover:text-foreground'
+                    onClick={() => selectNav(key)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors ${
+                      isActive
+                        ? item.activeBg
+                        : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
                     }`}
                   >
-                    {label}
+                    <span className="shrink-0">{item.icon}</span>
+                    <span className="truncate">{item.title}</span>
                   </button>
-                ))}
-              </div>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="mt-6 space-y-2.5 border-t border-border/60 pt-3">
+          {result?.configured && (
+            <p className="px-2 text-[11px] text-muted-foreground">
+              {result.cache.hit ? 'Cached' : 'Live'} ·{' '}
+              {formatClockLabel(result.cache.fetchedAt)} {SITE_TIMEZONE_LABEL}
+            </p>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleLock}
+            className="w-full justify-start gap-2 text-muted-foreground hover:text-foreground"
+            title="Sign out of this browser and require the passcode again"
+          >
+            <Lock size={14} /> Lock panel
+          </Button>
+        </div>
+      </aside>
+
+      {/* Mobile horizontal navigation */}
+      <div className="flex flex-col gap-3 lg:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+              <LayoutDashboard size={15} />
+            </span>
+            <span className="text-sm font-semibold text-foreground">Admin Panel</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={handleLock} className="gap-1.5 text-xs text-muted-foreground">
+            <Lock size={13} /> Lock
+          </Button>
+        </div>
+        <nav
+          className="flex gap-1.5 overflow-x-auto pb-1"
+          aria-label="Admin navigation"
+        >
+          {NAV_GROUPS.flatMap((g) => g.keys).map((key) => {
+            const item = NAV_META[key];
+            const isActive = activeKey === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => selectNav(key)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  isActive
+                    ? `border-border/80 ${item.activeBg}`
+                    : 'border-transparent bg-muted/40 text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {item.icon}
+                {item.title}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Main Workspace Pane */}
+      <main className="min-w-0 flex-1 space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border/70 bg-card px-5 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${activeMeta.iconClass}`}>
+              {activeMeta.icon}
+            </span>
+            <div className="min-w-0">
+              <h1 className="truncate text-lg font-semibold leading-tight text-foreground sm:text-xl">
+                {activeMeta.title}
+              </h1>
+              <p className="truncate text-xs text-muted-foreground">{activeMeta.subtitle}</p>
+            </div>
+          </div>
+
+          {showRangeControls && (
+            <div className="flex flex-wrap items-center gap-2">
+              {activeKey === 'analytics' && (
+                <div
+                  className="inline-flex items-center rounded-lg border border-border/70 bg-muted/30 p-0.5"
+                  role="group"
+                  aria-label="Analytics view mode"
+                >
+                  {(
+                    [
+                      ['summary', 'Summary'],
+                      ['detailed', 'Full Detailed'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setAnalyticsMode(key)}
+                      aria-pressed={analyticsMode === key}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        analyticsMode === key
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <RangeSelect
                 value={range}
                 onChange={handleRangeChange}
@@ -624,21 +821,67 @@ function AdminPage() {
                 variant="outline"
                 size="sm"
                 onClick={refreshAll}
-                disabled={loading || rumLoading || engagementLoading}
-                title="Read Cloudflare live and refresh D1 engagement rollups"
+                disabled={isRefreshing}
+                title="Read Cloudflare live and refresh D1 analytics rollups"
+                className="gap-1.5"
               >
-                {loading || rumLoading || engagementLoading ? (
+                {isRefreshing ? (
                   <Loader2 size={14} className="animate-spin" />
                 ) : (
                   <RefreshCw size={14} />
                 )}
-                {loading || rumLoading || engagementLoading ? 'Refreshing…' : 'Refresh'}
+                {isRefreshing ? 'Refreshing…' : 'Refresh'}
               </Button>
             </div>
           )}
-        </div>
+        </header>
 
-        {openSection === 'analytics' && (
+        {error && (
+          <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+            {error}
+          </div>
+        )}
+
+        {activeKey === 'overview' && (
+          <>
+            {result && !result.configured && (
+              <Card className="border-amber-500/30 bg-amber-500/5">
+                <CardContent className="flex items-start justify-between gap-4 pt-6">
+                  <div>
+                    <p className="text-sm font-medium text-foreground">Cloudflare Traffic not configured</p>
+                    <p className="mt-1 text-sm text-muted-foreground">{result.reason}</p>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      D1 engagement tracking and resource reading time still display normally.
+                    </p>
+                  </div>
+                  <AdminCardInfo title="Configuring Cloudflare Traffic">
+                    <AdminInfoNote lead="1. Find your Cloudflare account ID">
+                      Copy it from the Cloudflare dashboard sidebar.
+                    </AdminInfoNote>
+                    <AdminInfoNote lead="2. Create an API token">
+                      Under My Profile → API Tokens, grant Account → Analytics → Read permission.
+                    </AdminInfoNote>
+                    <AdminInfoNote lead="3. Save in D1">
+                      Set account_id and rum_api_token on the cloudflare_integration row, then click Refresh.
+                    </AdminInfoNote>
+                  </AdminCardInfo>
+                </CardContent>
+              </Card>
+            )}
+            <AdminOverview
+              rangeLabel={rangeLabel}
+              traffic={result}
+              rum={rumResult}
+              engagement={engagementResult}
+              resourceStats={resourceStats}
+              loading={loading || rumLoading || engagementLoading || resourceStatsLoading}
+              latestCommitSlot={<LatestCommitCard />}
+              onNavigate={(section) => setOpenSection(section)}
+            />
+          </>
+        )}
+
+        {activeKey === 'analytics' && (
           <DeepAnalyticsView
             mode={analyticsMode}
             rangeLabel={rangeLabel}
@@ -667,169 +910,25 @@ function AdminPage() {
           />
         )}
 
-        {openSection === 'manage' && <ManageResourcesCard />}
-
-        {openSection === 'stats' && <ResourceStatsCard />}
-
-        {openSection === 'contributions' && <ContributedResourcesCard />}
-
-        {openSection === 'messages' && <ContactMessagesCard />}
-      </div>
-    );
-  }
-
-  return (
-    <div className="mx-auto max-w-6xl px-4 py-10">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold text-foreground">Admin dashboard</h1>
-        <div className="flex items-center gap-3">
-          {result?.configured && (
-            <span className="text-xs text-muted-foreground">
-              {result.cache.hit ? 'Cached' : 'Live'} ·{' '}
-              {formatClockLabel(result.cache.fetchedAt)} {SITE_TIMEZONE_LABEL}
-            </span>
-          )}
-          <RangeSelect
-            value={range}
-            onChange={handleRangeChange}
-            ranges={ANALYTICS_RANGES}
-            labels={ANALYTICS_RANGE_OPTION_LABEL}
-            from={customFrom}
-            to={customTo}
-            onCustomChange={handleCustomRangeChange}
+        {activeKey === 'stats' && (
+          <ResourceStatsCard
+            range={range}
+            rangeLabel={rangeLabel}
+            state={resourceStats}
+            loading={resourceStatsLoading}
+            error={resourceStatsError}
           />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => loadTraffic(range, true)}
-            disabled={loading}
-            title="Read Cloudflare live — clears this range's cached numbers first"
-          >
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              void lockAdminSession();
-              setAuthed(false);
-              setResult(null);
-              setRumResult(null);
-              setCampaignResult(null);
-              setDoxxResult(null);
-              setEngagementResult(null);
-            }}
-            title="Sign out of this browser and require the passcode again"
-          >
-            Lock
-          </Button>
-        </div>
-      </div>
+        )}
 
-      {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+        {activeKey === 'manage' && <ManageResourcesCard />}
 
-      {/* Group 1: Analytics — at-a-glance numbers (KpiCard/LatestCommitCard,
-          read-only) plus the one clickable drill-down into full charts
-          (Deep analytics) that naturally belongs with the rest of the
-          analytics data rather than the Manage row below it. All four
-          sit in a single row so the group reads as one glance, not two
-          stacked rows. Cool blue/violet/indigo accents mark this whole
-          group as "analytics", distinct from the warm, action-oriented
-          Manage group below. */}
-      <p className="admin-group-label">Analytics</p>
-      <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard
-          label={`Page loads (${rangeShortLabel})`}
-          value={totals ? totals.pageLoads.toLocaleString() : '—'}
-          accent="indigo"
-          icon={<TrendingUp size={20} />}
-        />
-        <KpiCard
-          label={`Visits (${rangeShortLabel})`}
-          value={totals ? totals.visits.toLocaleString() : '—'}
-          accent="violet"
-          icon={<Users size={20} />}
-        />
-        <LatestCommitCard />
-        <CategoryCard
-          accent="indigo-deep"
-          icon={<Activity size={20} />}
-          title="Deep analytics"
-          onClick={() => setOpenSection('analytics')}
-        />
-      </div>
+        {activeKey === 'contributions' && <ContributedResourcesCard />}
 
-      {result && !result.configured && (
-        <Card className="mb-8">
-          <CardContent className="pt-6">
-            <p className="text-sm font-medium text-foreground">Web Analytics not configured</p>
-            <p className="mt-2 text-sm text-muted-foreground">{result.reason}</p>
-            <ol className="mt-4 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
-              <li>
-                Find the account ID in the Cloudflare dashboard sidebar, and the site token in{' '}
-                <span className="font-mono">Web Analytics → Manage site → Beacon</span>.
-              </li>
-              <li>
-                Create an API token under <span className="font-mono">My Profile → API Tokens</span> with{' '}
-                <span className="font-mono">Account → Analytics → Read</span> permission.
-              </li>
-              <li>
-                Set <span className="font-mono">account_id</span> and{' '}
-                <span className="font-mono">rum_api_token</span> on the{' '}
-                <span className="font-mono">cloudflare_integration</span> row in Neon, then refresh.
-              </li>
-              <li>
-                No site token or site tag is needed — the queries filter by the request hostname taken
-                from <span className="font-mono">SITE_URL</span>, so a new domain or Pages project reports
-                as soon as traffic lands on it.
-              </li>
-            </ol>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Group 2: Manage — every card here is clickable and opens a
-          full-width page (?section=...). Warm emerald/amber/rose/teal
-          accents and a trailing chevron mark the whole row as actionable,
-          visually distinct from the read-only/analytics group above. */}
-      <p className="admin-group-label">Manage</p>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <CategoryCard
-          accent="emerald"
-          icon={<FolderOpen size={20} />}
-          title="Manage resources"
-          onClick={() => setOpenSection('manage')}
-        />
-        <CategoryCard
-          accent="amber"
-          icon={<Star size={20} />}
-          title="Resource stats"
-          onClick={() => setOpenSection('stats')}
-        />
-        <CategoryCard
-          accent="rose"
-          icon={<HeartHandshake size={20} />}
-          title="Contributed resources"
-          onClick={() => setOpenSection('contributions')}
-        />
-        <CategoryCard
-          accent="teal"
-          icon={<Mail size={20} />}
-          title="Contact messages"
-          onClick={() => setOpenSection('messages')}
-        />
-      </div>
+        {activeKey === 'messages' && <ContactMessagesCard />}
+      </main>
     </div>
   );
 }
-
-/** Accent color identity shared by every top-level tile (KpiCard,
- * LatestCommitCard, CategoryCard) via the admin-category-card-{accent}
- * CSS variants in styles.css. The Analytics group (KpiCard/LatestCommitCard)
- * uses cool blue/violet/sky accents; the Manage group (CategoryCard) uses a
- * deeper indigo plus warm emerald/amber — distinct palettes so the two
- * show-only vs clickable rows read as separate categories at a glance. */
-type Accent = 'indigo' | 'violet' | 'sky' | 'indigo-deep' | 'emerald' | 'amber' | 'rose' | 'teal';
 
 /** The analytics lookback-window toggle shown next to the top-level
  * dashboard header and again inside the Deep analytics page — a single
@@ -930,115 +1029,14 @@ function RangeSelect<T extends string>({
  * positioned, so it lines up with the header's other actions (refresh buttons,
  * window pickers) at every width.
  */
+/** Shared `(i)` info dialog button — delegates to AdminCardInfo for uniform design across every admin view. */
 function CardInfo({ title, children }: { title: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  // Closing puts the caret back on the ⓘ that opened the dialog — the same
-  // return-of-focus every native dialog does, and the reason the trigger is
-  // ref'd rather than left alone.
-  const close = () => {
-    setOpen(false);
-    requestAnimationFrame(() => triggerRef.current?.focus());
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open]);
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="admin-card-info"
-        onClick={() => setOpen(true)}
-        aria-label={`About ${title}`}
-        aria-haspopup="dialog"
-        title={`About ${title}`}
-      >
-        <Info size={15} />
-      </button>
-      {open &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-            onClick={close}
-            role="presentation"
-          >
-            <div
-              className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-lg border bg-background p-6 shadow-lg"
-              onClick={(e) => e.stopPropagation()}
-              role="dialog"
-              aria-modal="true"
-              aria-label={`About ${title}`}
-            >
-              <div className="mb-3 flex items-start justify-between gap-4">
-                <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                  <Info size={16} className="shrink-0 text-muted-foreground" />
-                  {title}
-                </h3>
-                <button
-                  type="button"
-                  autoFocus
-                  onClick={close}
-                  className="rounded-sm p-1 text-muted-foreground hover:text-foreground"
-                  aria-label="Close"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              <div className="admin-info-body overflow-auto text-sm leading-relaxed text-muted-foreground">
-                {children}
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
-    </>
-  );
+  return <AdminCardInfo title={title}>{children}</AdminCardInfo>;
 }
 
-/** A paragraph of card detail: a lead sentence in foreground weight, then the
- * supporting explanation. Used inside CardInfo so every dialog reads the same
- * way instead of one card's copy being bolded ad hoc. */
+/** Standard lead + body paragraph used inside CardInfo dialogs. */
 function InfoNote({ lead, children }: { lead: string; children?: React.ReactNode }) {
-  return (
-    <p>
-      <strong className="font-medium text-foreground">{lead}</strong>
-      {children ? <> {children}</> : null}
-    </p>
-  );
-}
-
-function KpiCard({
-  label,
-  value,
-  accent,
-  icon,
-}: {
-  label: string;
-  value: string;
-  accent: Accent;
-  icon: React.ReactNode;
-}) {
-  return (
-    <div className={`admin-category-card admin-kpi-card admin-category-card-${accent}`}>
-      <span className="admin-category-icon">{icon}</span>
-      <span className="admin-category-text">
-        <span className="admin-kpi-label">{label}</span>
-        <span className="admin-kpi-value">{value}</span>
-      </span>
-    </div>
-  );
+  return <AdminInfoNote lead={lead}>{children}</AdminInfoNote>;
 }
 
 /**
@@ -1575,33 +1573,6 @@ function RumBreakdownList({ title, items }: { title: string; items: RumBreakdown
   );
 }
 
-/** A single clickable top-level category card (Deep analytics / Manage
- * resources / Resource stats) that opens its section in a full-screen
- * modal via onClick — replaces the previous always-expanded
- * CategorySection wrapper so the top-level page stays a compact,
- * three-card entry point instead of one long scroll. */
-function CategoryCard({
-  accent,
-  icon,
-  title,
-  onClick,
-}: {
-  accent: Accent;
-  icon: React.ReactNode;
-  title: string;
-  onClick: () => void;
-}) {
-  return (
-    <div className={`admin-category-card admin-category-card-clickable admin-category-card-${accent}`}>
-      <button type="button" onClick={onClick} className="admin-category-card-action">
-        <span className="admin-category-icon">{icon}</span>
-        <span className="admin-category-title">{title}</span>
-        <ChevronRight size={18} className="admin-category-chevron" />
-      </button>
-    </div>
-  );
-}
-
 function formatBytes(size: string | null): string {
   if (!size) return '—';
   const n = Number(size);
@@ -1647,41 +1618,57 @@ function LatestCommitCard() {
   }, []);
 
   return (
-    <div className="admin-category-card admin-kpi-card admin-category-card-sky">
-      <span className="admin-category-icon">
-        <GitCommit size={20} />
-      </span>
-      <span className="admin-category-text">
-        <span className="admin-kpi-label">Latest commit</span>
-        {!state && <span className="text-sm text-muted-foreground">Loading…</span>}
-        {state && !state.ok && <span className="text-xs text-muted-foreground">{state.reason}</span>}
+    <Card className="h-full">
+      <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+        <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+          <GitCommit size={14} className="text-sky-500" />
+          Latest deploy commit
+        </CardTitle>
+        <AdminCardInfo title="Latest commit">
+          <AdminInfoNote lead="Most recent commit on the linked GitHub repository.">
+            Fetched via the already-stored GitHub token so admins can verify whether the latest resource sync or code change is live.
+          </AdminInfoNote>
+        </AdminCardInfo>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {!state && (
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Loader2 size={13} className="animate-spin" /> Loading commit…
+          </p>
+        )}
+        {state && !state.ok && <p className="text-xs text-muted-foreground">{state.reason}</p>}
         {state?.ok && (
-          <>
+          <div className="space-y-2.5">
             <a
               href={state.commit.htmlUrl}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center gap-1.5 truncate text-sm font-semibold text-foreground hover:underline"
+              className="group flex items-start justify-between gap-2 rounded-lg border border-border/60 bg-muted/25 p-3 transition-colors hover:border-border hover:bg-muted/45"
               title={state.commit.message}
             >
-              <span className="truncate">{state.commit.message}</span>
-              <ExternalLink size={13} className="shrink-0 text-muted-foreground" />
+              <span className="line-clamp-2 text-sm font-medium text-foreground group-hover:underline">
+                {state.commit.message}
+              </span>
+              <ExternalLink size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
             </a>
-            <span className="text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <a
                 href={state.commit.htmlUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono hover:underline hover:text-foreground"
+                className="font-mono text-sky-600 hover:underline dark:text-sky-400"
               >
                 {state.commit.shortSha}
-              </a>{' '}
-              · {state.commit.authorName} · {formatRelativeTime(state.commit.authoredAt)}
-            </span>
-          </>
+              </a>
+              <span>·</span>
+              <span>{state.commit.authorName}</span>
+              <span>·</span>
+              <span>{formatRelativeTime(state.commit.authoredAt)}</span>
+            </div>
+          </div>
         )}
-      </span>
-    </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -2752,159 +2739,297 @@ function ManageResourcesCard() {
   );
 }
 
-type StatsTab = 'ratings' | 'comments' | 'views' | 'shares';
+type StatsTab = 'views' | 'time' | 'ratings' | 'comments' | 'shares';
 
-const STATS_TABS: Array<{ key: StatsTab; label: string; noun: string; icon: typeof Star }> = [
-  { key: 'ratings', label: 'Ratings', noun: 'files', icon: Star },
-  { key: 'comments', label: 'Comments', noun: 'comments', icon: MessageSquareText },
-  { key: 'views', label: 'Views', noun: 'files', icon: Eye },
-  { key: 'shares', label: 'Shares', noun: 'files', icon: Share2 },
+const STATS_TABS: Array<{
+  key: StatsTab;
+  label: string;
+  noun: string;
+  icon: typeof Star;
+  iconClass: string;
+  barColor: string;
+}> = [
+  {
+    key: 'views',
+    label: 'Views',
+    noun: 'files',
+    icon: Eye,
+    iconClass: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
+    barColor: '#6366f1',
+  },
+  {
+    key: 'time',
+    label: 'Time spent',
+    noun: 'files',
+    icon: Clock,
+    iconClass: 'bg-teal-500/12 text-teal-600 dark:text-teal-400',
+    barColor: '#14b8a6',
+  },
+  {
+    key: 'ratings',
+    label: 'Ratings',
+    noun: 'files',
+    icon: Star,
+    iconClass: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
+    barColor: '#f59e0b',
+  },
+  {
+    key: 'comments',
+    label: 'Comments',
+    noun: 'comments',
+    icon: MessageSquareText,
+    iconClass: 'bg-sky-500/12 text-sky-600 dark:text-sky-400',
+    barColor: '#0ea5e9',
+  },
+  {
+    key: 'shares',
+    label: 'Shares',
+    noun: 'files',
+    icon: Share2,
+    iconClass: 'bg-violet-500/12 text-violet-600 dark:text-violet-400',
+    barColor: '#8b5cf6',
+  },
 ];
 
-/** "Resource stats" panel: a summary row of the four counts (ratings,
- * comments, views, shares) that opens a modal with one table per
- * category — each table lists every file active in the selected window
- * plus a direct Drive link, so an admin can jump straight to the file being
- * discussed/rated/viewed/shared. The window defaults to 24h and offers the
- * same six selections as the traffic charts: the four fixed lookbacks plus
- * all time and a picked date span. */
-function ResourceStatsCard() {
-  const [state, setState] = useState<AdminResourceStatsResult | null>(null);
-  // Same six windows as the traffic panels, so "all time" and a picked date
-  // span reach the ratings/comments/views/shares tables too, not just the
-  // Cloudflare charts.
-  const [range, setRange] = useState<AnalyticsRange>(ADMIN_DEFAULT_RANGE);
-  const [customFrom, setCustomFrom] = useState(isoDaysAgo(29));
-  const [customTo, setCustomTo] = useState(isoDaysAgo(0));
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/** "Resource stats" panel: five colorful summary tiles (views, time spent,
+ * ratings, comments, shares), inline charts for Top 10 reading time and
+ * activity distribution, and sortable drill-down modal tables. */
+function ResourceStatsCard({
+  range,
+  rangeLabel,
+  state,
+  loading,
+  error,
+}: {
+  range: AnalyticsRange;
+  rangeLabel: string;
+  state: AdminResourceStatsResult | null;
+  loading: boolean;
+  error: string | null;
+}) {
   const [openTab, setOpenTab] = useState<StatsTab | null>(null);
 
-  async function load(forRange: AnalyticsRange, from = customFrom, to = customTo) {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await getAdminResourceStats({ data: { range: forRange, from, to } });
-      setState(data);
-    } catch {
-      setError('Could not load resource stats.');
-    } finally {
-      setLoading(false);
-    }
-  }
+  const totalTimeMs = useMemo(
+    () => (state?.configured ? state.time.reduce((sum, r) => sum + r.activeMs, 0) : 0),
+    [state],
+  );
+  const totalSessions = useMemo(
+    () => (state?.configured ? state.time.reduce((sum, r) => sum + r.sessions, 0) : 0),
+    [state],
+  );
 
-  useEffect(() => {
-    void load(range);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const topTimeChart = useMemo(() => {
+    if (!state?.configured) return [];
+    return [...state.time]
+      .sort((a, b) => b.activeMs - a.activeMs)
+      .slice(0, 10)
+      .map((r) => ({
+        name: r.fileName.length > 26 ? `${r.fileName.slice(0, 25)}…` : r.fileName,
+        fullName: r.fileName,
+        minutes: Number((r.activeMs / 60000).toFixed(2)),
+        activeMs: r.activeMs,
+        sessions: r.sessions,
+      }));
+  }, [state]);
 
-  // Switching the window clears the old numbers instead of leaving them on
-  // screen under a new label — the whole point of the control is that the
-  // counts below it describe the window named above it.
-  function handleRangeChange(next: AnalyticsRange) {
-    let from = customFrom;
-    let to = customTo;
-    if (next === 'custom' && (!from || !to)) {
-      from = isoDaysAgo(29);
-      to = isoDaysAgo(0);
-      setCustomFrom(from);
-      setCustomTo(to);
-    }
-    setRange(next);
-    setState(null);
-    void load(next, from, to);
-  }
-
-  // Date edits only refetch once both ends are filled in and the span is
-  // coherent, so a half-typed range never reaches the server's validator.
-  function handleCustomRangeChange(from: string, to: string) {
-    setCustomFrom(from);
-    setCustomTo(to);
-    if (range !== 'custom' || !from || !to || from > to) return;
-    setState(null);
-    void load('custom', from, to);
-  }
-
-  const rangeLabel = analyticsRangeLabel(range, customFrom, customTo);
+  const activityDistribution = useMemo(() => {
+    if (!state?.configured) return [];
+    return STATS_TABS.map((t) => ({
+      label: t.label,
+      count: state[t.key].length,
+      color: t.barColor,
+      key: t.key,
+    }));
+  }, [state]);
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
-        <CardTitle className="text-base">Activity — {rangeLabel}</CardTitle>
-        <div className="flex flex-wrap items-center gap-2">
-          <RangeSelect
-            value={range}
-            onChange={handleRangeChange}
-            ranges={ANALYTICS_RANGES}
-            labels={ANALYTICS_RANGE_OPTION_LABEL}
-            from={customFrom}
-            to={customTo}
-            onCustomChange={handleCustomRangeChange}
-          />
-          <Button variant="outline" size="sm" onClick={() => void load(range)} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </Button>
-          <CardInfo title="Activity">
-            <InfoNote lead="Counting files with activity in the selected window.">
-              Last 24 hours uses rolling hourly buckets so views match ratings, comments, and shares across
-              midnight. Today filters strictly to the current IST calendar day (since midnight IST).
+    <div className="space-y-6">
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-3 pb-3">
+          <div>
+            <CardTitle className="text-base">Activity summary — {rangeLabel}</CardTitle>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {range === '24h' ? 'Rolling hourly buckets' : 'IST calendar day buckets'} · Click any card to inspect its sortable table
+            </p>
+          </div>
+          <CardInfo title="Resource activity summary">
+            <InfoNote lead="Five signals tracked per resource file.">
+              Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling hourly buckets so views and reading time match across midnight; Today uses the current IST calendar day.
+            </InfoNote>
+            <InfoNote lead="Time spent measures visible reading time.">
+              Flushes on tab switch, page hide, or closing the preview (even inside the cross-origin Drive PDF iframe).
             </InfoNote>
             <InfoNote lead="Shares keep a running total only.">
-              Their count is therefore all-time, while the window decides which files are listed. Ratings,
-              comments and views are counted strictly inside the window.
-            </InfoNote>
-            <InfoNote lead="Each tile opens its full table.">
-              Rows sort by any column, and a file's class and board are printed under its name.
+              The window selects which files were shared recently while the count stays all-time.
             </InfoNote>
           </CardInfo>
+        </CardHeader>
+        <CardContent>
+          {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+
+          {loading && !state && (
+            <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+              <Loader2 size={16} className="animate-spin" /> Loading resource stats…
+            </div>
+          )}
+
+          {state && !state.configured && (
+            <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
+              <p className="text-sm font-medium text-foreground">{state.reason}</p>
+            </div>
+          )}
+
+          {state?.configured && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {STATS_TABS.map(({ key, label, noun, icon: Icon, iconClass }) => {
+                const count = state[key].length;
+                const allTime = state.allTimeFileCounts[key];
+                const headline = key === 'time' ? formatDurationMs(totalTimeMs) : count.toLocaleString();
+                const sub =
+                  key === 'time'
+                    ? `${count.toLocaleString()} files · ${totalSessions.toLocaleString()} sessions`
+                    : `${noun} · click to open`;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setOpenTab(key)}
+                    className="group flex flex-col items-start rounded-xl border border-border/70 bg-card p-4 text-left transition-colors hover:border-border hover:bg-muted/30"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${iconClass}`}>
+                        <Icon size={15} />
+                      </span>
+                      <ChevronRight
+                        size={14}
+                        className="text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                      />
+                    </div>
+                    <span className="mt-3 text-xs font-medium text-muted-foreground">{label}</span>
+                    <span className="mt-0.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+                      {headline}
+                    </span>
+                    <span className="mt-1 text-[11px] text-muted-foreground">
+                      {sub}
+                      {allTime > count && (
+                        <span className="block opacity-75">{allTime.toLocaleString()} all time</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {state?.configured && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+          <Card className="xl:col-span-2">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Clock size={15} className="text-teal-500" />
+                  Top resources by reading time
+                </CardTitle>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Total visible minutes spent per file in {rangeLabel}
+                </p>
+              </div>
+              <CardInfo title="Top resources by reading time">
+                <AdminInfoNote lead="Ranks the 10 most-studied files in the selected window.">
+                  Bars show cumulative visible reading time in minutes. Click &ldquo;Open full table&rdquo; to inspect exact sessions, average time per session, and Drive links.
+                </AdminInfoNote>
+              </CardInfo>
+            </CardHeader>
+            <CardContent>
+              {topTimeChart.length === 0 ? (
+                <div className="flex h-64 flex-col items-center justify-center gap-1 text-center text-sm text-muted-foreground">
+                  <p>No reading time recorded for {rangeLabel} yet.</p>
+                  <p className="text-xs opacity-80">
+                    Make sure the latest schema.sql has been applied to D1 to enable time tracking.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="h-72 sm:h-80">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={topTimeChart}
+                        layout="vertical"
+                        margin={{ left: 8, right: 20, top: 4, bottom: 4 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" horizontal={false} className="stroke-border/40" />
+                        <XAxis
+                          type="number"
+                          tick={{ fontSize: 11 }}
+                          tickFormatter={(v: number) => `${v}m`}
+                        />
+                        <YAxis type="category" dataKey="name" width={155} tick={{ fontSize: 11 }} />
+                        <Tooltip
+                          formatter={(_val: number, _name: string, item: { payload?: { activeMs: number; sessions: number; fullName: string } }) => {
+                            const p = item?.payload;
+                            if (!p) return ['', 'Time'];
+                            return [
+                              `${formatDurationMs(p.activeMs)} (${p.sessions} ${p.sessions === 1 ? 'session' : 'sessions'})`,
+                              p.fullName,
+                            ];
+                          }}
+                        />
+                        <Bar dataKey="minutes" fill="#14b8a6" radius={[0, 5, 5, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="mt-3 flex justify-end">
+                    <Button variant="outline" size="sm" onClick={() => setOpenTab('time')}>
+                      Open full reading-time table
+                    </Button>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="text-base">Activity distribution</CardTitle>
+                <p className="mt-0.5 text-xs text-muted-foreground">Active items per signal</p>
+              </div>
+              <CardInfo title="Activity distribution">
+                <AdminInfoNote lead="Side-by-side count of active files or comments across all five resource signals.">
+                  Helps spot whether students are mostly viewing PDFs, reading deeply, rating, commenting, or sharing.
+                </AdminInfoNote>
+              </CardInfo>
+            </CardHeader>
+            <CardContent>
+              <div className="h-72 sm:h-80">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={activityDistribution}
+                    margin={{ left: 0, right: 8, top: 8, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-border/40" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                    <Tooltip formatter={(val: number) => [val.toLocaleString(), 'Items']} />
+                    <Bar dataKey="count" radius={[5, 5, 0, 0]}>
+                      {activityDistribution.map((entry) => (
+                        <Cell key={entry.key} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
         </div>
-      </CardHeader>
-      <CardContent>
-        {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
-
-        {state && !state.configured && (
-          <div className="rounded-lg border bg-muted/30 p-4">
-            <p className="text-sm font-medium text-foreground">{state.reason}</p>
-          </div>
-        )}
-
-        {state?.configured && (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            {STATS_TABS.map(({ key, label, noun, icon: Icon }) => {
-              const count = state[key].length;
-              const allTime = state.allTimeFileCounts[key];
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setOpenTab(key)}
-                  className="flex flex-col items-start gap-2 rounded-lg border bg-muted/20 p-4 text-left transition-colors hover:bg-muted/40"
-                >
-                  <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                    <Icon size={15} /> {label}
-                  </span>
-                  <span className="text-2xl font-semibold text-foreground">{count}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {noun} · tap to open
-                    {allTime > count && <span className="block opacity-70">{allTime} all time</span>}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {state?.configured && (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Window: {rangeLabel} · {range === '24h' ? 'rolling hourly buckets' : 'IST day buckets'}.
-          </p>
-        )}
-      </CardContent>
+      )}
 
       {state?.configured && openTab && (
         <StatsModal tab={openTab} state={state} rangeLabel={rangeLabel} onClose={() => setOpenTab(null)} />
       )}
-    </Card>
+    </div>
   );
 }
 
@@ -3051,6 +3176,9 @@ function StatsModal({
   const [ratingSort, sortRatings] = useSortState<'file' | 'average' | 'count' | 'last'>('last');
   const [commentSort, sortComments] = useSortState<'file' | 'submitted'>('submitted');
   const [viewSort, sortViews] = useSortState<'file' | 'views' | 'allTime' | 'last'>('last');
+  const [timeSort, sortTime] = useSortState<'file' | 'total' | 'sessions' | 'avg' | 'last'>('total', {
+    textKeys: ['file'],
+  });
   const [shareSort, sortShares] = useSortState<'file' | 'shares' | 'last'>('last');
 
   const ratingRows = sortRows(state.ratings, ratingSort, {
@@ -3069,6 +3197,13 @@ function StatsModal({
     allTime: (v) => v.allTimeViewCount,
     // Falls back to the day bucket for rows recorded before timestamps existed.
     last: (v) => timeValue(v.lastViewedAt, v.lastViewedOn),
+  });
+  const timeRows = sortRows(state.time, timeSort, {
+    file: (t) => t.fileName,
+    total: (t) => t.activeMs,
+    sessions: (t) => t.sessions,
+    avg: (t) => t.avgActiveMs,
+    last: (t) => timeValue(t.lastActiveAt, t.lastActiveOn),
   });
   const shareRows = sortRows(state.shares, shareSort, {
     file: (s) => s.fileName,
@@ -3209,6 +3344,55 @@ function StatsModal({
                       </TableRow>
                       <TableRow key={`${v.fileId}-class`}>
                         <TableCell colSpan={5} className="pt-0 text-xs text-muted-foreground">{v.classLabel}</TableCell>
+                      </TableRow>
+                    </Fragment>
+                  ))}
+                </TableBody>
+              </Table>
+            )
+          )}
+
+          {tab === 'time' && (
+            state.time.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No reading time recorded in {rangeLabel}.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <SortableHead label="File" column="file" sort={timeSort} onSort={sortTime} />
+                    <TableHead>Drive link</TableHead>
+                    <SortableHead label="Total time" column="total" sort={timeSort} onSort={sortTime} />
+                    <SortableHead label="Sessions" column="sessions" sort={timeSort} onSort={sortTime} />
+                    <SortableHead label="Avg / session" column="avg" sort={timeSort} onSort={sortTime} />
+                    <SortableHead label="Last active" column="last" sort={timeSort} onSort={sortTime} />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {timeRows.map((t) => (
+                    <Fragment key={t.fileId}>
+                      <TableRow key={t.fileId} className="border-b-0">
+                        <TableCell className="max-w-xs truncate" title={t.fileName}>{t.fileName}</TableCell>
+                        <TableCell>
+                          <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+                            Open <ExternalLink size={13} />
+                          </a>
+                        </TableCell>
+                        <TableCell className="font-mono tabular-nums text-teal-600 dark:text-teal-400">
+                          {formatDurationMs(t.activeMs)}
+                        </TableCell>
+                        <TableCell className="font-mono tabular-nums">{t.sessions.toLocaleString()}</TableCell>
+                        <TableCell className="font-mono tabular-nums text-muted-foreground">
+                          {formatDurationMs(t.avgActiveMs)}
+                        </TableCell>
+                        <TableCell
+                          className="whitespace-nowrap text-xs text-muted-foreground"
+                          title={t.lastActiveAt ? `Exact active time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
+                        >
+                          {t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : `${formatDayLabel(t.lastActiveOn)} (day)`}
+                        </TableCell>
+                      </TableRow>
+                      <TableRow key={`${t.fileId}-class`}>
+                        <TableCell colSpan={6} className="pt-0 text-xs text-muted-foreground">{t.classLabel}</TableCell>
                       </TableRow>
                     </Fragment>
                   ))}

@@ -2,8 +2,8 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { runWithDbEnv } from "./lib/db";
-import { BEACON_ENDPOINT } from "./lib/engagement-metrics";
-import { handleEngagementBeacon } from "./lib/engagement-server";
+import { BEACON_ENDPOINT, RESOURCE_TIME_ENDPOINT } from "./lib/engagement-metrics";
+import { handleEngagementBeacon, handleResourceTimeBeacon } from "./lib/engagement-server";
 import { renderErrorPage } from "./lib/error-page";
 import { resolveShortRedirect } from "./lib/redirects";
 
@@ -200,6 +200,10 @@ export default {
 
     if (url.pathname === BEACON_ENDPOINT) {
       return withSecurityHeaders(await handleEngagementBeacon(request, runtimeEnv), url.pathname);
+    }
+
+    if (url.pathname === RESOURCE_TIME_ENDPOINT) {
+      return withSecurityHeaders(await handleResourceTimeBeacon(request, runtimeEnv), url.pathname);
     }
 
     try {

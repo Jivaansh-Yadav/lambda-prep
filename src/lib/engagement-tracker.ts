@@ -2,12 +2,14 @@ import {
   BEACON_ENDPOINT,
   MAX_ACTIVE_MS_PER_FLUSH,
   MAX_SEARCH_TERMS_PER_FLUSH,
+  RESOURCE_TIME_ENDPOINT,
   classifyPageSection,
   isExcludedAnalyticsPath,
   normalizeAnalyticsPath,
   normalizeReferrerHost,
   normalizeSearchTerm,
   type EngagementBeaconPayload,
+  type ResourceTimeBeaconPayload,
 } from "./engagement-metrics";
 
 // ---------------------------------------------------------------------
@@ -326,4 +328,84 @@ export function trackEngagementSearch(rawQuery: string): void {
     currentPage.searchTerms.push(term);
   }
   recordInteraction();
+}
+
+function sendResourceTimeBeacon(payload: ResourceTimeBeaconPayload): void {
+  const body = JSON.stringify(payload);
+  try {
+    if (typeof navigator.sendBeacon === "function") {
+      const blob = new Blob([body], { type: "application/json" });
+      if (navigator.sendBeacon(RESOURCE_TIME_ENDPOINT, blob)) return;
+    }
+  } catch {
+    // Fall through to fetch keepalive.
+  }
+
+  try {
+    void fetch(RESOURCE_TIME_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => {
+      // Never surface analytics transport failures to readers.
+    });
+  } catch {
+    // Ignore unsupported environments.
+  }
+}
+
+/**
+ * Tracks visible reading time for an open resource preview (works even while
+ * the user scrolls inside the cross-origin Drive PDF iframe). Flushes via
+ * sendBeacon on tab hide, page exit, file switch, or unmount.
+ */
+export function startResourceTimeSession(fileId: string): () => void {
+  if (typeof window === "undefined" || !fileId.trim()) return () => {};
+  const trimmedId = fileId.trim();
+  let accumulatedMs = 0;
+  let segmentStartedAt: number | null = document.visibilityState === "visible" ? Date.now() : null;
+  let sessionCounted = false;
+  let disposed = false;
+
+  const pause = (now = Date.now()) => {
+    if (segmentStartedAt === null) return;
+    accumulatedMs = Math.min(MAX_ACTIVE_MS_PER_FLUSH, accumulatedMs + Math.max(0, now - segmentStartedAt));
+    segmentStartedAt = null;
+  };
+
+  const resume = (now = Date.now()) => {
+    if (disposed || document.visibilityState !== "visible") return;
+    if (segmentStartedAt === null) segmentStartedAt = now;
+  };
+
+  const flush = () => {
+    pause(Date.now());
+    const activeMs = Math.min(MAX_ACTIVE_MS_PER_FLUSH, Math.round(accumulatedMs));
+    if (activeMs < 1000) return;
+    const isSessionStart = !sessionCounted;
+    sessionCounted = true;
+    accumulatedMs = 0;
+    sendResourceTimeBeacon({ fileId: trimmedId, activeMs, isSessionStart });
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") flush();
+    else resume();
+  };
+
+  const onPageHide = () => {
+    flush();
+  };
+
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", onPageHide);
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pagehide", onPageHide);
+    flush();
+  };
 }

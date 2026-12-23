@@ -48,6 +48,7 @@ import {
   formatMomentLabel,
   SITE_TIMEZONE_LABEL,
 } from '@/lib/time-labels';
+import { AdminCardInfo, AdminInfoNote } from './info-popover';
 import { DetailedPagesMatrix, SummaryTopPagesTable } from './pages-matrix';
 
 export type AnalyticsDashboardMode = 'summary' | 'detailed';
@@ -78,19 +79,30 @@ function KpiTile({
   value,
   sublabel,
   icon,
+  iconClass = 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
+  infoTitle,
+  infoBody,
 }: {
   label: string;
   value: string;
   sublabel: string;
   icon: ReactNode;
+  iconClass?: string;
+  infoTitle: string;
+  infoBody: ReactNode;
 }) {
   return (
-    <div className="rounded-lg border border-border/70 bg-card p-4">
-      <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
-        <span>{label}</span>
-        <span className="text-muted-foreground/70">{icon}</span>
+    <div className="rounded-xl border border-border/70 bg-card p-4 transition-colors hover:border-border">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${iconClass}`}>
+            {icon}
+          </span>
+          <span className="text-xs font-medium text-muted-foreground">{label}</span>
+        </div>
+        <AdminCardInfo title={infoTitle}>{infoBody}</AdminCardInfo>
       </div>
-      <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+      <div className="mt-2.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-foreground">
         {value}
       </div>
       <p className="mt-1 truncate text-[11px] text-muted-foreground">{sublabel}</p>
@@ -346,7 +358,14 @@ export function DeepAnalyticsView({
                 ? `Edge ${summary.cfPageLoads.toLocaleString()} · D1 ${summary.d1Views.toLocaleString()}`
                 : formatSourceLabel(summary.pageViewsSource)
             }
-            icon={<Eye size={15} />}
+            icon={<Eye size={14} />}
+            iconClass="bg-indigo-500/12 text-indigo-600 dark:text-indigo-400"
+            infoTitle="Page views"
+            infoBody={
+              <AdminInfoNote lead="Total page loads in the selected window.">
+                Prefers Cloudflare edge totals when available, with D1 tracked views and RUM visits as fallbacks. Comparing edge vs D1 reveals ad-blocker coverage.
+              </AdminInfoNote>
+            }
           />
           <KpiTile
             label="Visits / sessions"
@@ -356,7 +375,14 @@ export function DeepAnalyticsView({
                 ? `RUM ${summary.rumVisits.toLocaleString()} · ${formatSourceLabel(summary.visitsSource)}`
                 : formatSourceLabel(summary.visitsSource)
             }
-            icon={<Users size={15} />}
+            icon={<Users size={14} />}
+            iconClass="bg-violet-500/12 text-violet-600 dark:text-violet-400"
+            infoTitle="Visits & sessions"
+            infoBody={
+              <AdminInfoNote lead="Estimated browsing sessions.">
+                Uses D1 tab-scoped session counts when populated, otherwise Cloudflare edge or RUM visits. Zero cookies or PII stored.
+              </AdminInfoNote>
+            }
           />
           <KpiTile
             label="Avg active time"
@@ -366,7 +392,14 @@ export function DeepAnalyticsView({
                 ? `${formatDurationMs(summary.totalActiveMs)} total · ${summary.avgScrollPct !== null ? `${Math.round(summary.avgScrollPct)}% avg scroll` : 'scroll tracking'}`
                 : 'Measured on page leave'
             }
-            icon={<Clock size={15} />}
+            icon={<Clock size={14} />}
+            iconClass="bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            infoTitle="Average active reading time"
+            infoBody={
+              <AdminInfoNote lead="Total active reading time divided by D1 page views.">
+                Counts only visible tab time with user activity within the last 45 seconds, flushed once on leave or route change.
+              </AdminInfoNote>
+            }
           />
           <KpiTile
             label="Bounce rate"
@@ -376,13 +409,27 @@ export function DeepAnalyticsView({
                 ? `${summary.bounceSessions.toLocaleString()} of ${summary.d1Sessions.toLocaleString()} single-page`
                 : 'Single-page session share'
             }
-            icon={<Gauge size={15} />}
+            icon={<Gauge size={14} />}
+            iconClass="bg-rose-500/12 text-rose-600 dark:text-rose-400"
+            infoTitle="Bounce rate"
+            infoBody={
+              <AdminInfoNote lead="Share of sessions that viewed only one page.">
+                Entry page increments bounce_sessions; advancing to a second page decrements it atomically in D1.
+              </AdminInfoNote>
+            }
           />
           <KpiTile
             label="Key actions"
             value={summary.totalActions > 0 ? summary.totalActions.toLocaleString() : '—'}
             sublabel={`${summary.resourceOpens.toLocaleString()} opens · ${summary.searches.toLocaleString()} searches · ${summary.outboundClicks.toLocaleString()} exits`}
-            icon={<MousePointerClick size={15} />}
+            icon={<MousePointerClick size={14} />}
+            iconClass="bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+            infoTitle="Key actions"
+            infoBody={
+              <AdminInfoNote lead="Combined meaningful interactions in this window.">
+                Sums resource opens, committed searches, outbound Doxxmarks clicks, plus ratings, shares, and comments.
+              </AdminInfoNote>
+            }
           />
         </div>
       )}
@@ -403,34 +450,44 @@ export function DeepAnalyticsView({
                   : 'Combines page volume with daily average active reading time per view.'}
               </p>
             </div>
-            {mode === 'detailed' && (
-              <div
-                className="inline-flex items-center rounded-md border border-border/70 p-0.5"
-                role="group"
-                aria-label="Chart mode"
-              >
-                {(
-                  [
-                    ['combined', 'Combined'],
-                    ['compare', 'CF vs D1'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setTrendMode(key)}
-                    aria-pressed={trendMode === key}
-                    className={`rounded px-2.5 py-1 text-xs transition-colors ${
-                      trendMode === key
-                        ? 'bg-muted font-medium text-foreground'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              {mode === 'detailed' && (
+                <div
+                  className="inline-flex items-center rounded-md border border-border/70 p-0.5"
+                  role="group"
+                  aria-label="Chart mode"
+                >
+                  {(
+                    [
+                      ['combined', 'Combined'],
+                      ['compare', 'CF vs D1'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setTrendMode(key)}
+                      aria-pressed={trendMode === key}
+                      className={`rounded px-2.5 py-1 text-xs transition-colors ${
+                        trendMode === key
+                          ? 'bg-muted font-medium text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <AdminCardInfo title="Traffic & engagement chart">
+                <AdminInfoNote lead="Combined view:">
+                  Merges Cloudflare edge page loads (or D1 views when Cloudflare is off) with sessions and average active reading time per view.
+                </AdminInfoNote>
+                <AdminInfoNote lead="CF vs D1 view (Full Detailed):">
+                  Overlays Cloudflare edge counts against client-sent D1 views to spot ad-blocker or tracking-protection gaps.
+                </AdminInfoNote>
+              </AdminCardInfo>
+            </div>
           </CardHeader>
           <CardContent>
             {merged.trendSeries.length === 0 ? (
@@ -579,11 +636,18 @@ export function DeepAnalyticsView({
       {mode === 'summary' && anyConfigured && (
         <>
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">Top pages — {rangeLabel}</CardTitle>
-              <p className="text-xs text-muted-foreground">
-                Joined from Cloudflare RUM and D1 engagement rollups. Switch to Full Detailed for all routes, filters, and search terms.
-              </p>
+            <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="text-base">Top pages — {rangeLabel}</CardTitle>
+                <p className="text-xs text-muted-foreground">
+                  Joined from Cloudflare RUM and D1 engagement rollups. Switch to Full Detailed for all routes, filters, and search terms.
+                </p>
+              </div>
+              <AdminCardInfo title="Top pages">
+                <AdminInfoNote lead="Outer join of Cloudflare RUM paths and D1 daily page engagement.">
+                  Query strings and trailing slashes are normalized so paths match cleanly across both sources.
+                </AdminInfoNote>
+              </AdminCardInfo>
             </CardHeader>
             <CardContent>
               <SummaryTopPagesTable pages={merged.pages} limit={8} />
@@ -593,11 +657,16 @@ export function DeepAnalyticsView({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* Device split donut */}
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <Smartphone size={14} className="text-muted-foreground" />
+                  <Smartphone size={14} className="text-indigo-500" />
                   Device split
                 </CardTitle>
+                <AdminCardInfo title="Device split">
+                  <AdminInfoNote lead="Traffic breakdown across Mobile, Desktop, and Tablet.">
+                    Merges Cloudflare RUM device types with D1 User-Agent classification.
+                  </AdminInfoNote>
+                </AdminCardInfo>
               </CardHeader>
               <CardContent>
                 {deviceChartData.length === 0 ? (
@@ -655,11 +724,16 @@ export function DeepAnalyticsView({
 
             {/* Countries & referrers snapshot */}
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <Globe2 size={14} className="text-muted-foreground" />
+                  <Globe2 size={14} className="text-sky-500" />
                   Countries &amp; referrers
                 </CardTitle>
+                <AdminCardInfo title="Countries & referrers">
+                  <AdminInfoNote lead="Top visitor locations and entry hosts.">
+                    Country codes come from Cloudflare&apos;s edge header (cf-ipcountry) and RUM; referrers strip www. and group direct visits together.
+                  </AdminInfoNote>
+                </AdminCardInfo>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
@@ -707,11 +781,16 @@ export function DeepAnalyticsView({
 
             {/* Key Actions snapshot */}
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
                 <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                  <Activity size={14} className="text-muted-foreground" />
+                  <Activity size={14} className="text-emerald-500" />
                   Key actions
                 </CardTitle>
+                <AdminCardInfo title="Key actions">
+                  <AdminInfoNote lead="High-signal student actions tracked across the site.">
+                    Combines D1 engagement counters with catalog totals for ratings, shares, comments, and Doxxmarks outbound exits.
+                  </AdminInfoNote>
+                </AdminCardInfo>
               </CardHeader>
               <CardContent>
                 <dl className="space-y-2 text-xs">
@@ -759,11 +838,18 @@ export function DeepAnalyticsView({
           {anyConfigured && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base">Engagement funnel — {rangeLabel}</CardTitle>
-                  <p className="text-xs text-muted-foreground">
-                    How page views progress into reading depth, resource opens, searches, and community actions.
-                  </p>
+                <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+                  <div>
+                    <CardTitle className="text-base">Engagement funnel — {rangeLabel}</CardTitle>
+                    <p className="text-xs text-muted-foreground">
+                      How page views progress into reading depth, resource opens, searches, and community actions.
+                    </p>
+                  </div>
+                  <AdminCardInfo title="Engagement funnel">
+                    <AdminInfoNote lead="Relative volume across key engagement stages.">
+                      Each bar shows its count and percentage relative to top-level page views in the selected window.
+                    </AdminInfoNote>
+                  </AdminCardInfo>
                 </CardHeader>
                 <CardContent>
                   <div className="h-64">
@@ -792,7 +878,14 @@ export function DeepAnalyticsView({
                             ];
                           }}
                         />
-                        <Bar dataKey="count" fill="#6366f1" radius={[0, 4, 4, 0]} />
+                        <Bar dataKey="count" radius={[0, 4, 4, 0]}>
+                          {merged.funnel.map((entry, idx) => (
+                            <Cell
+                              key={entry.id}
+                              fill={FALLBACK_COLORS[idx % FALLBACK_COLORS.length]}
+                            />
+                          ))}
+                        </Bar>
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -800,11 +893,18 @@ export function DeepAnalyticsView({
               </Card>
 
               <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base">Section performance — {rangeLabel}</CardTitle>
-                  <p className="text-xs text-muted-foreground">
-                    Merged portal section totals from Cloudflare edge requests and D1 active-time rollups.
-                  </p>
+                <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+                  <div>
+                    <CardTitle className="text-base">Section performance — {rangeLabel}</CardTitle>
+                    <p className="text-xs text-muted-foreground">
+                      Merged portal section totals from Cloudflare edge requests and D1 active-time rollups.
+                    </p>
+                  </div>
+                  <AdminCardInfo title="Section performance">
+                    <AdminInfoNote lead="Compares top-level areas of the site.">
+                      Shows Cloudflare edge views alongside D1 tracked views and average active reading time per view.
+                    </AdminInfoNote>
+                  </AdminCardInfo>
                 </CardHeader>
                 <CardContent>
                   {merged.sections.length === 0 ? (
@@ -849,11 +949,18 @@ export function DeepAnalyticsView({
           {/* Full Pages Performance Matrix */}
           {anyConfigured && (
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base">All pages matrix — {rangeLabel}</CardTitle>
-                <p className="text-xs text-muted-foreground">
-                  Outer join of Cloudflare RUM paths and D1 daily page engagement. Click any column header to sort.
-                </p>
+              <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+                <div>
+                  <CardTitle className="text-base">All pages matrix — {rangeLabel}</CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Outer join of Cloudflare RUM paths and D1 daily page engagement. Click any column header to sort.
+                  </p>
+                </div>
+                <AdminCardInfo title="All pages matrix">
+                  <AdminInfoNote lead="Complete route-level breakdown.">
+                    Filter by path substring or section, and sort by views, active time, scroll depth, bounce rate, resource opens, searches, or outbound exits.
+                  </AdminInfoNote>
+                </AdminCardInfo>
               </CardHeader>
               <CardContent>
                 <DetailedPagesMatrix
@@ -926,6 +1033,11 @@ export function DeepAnalyticsView({
                       </button>
                     ))}
                   </div>
+                  <AdminCardInfo title="Audience breakdown">
+                    <AdminInfoNote lead="Combined demographic & acquisition dimensions.">
+                      Joins Cloudflare RUM breakdowns with D1 active-time rollups. Use the sort switch to rank all four lists by volume, total active time, or alphabetically.
+                    </AdminInfoNote>
+                  </AdminCardInfo>
                 </div>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
@@ -955,14 +1067,21 @@ export function DeepAnalyticsView({
 
           {/* Top search queries */}
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <SearchIcon size={15} className="text-muted-foreground" />
-                Top search queries — {rangeLabel}
-              </CardTitle>
-              <p className="text-xs text-muted-foreground">
-                Normalized aggregate terms committed in the quick search dialog and resource library filter bar.
-              </p>
+            <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <SearchIcon size={15} className="text-violet-500" />
+                  Top search queries — {rangeLabel}
+                </CardTitle>
+                <p className="text-xs text-muted-foreground">
+                  Normalized aggregate terms committed in the quick search dialog and resource library filter bar.
+                </p>
+              </div>
+              <AdminCardInfo title="Top search queries">
+                <AdminInfoNote lead="Privacy-safe aggregate search terms.">
+                  Lowercased, trimmed, and scrubbed of email addresses or long numeric strings before storing daily counts in D1.
+                </AdminInfoNote>
+              </AdminCardInfo>
             </CardHeader>
             <CardContent>
               {merged.searchTerms.length === 0 ? (

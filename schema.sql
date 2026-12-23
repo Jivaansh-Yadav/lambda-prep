@@ -39,6 +39,28 @@ CREATE TABLE IF NOT EXISTS resource_hourly_views (
   PRIMARY KEY (file_id, hour)
 );
 
+CREATE TABLE IF NOT EXISTS resource_daily_time (
+  file_id TEXT NOT NULL,
+  day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  last_active_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  class_slug TEXT,
+  subject TEXT,
+  source TEXT,
+  file_name TEXT,
+  PRIMARY KEY (file_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS resource_hourly_time (
+  file_id TEXT NOT NULL,
+  hour TEXT NOT NULL, -- UTC hour bucket 'YYYY-MM-DDTHH:00:00.000Z'
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  last_active_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (file_id, hour)
+);
+
 CREATE TABLE IF NOT EXISTS resource_shares (
   file_id TEXT PRIMARY KEY,
   share_count INTEGER NOT NULL DEFAULT 0,
@@ -175,6 +197,12 @@ CREATE INDEX IF NOT EXISTS resource_daily_views_day_class_idx
 
 CREATE INDEX IF NOT EXISTS resource_hourly_views_hour_idx
   ON resource_hourly_views (hour, view_count DESC);
+
+CREATE INDEX IF NOT EXISTS resource_daily_time_day_active_idx
+  ON resource_daily_time (day, active_ms DESC);
+
+CREATE INDEX IF NOT EXISTS resource_hourly_time_hour_idx
+  ON resource_hourly_time (hour, active_ms DESC);
 
 CREATE INDEX IF NOT EXISTS resource_ratings_file_id_idx
   ON resource_ratings (file_id);

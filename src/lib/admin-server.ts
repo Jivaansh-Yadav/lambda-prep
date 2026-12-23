@@ -1860,6 +1860,18 @@ export type AdminShareRow = {
   lastSharedAt: string;
 };
 
+export type AdminResourceTimeRow = {
+  fileId: string;
+  fileName: string;
+  classLabel: string;
+  driveUrl: string;
+  activeMs: number;
+  sessions: number;
+  avgActiveMs: number;
+  lastActiveOn: string;
+  lastActiveAt: string | null;
+};
+
 export type AdminResourceStatsResult =
   | {
       configured: true;
@@ -1869,9 +1881,10 @@ export type AdminResourceStatsResult =
       comments: AdminCommentRow[];
       views: AdminViewRow[];
       shares: AdminShareRow[];
+      time: AdminResourceTimeRow[];
       /** All-time file counts per tab, so a quiet window can be told apart
        * from a panel that never recorded anything. */
-      allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares", number>;
+      allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares" | "time", number>;
     }
   | { configured: false; reason: string };
 
@@ -2019,7 +2032,115 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         .bind(since, until)
         .all<{ file_id: string; share_count: number; last_shared_at: string }>();
 
-      // Resolve every distinct file id across all four tables to its
+      // Per-resource reading time (gracefully returns [] before schema.sql adds the tables).
+      let timeRowsRaw: Array<{
+        file_id: string;
+        active_ms: number;
+        sessions: number;
+        last_active_on: string;
+        last_active_at: string | null;
+      }> = [];
+      let allTimeTimeFiles = 0;
+      try {
+        if (data.range === "24h") {
+          const sinceHour = hourBucketIso(data.window.since);
+          const untilHour = hourBucketIso(data.window.until);
+          const hourlyTime = await db
+            .prepare(
+              `SELECT file_id, SUM(active_ms) AS active_ms, SUM(sessions) AS sessions,
+                      MAX(hour) AS last_hour, MAX(last_active_at) AS last_active_at
+               FROM resource_hourly_time
+               WHERE hour >= ? AND hour <= ?
+               GROUP BY file_id
+               ORDER BY active_ms DESC, last_active_at DESC`
+            )
+            .bind(sinceHour, untilHour)
+            .all<{
+              file_id: string;
+              active_ms: number;
+              sessions: number;
+              last_hour: string;
+              last_active_at: string | null;
+            }>();
+          timeRowsRaw = hourlyTime.results.map((r) => ({
+            file_id: r.file_id,
+            active_ms: Number(r.active_ms ?? 0),
+            sessions: Number(r.sessions ?? 0),
+            last_active_on: todayIST(new Date(r.last_hour)),
+            last_active_at: r.last_active_at ?? null,
+          }));
+        } else {
+          const dailyTime = await db
+            .prepare(
+              `SELECT file_id, SUM(active_ms) AS active_ms, SUM(sessions) AS sessions,
+                      MAX(day) AS last_day, MAX(last_active_at) AS last_active_at
+               FROM resource_daily_time
+               WHERE day >= ? AND day <= ?
+               GROUP BY file_id
+               ORDER BY active_ms DESC, last_active_at DESC`
+            )
+            .bind(days.from, days.to)
+            .all<{
+              file_id: string;
+              active_ms: number;
+              sessions: number;
+              last_day: string;
+              last_active_at: string | null;
+            }>();
+          timeRowsRaw = dailyTime.results.map((r) => ({
+            file_id: r.file_id,
+            active_ms: Number(r.active_ms ?? 0),
+            sessions: Number(r.sessions ?? 0),
+            last_active_on: r.last_day,
+            last_active_at: r.last_active_at ?? null,
+          }));
+        }
+        const timeCountRow = await db
+          .prepare(`SELECT COUNT(DISTINCT file_id) AS count FROM resource_daily_time WHERE active_ms > 0`)
+          .first<{ count?: number }>();
+        allTimeTimeFiles = Number(timeCountRow?.count ?? 0);
+      } catch (timeError) {
+        const msg = timeError instanceof Error ? timeError.message : String(timeError);
+        if (!/no such table/i.test(msg)) {
+          throw timeError;
+        }
+        // Fallback to daily table if only resource_hourly_time is missing.
+        try {
+          const fallbackDaily = await db
+            .prepare(
+              `SELECT file_id, SUM(active_ms) AS active_ms, SUM(sessions) AS sessions,
+                      MAX(day) AS last_day, MAX(last_active_at) AS last_active_at
+               FROM resource_daily_time
+               WHERE day >= ? AND day <= ?
+               GROUP BY file_id
+               ORDER BY active_ms DESC, last_active_at DESC`
+            )
+            .bind(days.from, days.to)
+            .all<{
+              file_id: string;
+              active_ms: number;
+              sessions: number;
+              last_day: string;
+              last_active_at: string | null;
+            }>();
+          timeRowsRaw = fallbackDaily.results.map((r) => ({
+            file_id: r.file_id,
+            active_ms: Number(r.active_ms ?? 0),
+            sessions: Number(r.sessions ?? 0),
+            last_active_on: r.last_day,
+            last_active_at: r.last_active_at ?? null,
+          }));
+          const timeCountRow = await db
+            .prepare(`SELECT COUNT(DISTINCT file_id) AS count FROM resource_daily_time WHERE active_ms > 0`)
+            .first<{ count?: number }>();
+          allTimeTimeFiles = Number(timeCountRow?.count ?? 0);
+        } catch {
+          timeRowsRaw = [];
+          allTimeTimeFiles = 0;
+        }
+      }
+
+      // Resolve every distinct file id across all five tables to its
       // display name + class in one pass, so admins see what a file
       // actually is instead of a bare Drive id.
       const allFileIds = new Set<string>();
@@ -2027,6 +2148,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       for (const r of commentResult.results) allFileIds.add(r.file_id);
       for (const r of viewRows) allFileIds.add(r.file_id);
       for (const r of shareResult.results) allFileIds.add(r.file_id);
+      for (const r of timeRowsRaw) allFileIds.add(r.file_id);
       const locations = await resolveFileLocations([...allFileIds]);
       const locate = (fileId: string) => locations.get(fileId) ?? { name: "Unknown file", classLabel: "Unknown class" };
 
@@ -2070,7 +2192,19 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         lastSharedAt: r.last_shared_at,
       }));
 
-      // All-time file counts for the four tiles: a 24h window is usually
+      const time: AdminResourceTimeRow[] = timeRowsRaw.map((r) => ({
+        fileId: r.file_id,
+        fileName: locate(r.file_id).name,
+        classLabel: locate(r.file_id).classLabel,
+        driveUrl: driveFileUrl(r.file_id),
+        activeMs: r.active_ms,
+        sessions: r.sessions,
+        avgActiveMs: r.sessions > 0 ? Math.round(r.active_ms / r.sessions) : r.active_ms,
+        lastActiveOn: r.last_active_on,
+        lastActiveAt: r.last_active_at,
+      }));
+
+      // All-time file counts for the five tiles: a 24h window is usually
       // quiet, and "0" alone cannot distinguish "nothing today" from "this
       // panel has never had data".
       const allTimeRow = await db
@@ -2082,14 +2216,15 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
              (SELECT COUNT(*) FROM resource_shares WHERE share_count > 0) AS shares`
         )
         .first<{ ratings?: number; comments?: number; views?: number; shares?: number }>();
-      const allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares", number> = {
+      const allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares" | "time", number> = {
         ratings: Number(allTimeRow?.ratings ?? 0),
         comments: Number(allTimeRow?.comments ?? 0),
         views: Number(allTimeRow?.views ?? 0),
         shares: Number(allTimeRow?.shares ?? 0),
+        time: allTimeTimeFiles,
       };
 
-      return { configured: true, range: data.range, ratings, comments, views, shares, allTimeFileCounts };
+      return { configured: true, range: data.range, ratings, comments, views, shares, time, allTimeFileCounts };
     } catch (error) {
       return {
         configured: false,

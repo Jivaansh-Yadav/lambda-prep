@@ -1,10 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDb, nowIso, todayIST, type D1PreparedStatement } from "./db";
+import { getDb, hourBucketIso, nowIso, todayIST, type D1PreparedStatement } from "./db";
 import {
   MAX_BEACON_BYTES,
   classifyDeviceType,
   isBotUserAgent,
   validateBeaconPayload,
+  validateResourceTimePayload,
 } from "./engagement-metrics";
 import {
   ADMIN_DEFAULT_RANGE,
@@ -14,6 +15,7 @@ import {
   type AnalyticsRange,
 } from "./admin-ranges";
 import { requirePasscode } from "./admin-server";
+import { resolveFileMetadata } from "./resource-lookup-server";
 import { RateLimiter } from "./rate-limit";
 
 // ---------------------------------------------------------------------
@@ -264,6 +266,124 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
   } catch (error) {
     // Never surface beacon errors to visitors (e.g. before schema.sql is applied).
     console.error("[engagement] beacon batch failed", error);
+  }
+
+  return new Response(null, { status: 204 });
+}
+
+/**
+ * Handles `POST /api/analytics/resource-time` directly in `src/server.ts`.
+ * Records active reading time per resource file into compact daily + hourly
+ * rollup tables (zero per-second heartbeats, server-resolved catalogue metadata).
+ */
+export async function handleResourceTimeBeacon(request: Request, env: unknown): Promise<Response> {
+  if (request.method !== "POST") {
+    return new Response(null, { status: 405, headers: { allow: "POST" } });
+  }
+
+  const userAgent = request.headers.get("user-agent") ?? "";
+  if (isBotUserAgent(userAgent)) {
+    return new Response(null, { status: 204 });
+  }
+
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > 2048) {
+    return new Response(null, { status: 413 });
+  }
+
+  const ip = readRequestIp(request);
+  const limit = beaconLimiter.hit(`res-time:${ip}`, {
+    max: MAX_BEACONS_PER_IP,
+    windowMs: BEACON_WINDOW_MS,
+  });
+  if (limit.limited) {
+    return new Response(null, { status: 429 });
+  }
+
+  let bodyText: string;
+  try {
+    bodyText = await request.text();
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  if (!bodyText || bodyText.length > 2048) {
+    return new Response(null, { status: bodyText ? 413 : 400 });
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+
+  const payload = validateResourceTimePayload(parsed);
+  if (!payload) {
+    return new Response(null, { status: 204 });
+  }
+
+  const db = getDb(typeof env === "object" && env !== null ? (env as { DB?: never }) : undefined);
+  if (!db) {
+    return new Response(null, { status: 204 });
+  }
+
+  const metadata = await resolveFileMetadata(payload.fileId);
+  if (!metadata) {
+    return new Response(null, { status: 204 });
+  }
+
+  const nowDate = new Date();
+  const now = nowIso(nowDate);
+  const day = todayIST(nowDate);
+  const hour = hourBucketIso(nowDate);
+  const sessionInc = payload.isSessionStart ? 1 : 0;
+
+  const upsertDaily = db
+    .prepare(
+      `INSERT INTO resource_daily_time
+         (file_id, day, active_ms, sessions, last_active_at, class_slug, subject, source, file_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (file_id, day) DO UPDATE SET
+         active_ms = resource_daily_time.active_ms + excluded.active_ms,
+         sessions = resource_daily_time.sessions + excluded.sessions,
+         last_active_at = excluded.last_active_at,
+         class_slug = COALESCE(excluded.class_slug, resource_daily_time.class_slug),
+         subject = COALESCE(excluded.subject, resource_daily_time.subject),
+         source = COALESCE(excluded.source, resource_daily_time.source),
+         file_name = COALESCE(excluded.file_name, resource_daily_time.file_name)`
+    )
+    .bind(
+      payload.fileId,
+      day,
+      payload.activeMs,
+      sessionInc,
+      now,
+      metadata.classSlug,
+      metadata.subject,
+      metadata.source,
+      metadata.name
+    );
+
+  const upsertHourly = db
+    .prepare(
+      `INSERT INTO resource_hourly_time (file_id, hour, active_ms, sessions, last_active_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (file_id, hour) DO UPDATE SET
+         active_ms = resource_hourly_time.active_ms + excluded.active_ms,
+         sessions = resource_hourly_time.sessions + excluded.sessions,
+         last_active_at = excluded.last_active_at`
+    )
+    .bind(payload.fileId, hour, payload.activeMs, sessionInc, now);
+
+  try {
+    await db.batch([upsertDaily, upsertHourly]);
+  } catch (error) {
+    // Graceful fallback if resource_hourly_time hasn't been created yet.
+    try {
+      await upsertDaily.run();
+    } catch (dailyError) {
+      console.error("[resource-time] beacon write failed", error, dailyError);
+    }
   }
 
   return new Response(null, { status: 204 });
