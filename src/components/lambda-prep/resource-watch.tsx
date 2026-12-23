@@ -14,6 +14,7 @@ import { ShareWidget } from '@/components/lambda-prep/share-widget';
 import { recordResourceView } from '@/lib/views-server';
 import { formatDayLabel } from '@/lib/time-labels';
 import { recordResourceShare, getResourceSharesBatch } from '@/lib/shares-server';
+import { trackEngagementResourceOpen } from '@/lib/engagement-tracker';
 import { formatFileSize } from '@/lib/format';
 import { PDF_INVERT_STORAGE_KEY } from '@/lib/viewer-preferences';
 
@@ -145,6 +146,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     recordResourceView({ data: { fileId: active.id } }).then((result) => {
       if (!cancelled) setViewCount(result.count);
     });
+    trackEngagementResourceOpen();
     setShareCount(null);
     getResourceSharesBatch({ data: { fileIds: [active.id] } }).then((result) => {
       if (!cancelled) setShareCount(result[active.id] ?? 0);

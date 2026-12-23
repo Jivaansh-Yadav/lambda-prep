@@ -96,6 +96,14 @@ import {
   type AdminResourceStatsResult,
   type AdminLatestCommitResult,
 } from '@/lib/admin-server';
+import {
+  getAdminSiteEngagement,
+  type AdminSiteEngagementResult,
+} from '@/lib/engagement-server';
+import {
+  DeepAnalyticsView,
+  type AnalyticsDashboardMode,
+} from '@/components/lambda-prep/admin-analytics/deep-analytics-view';
 import { compareValues, sortRows, timeValue, type SortState } from '@/lib/table-sort';
 import {
   formatBucketTooltip,
@@ -191,6 +199,9 @@ function AdminPage() {
   const [campaignLoading, setCampaignLoading] = useState(false);
   const [doxxResult, setDoxxResult] = useState<AdminOutboundResult | null>(null);
   const [doxxLoading, setDoxxLoading] = useState(false);
+  const [engagementResult, setEngagementResult] = useState<AdminSiteEngagementResult | null>(null);
+  const [engagementLoading, setEngagementLoading] = useState(false);
+  const [analyticsMode, setAnalyticsMode] = useState<AnalyticsDashboardMode>('summary');
 
   async function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
@@ -209,6 +220,7 @@ function AdminPage() {
         setRumResult(null);
         setCampaignResult(null);
         setDoxxResult(null);
+        setEngagementResult(null);
         setAuthed(true);
         await loadTraffic(range);
       } else if (check.lockedOutSeconds) {
@@ -375,8 +387,34 @@ function AdminPage() {
     }
   }
 
-  // Same lazy pattern as the RUM panel: Neon-only, but there's no reason to
-  // query it on the dashboard page where the table isn't rendered.
+  async function loadEngagement(forRange: AnalyticsRange, from = customFrom, to = customTo) {
+    setEngagementLoading(true);
+    try {
+      const data = await getAdminSiteEngagement({ data: { range: forRange, from, to } });
+      setEngagementResult(data);
+    } catch (error) {
+      const message = error instanceof Error ? error.message.trim() : '';
+      if (/unauthor/i.test(message)) {
+        setError('Passcode rejected — unlock again.');
+        setAuthed(false);
+        void lockAdminSession();
+        setEngagementResult(null);
+        return;
+      }
+      setEngagementResult({
+        configured: false,
+        reason:
+          message && message.length <= 200
+            ? `Could not load site engagement: ${message}`
+            : 'Could not load site engagement. Try again.',
+      });
+    } finally {
+      setEngagementLoading(false);
+    }
+  }
+
+  // Same lazy pattern as the RUM panel: D1-only, but there's no reason to
+  // query it on the dashboard page where the tables aren't rendered.
   useEffect(() => {
     if (!authed) return;
     if (openSection === 'analytics' && !campaignResult && !campaignLoading) {
@@ -384,6 +422,9 @@ function AdminPage() {
     }
     if (openSection === 'analytics' && !doxxResult && !doxxLoading) {
       void loadDoxx(range);
+    }
+    if (openSection === 'analytics' && !engagementResult && !engagementLoading) {
+      void loadEngagement(range);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openSection, authed]);
@@ -410,12 +451,14 @@ function AdminPage() {
     setRumResult(null);
     setCampaignResult(null);
     setDoxxResult(null);
+    setEngagementResult(null);
     if (authed) {
       void loadTraffic(next, false, from, to);
       if (openSection === 'analytics') {
         void loadRum(next, false, from, to);
         void loadCampaign(next, from, to);
         void loadDoxx(next, from, to);
+        void loadEngagement(next, from, to);
       }
     }
   }
@@ -431,17 +474,19 @@ function AdminPage() {
     setRumResult(null);
     setCampaignResult(null);
     setDoxxResult(null);
+    setEngagementResult(null);
     if (!authed) return;
     void loadTraffic('custom', false, from, to);
     if (openSection === 'analytics') {
       void loadRum('custom', false, from, to);
       void loadCampaign('custom', from, to);
       void loadDoxx('custom', from, to);
+      void loadEngagement('custom', from, to);
     }
   }
 
 
-  // Refresh is a live read, not a cache peek: the server drops its Neon cache
+  // Refresh is a live read, not a cache peek: the server drops its cache
   // row for the range before calling Cloudflare, so the numbers shown are
   // whatever Cloudflare has now rather than a snapshot from up to five
   // minutes ago. Range switches still reuse a fresh cache row (that's just
@@ -451,10 +496,10 @@ function AdminPage() {
     void loadTraffic(range, true);
     if (openSection === 'analytics') {
       void loadRum(range, true);
-      // Campaign sources and outbound clicks read Neon directly — nothing
-      // cached to bypass.
+      // Campaign sources, outbound clicks, and engagement rollups read D1 directly.
       void loadCampaign(range);
       void loadDoxx(range);
+      void loadEngagement(range);
     }
   }
 
@@ -540,6 +585,32 @@ function AdminPage() {
           </h1>
           {openSection === 'analytics' && (
             <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex items-center rounded-md border border-border/70 bg-card p-0.5"
+                role="group"
+                aria-label="Analytics view mode"
+              >
+                {(
+                  [
+                    ['summary', 'Summary'],
+                    ['detailed', 'Full Detailed'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setAnalyticsMode(key)}
+                    aria-pressed={analyticsMode === key}
+                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                      analyticsMode === key
+                        ? 'bg-muted text-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <RangeSelect
                 value={range}
                 onChange={handleRangeChange}
@@ -553,129 +624,47 @@ function AdminPage() {
                 variant="outline"
                 size="sm"
                 onClick={refreshAll}
-                disabled={loading || rumLoading}
-                title="Read Cloudflare live — clears this range's cached numbers first"
+                disabled={loading || rumLoading || engagementLoading}
+                title="Read Cloudflare live and refresh D1 engagement rollups"
               >
-                {loading || rumLoading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                {loading || rumLoading ? 'Refreshing…' : 'Refresh'}
+                {loading || rumLoading || engagementLoading ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+                {loading || rumLoading || engagementLoading ? 'Refreshing…' : 'Refresh'}
               </Button>
             </div>
           )}
         </div>
 
         {openSection === 'analytics' && (
-          <>
-            {result?.configured && totals ? (
-              <>
-                <Card>
-                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
-                    <CardTitle>Traffic — {rangeLabel}</CardTitle>
-                    <CardInfo title="Traffic">
-                      {trackedHost && (
-                        <InfoNote lead={`Counting ${trackedHost} only.`}>
-                          Other sites in the same Cloudflare account are never queried, so their traffic cannot
-                          leak into these numbers.
-                        </InfoNote>
-                      )}
-                      <InfoNote lead={`Times are ${SITE_TIMEZONE_LABEL}, not the reader's timezone.`}>
-                        The labels therefore read the same for everyone. Cloudflare's buckets start on the UTC
-                        hour, which is :30 in IST, so the ticks keep the minutes instead of rounding to a whole
-                        hour.
-                      </InfoNote>
-                      <InfoNote lead="Every range is read in 7-day slices.">
-                        Cloudflare downsamples any single query wider than about a week, which used to make
-                        14d/30d under-count the same days 7d reported in full — so the ranges now agree with
-                        each other. All time means everything Cloudflare still retains (about six months): the
-                        dataset rejects anything older, so the floor of the picker is that same limit.
-                      </InfoNote>
-                    </CardInfo>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="h-80 sm:h-96">
-                    {result.days.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">
-                        No page loads recorded for this window yet. If the Cloudflare dashboard shows traffic for
-                        this site, check that the <span className="font-mono">cloudflare_integration</span> row's
-                        account ID is the one that owns it.
-                      </p>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={result.days}>
-                          <CartesianGrid strokeDasharray="3 3" className="stroke-border/50" />
-                          <XAxis
-                            dataKey="date"
-                            tickFormatter={(v: string) =>
-                              result.bucket === 'hour' ? formatHourLabel(v) : formatDayLabel(v)
-                            }
-                            tick={{ fontSize: 12 }}
-                          />
-                          <YAxis tick={{ fontSize: 12 }} allowDecimals={false} />
-                          <Tooltip labelFormatter={(v: string) => formatBucketTooltip(v, result.bucket === 'hour')} />
-                          <Line type="monotone" dataKey="pageLoads" name="Page loads" stroke="#6366f1" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="visits" name="Visits" stroke="#22c55e" strokeWidth={2} dot={false} />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    )}
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card className="mt-6">
-                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
-                    <CardTitle>Page views by section — {rangeLabel}</CardTitle>
-                    <CardInfo title="Page views by section">
-                      <InfoNote lead="Page views are every load of a page in that section.">
-                        That is the number to compare sections by. Visits only count the load that started a
-                        session — a visitor who lands from a shared link and then clicks through the site adds
-                        page views but no visits, so comparing sections by visits made{' '}
-                        <span className="font-mono">/resources</span> look smaller than it is.
-                      </InfoNote>
-                      <InfoNote lead="Class hubs are counted as a resource surface.">
-                        The home page's class cards open{' '}
-                        <span className="font-mono">/classes/&lt;class&gt;</span> and the subject resource lists
-                        live there, even though the path does not start with{' '}
-                        <span className="font-mono">/resources</span>.
-                      </InfoNote>
-                      <InfoNote lead="Class, subject and chapter choices are query strings.">
-                        A path like <span className="font-mono">?class=...&amp;subject=...</span> is dropped by
-                        Cloudflare's path dimension, so a finer breakdown is not available from this data
-                        source alone.
-                      </InfoNote>
-                    </CardInfo>
-                  </CardHeader>
-                  <CardContent>
-                    {/* Two sections is a comparison, not a distribution: a
-                        vertical bar chart spent a screen of height on two
-                        numbers, so the table alone carries it. */}
-                    {result.sections.every((s) => s.pageViews === 0) && (
-                      <p className="mb-3 text-sm text-muted-foreground">No page views recorded for these sections yet.</p>
-                    )}
-                    <SectionViewsTable sections={result.sections} />
-                  </CardContent>
-                </Card>
-              </>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {result ? 'Cloudflare analytics is not configured — see the notice above.' : 'Loading…'}
-              </p>
-            )}
-
-            <RumAnalyticsSection result={rumResult} loading={rumLoading} label={rangeLabel} />
-
-            <CampaignSourcesSection
-              result={campaignResult}
-              loading={campaignLoading}
-              label={rangeLabel}
-              cloudflareLoads={
-                result?.configured
-                  ? result.days.reduce((sum, day) => sum + day.pageLoads, 0)
-                  : null
-              }
-              trackedHost={result?.configured ? result.trackedHost : null}
-            />
-
-            <DoxxmarksExitsSection result={doxxResult} loading={doxxLoading} label={rangeLabel} />
-          </>
+          <DeepAnalyticsView
+            mode={analyticsMode}
+            rangeLabel={rangeLabel}
+            traffic={result}
+            rum={rumResult}
+            engagement={engagementResult}
+            campaign={campaignResult}
+            doxx={doxxResult}
+            loading={loading || rumLoading || engagementLoading}
+            campaignSection={
+              <CampaignSourcesSection
+                result={campaignResult}
+                loading={campaignLoading}
+                label={rangeLabel}
+                cloudflareLoads={
+                  result?.configured
+                    ? result.days.reduce((sum, day) => sum + day.pageLoads, 0)
+                    : null
+                }
+                trackedHost={result?.configured ? result.trackedHost : null}
+              />
+            }
+            doxxSection={
+              <DoxxmarksExitsSection result={doxxResult} loading={doxxLoading} label={rangeLabel} />
+            }
+          />
         )}
 
         {openSection === 'manage' && <ManageResourcesCard />}
@@ -727,6 +716,8 @@ function AdminPage() {
               setResult(null);
               setRumResult(null);
               setCampaignResult(null);
+              setDoxxResult(null);
+              setEngagementResult(null);
             }}
             title="Sign out of this browser and require the passcode again"
           >

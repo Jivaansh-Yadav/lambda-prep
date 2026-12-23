@@ -19,6 +19,7 @@ import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { I18nProvider, useI18n } from "../lib/i18n";
 import { captureCampaignTouch } from "../lib/campaign-tracking";
+import { trackEngagementRoute } from "../lib/engagement-tracker";
 import { resolveBeaconToken } from "../lib/cf-beacon";
 import { ThemeProvider, themeBootstrapScript } from "../lib/theme";
 
@@ -331,6 +332,7 @@ function SkipToContent() {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   // Records the utm tags on the landing URL once per session — the only
   // attribution available for Reddit/Discord/Gmail links, which send no
@@ -338,6 +340,12 @@ function RootComponent() {
   useEffect(() => {
     captureCampaignTouch();
   }, []);
+
+  // Site-wide engagement tracker (active time, scroll depth, bounce, actions).
+  // Accumulates in memory and flushes once per route change/hide via sendBeacon.
+  useEffect(() => {
+    trackEngagementRoute(pathname);
+  }, [pathname]);
 
   return (
     <QueryClientProvider client={queryClient}>

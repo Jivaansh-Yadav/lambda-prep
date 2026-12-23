@@ -1,0 +1,329 @@
+import {
+  BEACON_ENDPOINT,
+  MAX_ACTIVE_MS_PER_FLUSH,
+  MAX_SEARCH_TERMS_PER_FLUSH,
+  classifyPageSection,
+  isExcludedAnalyticsPath,
+  normalizeAnalyticsPath,
+  normalizeReferrerHost,
+  normalizeSearchTerm,
+  type EngagementBeaconPayload,
+} from "./engagement-metrics";
+
+// ---------------------------------------------------------------------
+// Client-side site-wide engagement tracker (send-on-leave batching).
+//
+// Zero heartbeats: accumulates active reading time (tab visible + user
+// interacted within the last 45s), max scroll depth (0-100%), and key
+// actions (resource opens, searches, outbound clicks) in memory, then
+// flushes ONCE per route change, tab hide, or page exit via sendBeacon.
+//
+// Privacy: zero cookies, zero user identifiers, zero PII. An anonymous
+// tab-scoped page counter in sessionStorage lets the server estimate
+// sessions and bounce rate accurately without storing a session table.
+// ---------------------------------------------------------------------
+
+const IDLE_TIMEOUT_MS = 45_000;
+const SESSION_PAGE_COUNT_KEY = "lp.eng.pages";
+const SESSION_ENTRY_PATH_KEY = "lp.eng.entry";
+const SESSION_REFERRER_KEY = "lp.eng.ref";
+
+type PageState = {
+  path: string;
+  /** Accumulated active ms already paused/counted before the current segment. */
+  activeMs: number;
+  /** Start timestamp of the current active segment, or null when paused. */
+  segmentStartedAt: number | null;
+  /** Last observed user interaction timestamp. */
+  lastActivityAt: number;
+  /** Peak scroll depth percentage (0..100). */
+  maxScrollPct: number;
+  /** Whether the initial page view has been flushed already. */
+  viewFlushed: boolean;
+  /** Session-level flags evaluated once when entering this path. */
+  isEntrySession: boolean;
+  isSecondPage: boolean;
+  entryPath: string | null;
+  referrerHost: string | null;
+  /** Action counters accumulated since the last flush. */
+  resourceOpens: number;
+  outboundClicks: number;
+  searchTerms: string[];
+};
+
+let currentPage: PageState | null = null;
+let listenersInstalled = false;
+let idleTimer: number | null = null;
+let scrollTickPending = false;
+
+function readSessionStorage(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionStorage(key: string, value: string): void {
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    // Private browsing or blocked storage — continue without session flags.
+  }
+}
+
+function computeScrollPct(): number {
+  const doc = document.documentElement;
+  const scrollHeight = Math.max(doc.scrollHeight, document.body?.scrollHeight ?? 0);
+  const viewportHeight = window.innerHeight || doc.clientHeight || 0;
+  if (scrollHeight <= 0 || viewportHeight <= 0) return 0;
+  const scrollable = scrollHeight - viewportHeight;
+  // Short pages that fit entirely on screen count as 100% read once opened.
+  if (scrollable <= 16) return 100;
+  const scrolled = Math.max(0, window.scrollY || doc.scrollTop || 0);
+  return Math.min(100, Math.max(0, Math.round((scrolled / scrollable) * 100)));
+}
+
+function pauseActiveClock(now: number = Date.now()): void {
+  if (!currentPage || currentPage.segmentStartedAt === null) return;
+  const elapsed = Math.max(0, now - currentPage.segmentStartedAt);
+  currentPage.activeMs = Math.min(MAX_ACTIVE_MS_PER_FLUSH, currentPage.activeMs + elapsed);
+  currentPage.segmentStartedAt = null;
+}
+
+function resumeActiveClock(now: number = Date.now()): void {
+  if (!currentPage) return;
+  if (document.visibilityState !== "visible") return;
+  if (now - currentPage.lastActivityAt > IDLE_TIMEOUT_MS) return;
+  if (currentPage.segmentStartedAt === null) {
+    currentPage.segmentStartedAt = now;
+  }
+  scheduleIdlePause();
+}
+
+function scheduleIdlePause(): void {
+  if (idleTimer !== null) {
+    window.clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  if (!currentPage || currentPage.segmentStartedAt === null) return;
+  idleTimer = window.setTimeout(() => {
+    idleTimer = null;
+    if (!currentPage || currentPage.segmentStartedAt === null) return;
+    const now = Date.now();
+    if (now - currentPage.lastActivityAt >= IDLE_TIMEOUT_MS) {
+      pauseActiveClock(currentPage.lastActivityAt + IDLE_TIMEOUT_MS);
+    } else {
+      scheduleIdlePause();
+    }
+  }, IDLE_TIMEOUT_MS + 100);
+}
+
+function recordInteraction(): void {
+  if (!currentPage) return;
+  const now = Date.now();
+  currentPage.lastActivityAt = now;
+  resumeActiveClock(now);
+}
+
+function handleScroll(): void {
+  recordInteraction();
+  if (scrollTickPending || !currentPage) return;
+  scrollTickPending = true;
+  window.requestAnimationFrame(() => {
+    scrollTickPending = false;
+    if (!currentPage) return;
+    const pct = computeScrollPct();
+    if (pct > currentPage.maxScrollPct) currentPage.maxScrollPct = pct;
+  });
+}
+
+function sendBeaconPayload(payload: EngagementBeaconPayload): void {
+  const body = JSON.stringify(payload);
+  try {
+    if (typeof navigator.sendBeacon === "function") {
+      const blob = new Blob([body], { type: "application/json" });
+      if (navigator.sendBeacon(BEACON_ENDPOINT, blob)) return;
+    }
+  } catch {
+    // Fall through to fetch keepalive.
+  }
+
+  try {
+    void fetch(BEACON_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => {
+      // Never surface analytics transport failures to visitors.
+    });
+  } catch {
+    // Ignore unsupported environments.
+  }
+}
+
+function flushCurrentPage(reason: "route" | "hide" | "unload"): void {
+  if (!currentPage) return;
+  const now = Date.now();
+  pauseActiveClock(now);
+
+  // Update peak scroll depth one last time right before flushing.
+  const finalScroll = computeScrollPct();
+  if (finalScroll > currentPage.maxScrollPct) {
+    currentPage.maxScrollPct = finalScroll;
+  }
+
+  const shouldSendView = !currentPage.viewFlushed;
+  const hasDelta =
+    shouldSendView ||
+    currentPage.activeMs >= 500 ||
+    currentPage.resourceOpens > 0 ||
+    currentPage.outboundClicks > 0 ||
+    currentPage.searchTerms.length > 0;
+
+  if (!hasDelta) {
+    if (reason === "route") currentPage = null;
+    return;
+  }
+
+  const payload: EngagementBeaconPayload = {
+    path: currentPage.path,
+    section: classifyPageSection(currentPage.path),
+    activeMs: Math.min(MAX_ACTIVE_MS_PER_FLUSH, Math.round(currentPage.activeMs)),
+    scrollPct: currentPage.maxScrollPct,
+    isPageView: shouldSendView,
+    isEntrySession: shouldSendView && currentPage.isEntrySession,
+    isSecondPage: shouldSendView && currentPage.isSecondPage,
+    entryPath: currentPage.entryPath,
+    referrerHost: shouldSendView && currentPage.isEntrySession ? currentPage.referrerHost : null,
+    resourceOpens: currentPage.resourceOpens,
+    outboundClicks: currentPage.outboundClicks,
+    searchTerms: [...currentPage.searchTerms],
+  };
+
+  // Reset delta counters so a subsequent hide/resume/unload never double-counts.
+  currentPage.viewFlushed = true;
+  currentPage.isEntrySession = false;
+  currentPage.isSecondPage = false;
+  currentPage.activeMs = 0;
+  currentPage.resourceOpens = 0;
+  currentPage.outboundClicks = 0;
+  currentPage.searchTerms = [];
+
+  sendBeaconPayload(payload);
+
+  if (reason === "route") {
+    currentPage = null;
+  }
+}
+
+function handleVisibilityChange(): void {
+  if (document.visibilityState === "hidden") {
+    flushCurrentPage("hide");
+  } else {
+    recordInteraction();
+  }
+}
+
+function handlePageHide(): void {
+  flushCurrentPage("unload");
+}
+
+function ensureGlobalListeners(): void {
+  if (listenersInstalled || typeof window === "undefined") return;
+  listenersInstalled = true;
+  window.addEventListener("pointerdown", recordInteraction, { passive: true });
+  window.addEventListener("keydown", recordInteraction, { passive: true });
+  window.addEventListener("touchstart", recordInteraction, { passive: true });
+  window.addEventListener("scroll", handleScroll, { passive: true });
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("pagehide", handlePageHide);
+}
+
+/**
+ * Transitions the tracker to a new pathname. Flushes the previous page's
+ * accumulated engagement via sendBeacon, then starts measuring the new page.
+ * Safe to call repeatedly on every router navigation; ignores `/admin` & `/api`.
+ */
+export function trackEngagementRoute(pathname: string): void {
+  if (typeof window === "undefined") return;
+  ensureGlobalListeners();
+
+  const normalized = normalizeAnalyticsPath(pathname);
+  if (currentPage && currentPage.path === normalized) return;
+
+  if (currentPage) {
+    flushCurrentPage("route");
+  }
+
+  if (isExcludedAnalyticsPath(normalized)) {
+    currentPage = null;
+    return;
+  }
+
+  const prevCount = Number.parseInt(readSessionStorage(SESSION_PAGE_COUNT_KEY) ?? "0", 10);
+  const safePrev = Number.isFinite(prevCount) && prevCount >= 0 ? prevCount : 0;
+  const nextCount = safePrev + 1;
+  writeSessionStorage(SESSION_PAGE_COUNT_KEY, String(nextCount));
+
+  const isEntrySession = safePrev === 0;
+  const isSecondPage = safePrev === 1;
+
+  let entryPath: string | null = null;
+  let referrerHost: string | null = null;
+
+  if (isEntrySession) {
+    entryPath = normalized;
+    writeSessionStorage(SESSION_ENTRY_PATH_KEY, normalized);
+    const ref = normalizeReferrerHost(document.referrer, window.location.hostname);
+    referrerHost = ref === "internal" ? null : ref;
+    if (referrerHost) writeSessionStorage(SESSION_REFERRER_KEY, referrerHost);
+  } else {
+    entryPath = readSessionStorage(SESSION_ENTRY_PATH_KEY);
+    referrerHost = readSessionStorage(SESSION_REFERRER_KEY);
+  }
+
+  const now = Date.now();
+  currentPage = {
+    path: normalized,
+    activeMs: 0,
+    segmentStartedAt: document.visibilityState === "visible" ? now : null,
+    lastActivityAt: now,
+    maxScrollPct: computeScrollPct(),
+    viewFlushed: false,
+    isEntrySession,
+    isSecondPage,
+    entryPath,
+    referrerHost,
+    resourceOpens: 0,
+    outboundClicks: 0,
+    searchTerms: [],
+  };
+  scheduleIdlePause();
+}
+
+/** Increments resource preview opens on the active page (flushed on leave). */
+export function trackEngagementResourceOpen(): void {
+  if (!currentPage) return;
+  currentPage.resourceOpens = Math.min(50, currentPage.resourceOpens + 1);
+  recordInteraction();
+}
+
+/** Increments outbound clicks (e.g. Doxxmarks) on the active page. */
+export function trackEngagementOutboundClick(): void {
+  if (!currentPage) return;
+  currentPage.outboundClicks = Math.min(50, currentPage.outboundClicks + 1);
+  recordInteraction();
+}
+
+/** Records a committed search query on the active page (deduped, capped per flush). */
+export function trackEngagementSearch(rawQuery: string): void {
+  if (!currentPage) return;
+  const term = normalizeSearchTerm(rawQuery);
+  if (!term) return;
+  if (!currentPage.searchTerms.includes(term) && currentPage.searchTerms.length < MAX_SEARCH_TERMS_PER_FLUSH) {
+    currentPage.searchTerms.push(term);
+  }
+  recordInteraction();
+}

@@ -25,6 +25,7 @@ import {
   removeRecentSearch,
   saveRecentSearch,
 } from '@/lib/recent-searches';
+import { trackEngagementSearch } from '@/lib/engagement-tracker';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -117,6 +118,7 @@ function QuickSearch() {
     const trimmed = term.trim();
     if (!trimmed) return;
     setRecent(saveRecentSearch(trimmed));
+    trackEngagementSearch(trimmed);
     setOpen(false);
     setQuery('');
     if (pathname === '/resources') {

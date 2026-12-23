@@ -168,3 +168,64 @@ CREATE INDEX IF NOT EXISTS resource_daily_views_day_class_idx
 
 CREATE INDEX IF NOT EXISTS resource_ratings_file_id_idx
   ON resource_ratings (file_id);
+
+-- 6. Site-wide engagement daily rollups (send-on-leave beacon, kept indefinitely)
+CREATE TABLE IF NOT EXISTS site_daily_stats (
+  day TEXT PRIMARY KEY, -- 'YYYY-MM-DD' in IST
+  page_views INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  bounce_sessions INTEGER NOT NULL DEFAULT 0,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  scroll_pct_sum INTEGER NOT NULL DEFAULT 0,
+  scrolled_50_views INTEGER NOT NULL DEFAULT 0,
+  resource_opens INTEGER NOT NULL DEFAULT 0,
+  searches INTEGER NOT NULL DEFAULT 0,
+  outbound_clicks INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS page_daily_engagement (
+  day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
+  path TEXT NOT NULL,
+  section TEXT NOT NULL DEFAULT 'other',
+  page_views INTEGER NOT NULL DEFAULT 0,
+  entry_sessions INTEGER NOT NULL DEFAULT 0,
+  bounce_sessions INTEGER NOT NULL DEFAULT 0,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  scroll_pct_sum INTEGER NOT NULL DEFAULT 0,
+  scrolled_50_views INTEGER NOT NULL DEFAULT 0,
+  resource_opens INTEGER NOT NULL DEFAULT 0,
+  searches INTEGER NOT NULL DEFAULT 0,
+  outbound_clicks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, path)
+);
+
+CREATE TABLE IF NOT EXISTS site_daily_dimensions (
+  day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
+  dim_type TEXT NOT NULL CHECK (dim_type IN ('device', 'country', 'referrer', 'section')),
+  dim_value TEXT NOT NULL,
+  views INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, dim_type, dim_value)
+);
+
+CREATE TABLE IF NOT EXISTS search_daily_terms (
+  day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
+  term TEXT NOT NULL,
+  searches INTEGER NOT NULL DEFAULT 0,
+  last_searched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (day, term)
+);
+
+CREATE INDEX IF NOT EXISTS page_daily_engagement_day_views_idx
+  ON page_daily_engagement (day, page_views DESC);
+
+CREATE INDEX IF NOT EXISTS page_daily_engagement_day_active_idx
+  ON page_daily_engagement (day, active_ms DESC);
+
+CREATE INDEX IF NOT EXISTS site_daily_dimensions_day_type_views_idx
+  ON site_daily_dimensions (day, dim_type, views DESC);
+
+CREATE INDEX IF NOT EXISTS search_daily_terms_day_searches_idx
+  ON search_daily_terms (day, searches DESC);

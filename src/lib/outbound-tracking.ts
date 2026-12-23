@@ -1,4 +1,5 @@
 import { recordOutboundClick } from "./outbound-server";
+import { trackEngagementOutboundClick } from "./engagement-tracker";
 import type { DoxxmarksEntry } from "./doxxmarks";
 
 // ---------------------------------------------------------------------
@@ -24,6 +25,7 @@ export type DoxxmarksClickContext = {
  * navigation, which is already under way in the new tab. */
 export function recordDoxxmarksClick(entry: DoxxmarksEntry, context: DoxxmarksClickContext = {}): void {
   if (typeof window === "undefined") return;
+  trackEngagementOutboundClick();
 
   const key = `${SESSION_KEY_PREFIX}doxxmarks:${entry}:${context.classSlug ?? "-"}`;
   try {

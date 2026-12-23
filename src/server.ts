@@ -2,6 +2,8 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { runWithDbEnv } from "./lib/db";
+import { BEACON_ENDPOINT } from "./lib/engagement-metrics";
+import { handleEngagementBeacon } from "./lib/engagement-server";
 import { renderErrorPage } from "./lib/error-page";
 import { resolveShortRedirect } from "./lib/redirects";
 
@@ -160,6 +162,10 @@ export default {
         status: 302,
         headers: { location: shortLink, "cache-control": "public, max-age=300" },
       });
+    }
+
+    if (url.pathname === BEACON_ENDPOINT) {
+      return withSecurityHeaders(await handleEngagementBeacon(request, env), url.pathname);
     }
 
     try {

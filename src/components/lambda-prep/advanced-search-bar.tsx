@@ -31,6 +31,7 @@ import {
   saveRecentSearch,
 } from '@/lib/recent-searches';
 import { FILE_KIND_LABEL, type FileKind } from '@/lib/resources-data';
+import { trackEngagementSearch } from '@/lib/engagement-tracker';
 
 /** Deterministic thousands grouping: the panel also renders during SSR, so it
  *  can't depend on the runtime's default locale. */
@@ -167,6 +168,7 @@ export function AdvancedSearchBar({
   const pendingScrollRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
+  const lastTrackedTermRef = useRef<string>('');
   const listboxId = useId();
 
   const structuredFilterCount = countActiveStructuredFilters(filters);
@@ -191,9 +193,17 @@ export function AdvancedSearchBar({
   // so clicking directly into a result card still remembers the search.
   useEffect(() => {
     const trimmed = filters.query.trim();
-    if (trimmed.length < 2) return;
+    if (trimmed.length < 2) {
+      lastTrackedTermRef.current = '';
+      return;
+    }
     const timer = setTimeout(() => {
       setRecentSearches(prev => saveRecentSearch(trimmed, prev));
+      const key = trimmed.toLowerCase();
+      if (lastTrackedTermRef.current !== key) {
+        lastTrackedTermRef.current = key;
+        trackEngagementSearch(trimmed);
+      }
     }, 900);
     return () => clearTimeout(timer);
   }, [filters.query]);
@@ -251,11 +261,21 @@ export function AdvancedSearchBar({
     const trimmed = value.trim();
     if (trimmed.length >= 2) {
       setRecentSearches(prev => saveRecentSearch(trimmed, prev));
+      const key = trimmed.toLowerCase();
+      if (lastTrackedTermRef.current !== key) {
+        lastTrackedTermRef.current = key;
+        trackEngagementSearch(trimmed);
+      }
     }
   };
 
   const selectRecent = (value: string) => {
     setRecentSearches(prev => saveRecentSearch(value, prev));
+    const key = value.trim().toLowerCase();
+    if (key.length >= 2 && lastTrackedTermRef.current !== key) {
+      lastTrackedTermRef.current = key;
+      trackEngagementSearch(value);
+    }
     update({ query: value });
     setRecentOpen(false);
     setRecentsPinned(false);
