@@ -34,112 +34,98 @@ export const ADMIN_TONE_STYLES: Record<
   }
 > = {
   indigo: {
-    border: 'border-indigo-500/20 dark:border-indigo-400/20',
-    hoverBorder: 'hover:border-indigo-500/45 dark:hover:border-indigo-400/45',
-    surface:
-      'bg-gradient-to-br from-indigo-500/[0.06] via-card to-card dark:from-indigo-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-indigo-500/14 text-indigo-600 dark:bg-indigo-400/18 dark:text-indigo-300',
-    iconText: 'text-indigo-600 dark:text-indigo-400',
-    accentText: 'text-indigo-600 dark:text-indigo-300',
-    barBg: 'bg-gradient-to-r from-indigo-500 to-violet-500 dark:from-indigo-400 dark:to-violet-400',
-    ring: 'focus-visible:ring-indigo-500/40',
-    badge:
-      'border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:border-indigo-400/30 dark:bg-indigo-400/15 dark:text-indigo-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-primary/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--blue-soft)] text-primary',
+    iconText: 'text-primary',
+    accentText: 'text-primary',
+    barBg: 'bg-primary',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-primary/25 bg-[var(--blue-soft)] text-primary',
   },
   violet: {
-    border: 'border-violet-500/20 dark:border-violet-400/20',
-    hoverBorder: 'hover:border-violet-500/45 dark:hover:border-violet-400/45',
-    surface:
-      'bg-gradient-to-br from-violet-500/[0.06] via-card to-card dark:from-violet-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-violet-500/14 text-violet-600 dark:bg-violet-400/18 dark:text-violet-300',
-    iconText: 'text-violet-600 dark:text-violet-400',
-    accentText: 'text-violet-600 dark:text-violet-300',
-    barBg: 'bg-gradient-to-r from-violet-500 to-fuchsia-500 dark:from-violet-400 dark:to-fuchsia-400',
-    ring: 'focus-visible:ring-violet-500/40',
-    badge:
-      'border-violet-500/25 bg-violet-500/10 text-violet-700 dark:border-violet-400/30 dark:bg-violet-400/15 dark:text-violet-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-[var(--purple-ink)]/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--purple-soft)] text-[var(--purple-ink)]',
+    iconText: 'text-[var(--purple-ink)]',
+    accentText: 'text-[var(--purple-ink)]',
+    barBg: 'bg-[var(--purple-ink)]',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-[var(--purple-ink)]/25 bg-[var(--purple-soft)] text-[var(--purple-ink)]',
   },
   emerald: {
-    border: 'border-emerald-500/20 dark:border-emerald-400/20',
-    hoverBorder: 'hover:border-emerald-500/45 dark:hover:border-emerald-400/45',
-    surface:
-      'bg-gradient-to-br from-emerald-500/[0.06] via-card to-card dark:from-emerald-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-emerald-500/14 text-emerald-600 dark:bg-emerald-400/18 dark:text-emerald-300',
-    iconText: 'text-emerald-600 dark:text-emerald-400',
-    accentText: 'text-emerald-600 dark:text-emerald-300',
-    barBg: 'bg-gradient-to-r from-emerald-500 to-teal-500 dark:from-emerald-400 dark:to-teal-400',
-    ring: 'focus-visible:ring-emerald-500/40',
-    badge:
-      'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-[var(--green-ink)]/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--green-soft)] text-[var(--green-ink)]',
+    iconText: 'text-[var(--green-ink)]',
+    accentText: 'text-[var(--green-ink)]',
+    barBg: 'bg-[var(--green-ink)]',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-[var(--green-ink)]/25 bg-[var(--green-soft)] text-[var(--green-ink)]',
   },
   teal: {
-    border: 'border-teal-500/20 dark:border-teal-400/20',
-    hoverBorder: 'hover:border-teal-500/45 dark:hover:border-teal-400/45',
-    surface:
-      'bg-gradient-to-br from-teal-500/[0.06] via-card to-card dark:from-teal-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-teal-500/14 text-teal-600 dark:bg-teal-400/18 dark:text-teal-300',
-    iconText: 'text-teal-600 dark:text-teal-400',
-    accentText: 'text-teal-600 dark:text-teal-300',
-    barBg: 'bg-gradient-to-r from-teal-500 to-cyan-500 dark:from-teal-400 dark:to-cyan-400',
-    ring: 'focus-visible:ring-teal-500/40',
-    badge:
-      'border-teal-500/25 bg-teal-500/10 text-teal-700 dark:border-teal-400/30 dark:bg-teal-400/15 dark:text-teal-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-[var(--teal-ink)]/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--teal-soft)] text-[var(--teal-ink)]',
+    iconText: 'text-[var(--teal-ink)]',
+    accentText: 'text-[var(--teal-ink)]',
+    barBg: 'bg-[var(--teal-ink)]',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-[var(--teal-ink)]/25 bg-[var(--teal-soft)] text-[var(--teal-ink)]',
   },
   amber: {
-    border: 'border-amber-500/25 dark:border-amber-400/22',
-    hoverBorder: 'hover:border-amber-500/50 dark:hover:border-amber-400/50',
-    surface:
-      'bg-gradient-to-br from-amber-500/[0.07] via-card to-card dark:from-amber-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-amber-500/14 text-amber-600 dark:bg-amber-400/18 dark:text-amber-300',
-    iconText: 'text-amber-600 dark:text-amber-400',
-    accentText: 'text-amber-600 dark:text-amber-300',
-    barBg: 'bg-gradient-to-r from-amber-500 to-orange-500 dark:from-amber-400 dark:to-orange-400',
-    ring: 'focus-visible:ring-amber-500/40',
-    badge:
-      'border-amber-500/30 bg-amber-500/12 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-[var(--amber-ink)]/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--amber-soft)] text-[var(--amber-ink)]',
+    iconText: 'text-[var(--amber-ink)]',
+    accentText: 'text-[var(--amber-ink)]',
+    barBg: 'bg-[var(--amber-ink)]',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-[var(--amber-ink)]/25 bg-[var(--amber-soft)] text-[var(--amber-ink)]',
   },
   rose: {
-    border: 'border-rose-500/20 dark:border-rose-400/20',
-    hoverBorder: 'hover:border-rose-500/45 dark:hover:border-rose-400/45',
-    surface:
-      'bg-gradient-to-br from-rose-500/[0.06] via-card to-card dark:from-rose-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-rose-500/14 text-rose-600 dark:bg-rose-400/18 dark:text-rose-300',
-    iconText: 'text-rose-600 dark:text-rose-400',
-    accentText: 'text-rose-600 dark:text-rose-300',
-    barBg: 'bg-gradient-to-r from-rose-500 to-pink-500 dark:from-rose-400 dark:to-pink-400',
-    ring: 'focus-visible:ring-rose-500/40',
-    badge:
-      'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:border-rose-400/30 dark:bg-rose-400/15 dark:text-rose-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-[var(--rose-ink)]/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--rose-soft)] text-[var(--rose-ink)]',
+    iconText: 'text-[var(--rose-ink)]',
+    accentText: 'text-[var(--rose-ink)]',
+    barBg: 'bg-[var(--rose-ink)]',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-[var(--rose-ink)]/25 bg-[var(--rose-soft)] text-[var(--rose-ink)]',
   },
   sky: {
-    border: 'border-sky-500/20 dark:border-sky-400/20',
-    hoverBorder: 'hover:border-sky-500/45 dark:hover:border-sky-400/45',
-    surface:
-      'bg-gradient-to-br from-sky-500/[0.06] via-card to-card dark:from-sky-400/[0.08] dark:via-card dark:to-card',
-    iconBg: 'bg-sky-500/14 text-sky-600 dark:bg-sky-400/18 dark:text-sky-300',
-    iconText: 'text-sky-600 dark:text-sky-400',
-    accentText: 'text-sky-600 dark:text-sky-300',
-    barBg: 'bg-gradient-to-r from-sky-500 to-indigo-500 dark:from-sky-400 dark:to-indigo-400',
-    ring: 'focus-visible:ring-sky-500/40',
-    badge:
-      'border-sky-500/25 bg-sky-500/10 text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300',
+    border: 'border-border',
+    hoverBorder: 'hover:border-primary/45',
+    surface: 'bg-card',
+    iconBg: 'bg-[var(--blue-soft)] text-primary',
+    iconText: 'text-primary',
+    accentText: 'text-primary',
+    barBg: 'bg-primary',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-primary/25 bg-[var(--blue-soft)] text-primary',
   },
   neutral: {
-    border: 'border-border/80',
+    border: 'border-border',
     hoverBorder: 'hover:border-primary/35',
     surface: 'bg-card',
-    iconBg: 'bg-muted text-muted-foreground',
+    iconBg: 'bg-secondary text-muted-foreground',
     iconText: 'text-muted-foreground',
     accentText: 'text-foreground',
     barBg: 'bg-primary',
-    ring: 'focus-visible:ring-primary/40',
-    badge: 'border-border bg-muted/70 text-muted-foreground',
+    ring: 'focus-visible:ring-primary/35',
+    badge: 'border-border bg-secondary text-muted-foreground',
   },
 };
 
-/** Curvy, single-elevation panel surface shared across every Admin Panel view. */
+/** Clean panel surface matching Lambda Prep's native card styling. */
 export function AdminPanel({
-  tone = 'neutral',
+  tone: _tone = 'neutral',
   className,
   children,
 }: {
@@ -147,12 +133,10 @@ export function AdminPanel({
   className?: string;
   children: ReactNode;
 }) {
-  const styles = ADMIN_TONE_STYLES[tone];
   return (
     <section
       className={cn(
-        'rounded-3xl border bg-card p-6 shadow-sm transition-colors duration-200',
-        styles.border,
+        'rounded-2xl border border-border bg-card p-5 sm:p-6',
         className,
       )}
     >
@@ -161,7 +145,7 @@ export function AdminPanel({
   );
 }
 
-/** Curvy frosted Recharts tooltip with crisp tabular figures. */
+/** Crisp solid Recharts tooltip (avoids backdrop-blur compositing lag). */
 export function AdminChartTooltip({
   active,
   payload,
@@ -189,13 +173,13 @@ export function AdminChartTooltip({
       : '';
 
   return (
-    <div className="min-w-[180px] rounded-2xl border border-indigo-500/20 bg-background/95 px-4 py-3 text-sm shadow-xl backdrop-blur-md">
+    <div className="min-w-[176px] rounded-xl border border-border bg-popover px-3.5 py-2.5 text-sm shadow-md">
       {formattedLabel && (
-        <p className="mb-2 border-b border-border/60 pb-1.5 text-xs font-semibold text-foreground">
+        <p className="mb-1.5 border-b border-border pb-1.5 text-xs font-semibold text-foreground">
           {formattedLabel}
         </p>
       )}
-      <ul className="space-y-1.5">
+      <ul className="space-y-1">
         {payload.map((entry, idx) => {
           const raw = typeof entry.value === 'number' ? entry.value : Number(entry.value ?? 0);
           const name = String(entry.name ?? entry.dataKey ?? 'Value');
@@ -208,8 +192,8 @@ export function AdminChartTooltip({
             <li key={`${entry.dataKey ?? idx}`} className="flex items-center justify-between gap-4">
               <span className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: entry.color ?? '#6366f1' }}
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: entry.color ?? 'var(--primary)' }}
                   aria-hidden="true"
                 />
                 {name}
@@ -251,7 +235,7 @@ export function ResourceDeltaBadge({
     return (
       <span
         className={cn(
-          'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/30 bg-emerald-500/12 font-mono font-semibold tabular-nums text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-400/15 dark:text-emerald-300',
+          'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--green-ink)]/25 bg-[var(--green-soft)] font-mono font-semibold tabular-nums text-[var(--green-ink)]',
           sizeClass,
           className,
         )}
@@ -268,7 +252,7 @@ export function ResourceDeltaBadge({
     return (
       <span
         className={cn(
-          'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-rose-500/30 bg-rose-500/12 font-mono font-semibold tabular-nums text-rose-700 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-300',
+          'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--rose-ink)]/25 bg-[var(--rose-soft)] font-mono font-semibold tabular-nums text-[var(--rose-ink)]',
           sizeClass,
           className,
         )}
@@ -284,7 +268,7 @@ export function ResourceDeltaBadge({
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-border/80 bg-muted/70 font-mono font-medium tabular-nums text-muted-foreground',
+        'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-border bg-secondary font-mono font-medium tabular-nums text-muted-foreground',
         sizeClass,
         className,
       )}
@@ -330,9 +314,9 @@ export function CopyButton({
       title={copied ? copiedLabel : label}
       aria-label={copied ? copiedLabel : label}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-background/80 text-xs font-medium text-muted-foreground transition-colors hover:border-indigo-500/40 hover:bg-indigo-500/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40',
+        'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-[var(--blue-soft)] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35',
         iconOnly ? 'h-8 w-8' : 'h-9 px-3',
-        copied && 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+        copied && 'border-[var(--green-ink)]/30 bg-[var(--green-soft)] text-[var(--green-ink)]',
         className,
       )}
     >
@@ -390,7 +374,7 @@ export function ExportCsvButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-500/25 bg-indigo-500/[0.06] px-3 text-xs font-semibold text-indigo-700 transition-colors hover:border-indigo-500/45 hover:bg-indigo-500/12 disabled:opacity-45 dark:border-indigo-400/25 dark:bg-indigo-400/10 dark:text-indigo-300 dark:hover:border-indigo-400/45',
+        'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-secondary px-3 text-xs font-semibold text-foreground transition-colors hover:border-primary/40 hover:bg-[var(--blue-soft)] hover:text-primary disabled:opacity-45',
         className,
       )}
     >

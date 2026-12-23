@@ -613,11 +613,11 @@ function AdminPage() {
       <div className="flex min-h-[72vh] items-center justify-center px-4 py-12">
         <form
           onSubmit={handleUnlock}
-          className="w-full max-w-md space-y-6 rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-indigo-500/[0.06] via-card to-violet-500/[0.05] p-8 shadow-xl"
+          className="w-full max-w-md space-y-6 rounded-2xl border border-border bg-card p-8 shadow-sm"
         >
           <div className="flex items-center gap-4">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/14 text-indigo-600 shadow-xs dark:bg-indigo-400/20 dark:text-indigo-300">
-              <Lock size={22} />
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">
+              <Lock size={21} />
             </span>
             <div>
               <h1 className="text-2xl font-bold leading-tight text-foreground">Admin access</h1>
@@ -650,7 +650,7 @@ function AdminPage() {
           <Button
             type="submit"
             disabled={loading}
-            className="h-12 w-full rounded-2xl bg-indigo-600 text-sm font-semibold text-white shadow-sm transition-all hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+            className="h-12 w-full rounded-xl bg-primary text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
           >
             {loading ? (
               <span className="inline-flex items-center gap-2">
@@ -739,15 +739,15 @@ function AdminPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-[1580px] flex-col gap-6 px-4 py-6 lg:flex-row lg:items-start lg:gap-7 lg:py-8">
-      {/* Persistent Curvy Desktop Sidebar */}
-      <aside className="hidden lg:sticky lg:top-6 lg:flex lg:w-[272px] lg:shrink-0 lg:flex-col lg:rounded-3xl lg:border lg:border-indigo-500/20 lg:bg-card lg:p-4 lg:shadow-sm dark:lg:border-indigo-400/20">
-        <div className="mb-5 flex items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-indigo-500/[0.08] to-violet-500/[0.06] px-3 py-3 dark:from-indigo-400/12 dark:to-violet-400/10">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm dark:bg-indigo-500">
-              <LayoutDashboard size={19} />
+      {/* Persistent Clean Desktop Sidebar */}
+      <aside className="hidden lg:sticky lg:top-6 lg:flex lg:w-[264px] lg:shrink-0 lg:flex-col lg:rounded-2xl lg:border lg:border-border lg:bg-card lg:p-4">
+        <div className="mb-5 flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/60 px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              <LayoutDashboard size={18} />
             </span>
             <div className="min-w-0">
-              <p className="truncate text-base font-bold text-foreground">Admin Panel</p>
+              <p className="truncate text-[15px] font-bold text-foreground">Admin Panel</p>
               <p className="truncate text-xs text-muted-foreground">
                 {result?.configured ? result.trackedHost : 'Lambda Prep'}
               </p>
@@ -759,9 +759,9 @@ function AdminPage() {
             onClick={handleLock}
             title="Lock admin panel (sign out)"
             aria-label="Lock admin panel"
-            className="h-9 w-9 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-300"
+            className="h-8 w-8 shrink-0 rounded-lg text-muted-foreground transition-colors hover:bg-[var(--rose-soft)] hover:text-[var(--rose-ink)]"
           >
-            <Lock size={17} />
+            <Lock size={16} />
           </Button>
         </div>
 
@@ -781,10 +781,10 @@ function AdminPage() {
                     type="button"
                     onClick={() => selectNav(key)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left text-[15px] font-medium transition-all ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-[15px] font-medium transition-colors ${
                       isActive
-                        ? `${styles.border} ${styles.surface} font-semibold ${styles.accentText} shadow-xs`
-                        : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                        ? 'border-primary/25 bg-[var(--blue-soft)] font-semibold text-primary'
+                        : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground'
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-3">
@@ -819,10 +819,10 @@ function AdminPage() {
 
       {/* Mobile horizontal navigation */}
       <div className="flex flex-col gap-3 lg:hidden">
-        <div className="flex items-center justify-between gap-2 rounded-2xl border border-indigo-500/20 bg-card px-4 py-2.5 shadow-xs">
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white dark:bg-indigo-500">
-              <LayoutDashboard size={18} />
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              <LayoutDashboard size={17} />
             </span>
             <span className="text-base font-bold text-foreground">Admin Panel</span>
           </div>
@@ -832,15 +832,14 @@ function AdminPage() {
             onClick={handleLock}
             title="Lock admin panel (sign out)"
             aria-label="Lock admin panel"
-            className="h-9 w-9 shrink-0 rounded-full text-muted-foreground hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-300"
+            className="h-8 w-8 shrink-0 rounded-lg text-muted-foreground transition-colors hover:bg-[var(--rose-soft)] hover:text-[var(--rose-ink)]"
           >
-            <Lock size={17} />
+            <Lock size={16} />
           </Button>
         </div>
         <nav className="flex gap-2 overflow-x-auto pb-1" aria-label="Admin navigation">
           {NAV_GROUPS.flatMap((g) => g.keys).map((key) => {
             const item = NAV_META[key];
-            const styles = ADMIN_TONE_STYLES[item.tone];
             const isActive = activeKey === key;
             return (
               <button
@@ -848,10 +847,10 @@ function AdminPage() {
                 type="button"
                 onClick={() => selectNav(key)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium transition-all ${
+                className={`inline-flex shrink-0 items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors ${
                   isActive
-                    ? `${styles.border} ${styles.surface} font-semibold ${styles.accentText}`
-                    : 'border-border/60 bg-card text-muted-foreground hover:text-foreground'
+                    ? 'border-primary/25 bg-[var(--blue-soft)] font-semibold text-primary'
+                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
                 }`}
               >
                 {item.icon}
@@ -865,11 +864,11 @@ function AdminPage() {
       {/* Main Workspace Pane */}
       <main className="min-w-0 flex-1 space-y-6">
         <header
-          className={`flex flex-wrap items-center justify-between gap-4 rounded-3xl border px-6 py-5 shadow-sm ${activeToneStyles.border} ${activeToneStyles.surface}`}
+          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-card px-6 py-4"
         >
-          <div className="flex min-w-0 items-center gap-4">
+          <div className="flex min-w-0 items-center gap-3.5">
             <span
-              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${activeToneStyles.iconBg}`}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${activeToneStyles.iconBg}`}
             >
               {activeMeta.icon}
             </span>
@@ -884,7 +883,7 @@ function AdminPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             {activeKey === 'analytics' && (
               <div
-                className="inline-flex items-center rounded-2xl border border-violet-500/25 bg-background/70 p-1 backdrop-blur-sm"
+                className="inline-flex items-center rounded-xl border border-border bg-muted p-1"
                 role="group"
                 aria-label="Analytics view mode"
               >
@@ -899,9 +898,9 @@ function AdminPage() {
                     type="button"
                     onClick={() => setAnalyticsMode(key)}
                     aria-pressed={analyticsMode === key}
-                    className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-sm font-semibold transition-all ${
+                    className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-sm font-semibold transition-colors ${
                       analyticsMode === key
-                        ? 'bg-violet-600 text-white shadow-sm dark:bg-violet-500'
+                        ? 'bg-card text-primary shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -2094,7 +2093,7 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
         : workflowConclusionLabel(run.status, run.conclusion);
 
   return (
-    <div className="rounded-3xl border border-violet-500/20 bg-gradient-to-br from-violet-500/[0.06] via-card to-card p-6 shadow-sm dark:border-violet-400/20 dark:from-violet-400/[0.08]">
+    <div className="rounded-2xl border border-border bg-card p-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
           <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
@@ -2325,20 +2324,20 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
 
       {showConfirm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
           onClick={() => setShowConfirm(false)}
           role="presentation"
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-3xl border border-violet-500/25 bg-background shadow-2xl"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="Confirm dataset update"
           >
-            <div className="border-b border-violet-500/15 bg-gradient-to-r from-violet-500/[0.1] to-indigo-500/[0.06] px-6 py-5">
+            <div className="border-b border-border bg-muted/50 px-6 py-5">
               <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
-                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+                <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
                   <GitCommit size={18} />
                 </span>
                 Update resource datasets?
@@ -3006,20 +3005,20 @@ function ManageResourcesCard() {
 
       {folderModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
           onClick={() => !folderCreating && setFolderModalOpen(false)}
           role="presentation"
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-3xl border border-emerald-500/25 bg-background shadow-2xl"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="New folder"
           >
-            <div className="border-b border-emerald-500/15 bg-gradient-to-r from-emerald-500/[0.1] to-teal-500/[0.06] px-6 py-5">
+            <div className="border-b border-border bg-muted/50 px-6 py-5">
               <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
-                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.emerald.iconBg}`}>
+                <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.emerald.iconBg}`}>
                   <FolderPlus size={18} />
                 </span>
                 New folder
@@ -3066,20 +3065,20 @@ function ManageResourcesCard() {
 
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
           onClick={() => !deleting && setDeleteTarget(null)}
           role="presentation"
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-3xl border border-rose-500/25 bg-background shadow-2xl"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="Confirm delete"
           >
-            <div className="border-b border-rose-500/15 bg-gradient-to-r from-rose-500/[0.1] to-pink-500/[0.06] px-6 py-5">
+            <div className="border-b border-border bg-muted/50 px-6 py-5">
               <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
-                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
+                <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
                   <Trash2 size={18} />
                 </span>
                 Delete this file?
@@ -3257,7 +3256,7 @@ function ResourceStatsCard({
                   key={key}
                   type="button"
                   onClick={() => setOpenTab(key)}
-                  className={`group flex flex-col items-start rounded-3xl border p-5 text-left transition-all hover:-translate-y-0.5 hover:shadow-md ${s.border} ${s.hoverBorder} ${s.surface}`}
+                  className={`group flex flex-col items-start rounded-2xl border p-5 text-left transition-colors hover:bg-muted/35 ${s.border} ${s.hoverBorder} ${s.surface}`}
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <span className={`flex h-11 w-11 items-center justify-center rounded-2xl ${s.iconBg}`}>
@@ -3726,21 +3725,21 @@ function StatsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
       onClick={onClose}
       role="presentation"
     >
       <div
-        className={`flex max-h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border bg-background shadow-2xl ${toneStyles.border}`}
+        className="flex max-h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={tabMeta.label}
       >
-        {/* Tinted curvy modal header */}
-        <div className={`flex flex-wrap items-center justify-between gap-3 border-b px-6 py-5 ${toneStyles.border} ${toneStyles.surface}`}>
+        {/* Clean modal header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/50 px-6 py-5">
           <div className="flex items-center gap-3">
-            <span className={`flex h-11 w-11 items-center justify-center rounded-2xl ${toneStyles.iconBg}`}>
+            <span className={`flex h-10 w-10 items-center justify-center rounded-xl ${toneStyles.iconBg}`}>
               <Icon size={20} />
             </span>
             <div>
@@ -3797,7 +3796,7 @@ function StatsModal({
             ) : (
               <div className="overflow-hidden rounded-2xl border border-border/80">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                  <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={ratingSort} onSort={sortRatings} />
                       <TableHead>Drive link</TableHead>
@@ -3844,7 +3843,7 @@ function StatsModal({
             ) : (
               <div className="overflow-hidden rounded-2xl border border-border/80">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                  <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={commentSort} onSort={sortComments} />
                       <TableHead>Drive link</TableHead>
@@ -3887,7 +3886,7 @@ function StatsModal({
             ) : (
               <div className="overflow-hidden rounded-2xl border border-border/80">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                  <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={viewSort} onSort={sortViews} />
                       <TableHead>Drive link</TableHead>
@@ -3939,7 +3938,7 @@ function StatsModal({
             ) : (
               <div className="overflow-hidden rounded-2xl border border-border/80">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                  <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={timeSort} onSort={sortTime} />
                       <TableHead>Drive link</TableHead>
@@ -3995,7 +3994,7 @@ function StatsModal({
             ) : (
               <div className="overflow-hidden rounded-2xl border border-border/80">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-muted/70 backdrop-blur-sm">
+                  <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={shareSort} onSort={sortShares} />
                       <TableHead>Drive link</TableHead>

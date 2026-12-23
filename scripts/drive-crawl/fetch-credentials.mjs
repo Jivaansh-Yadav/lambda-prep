@@ -2,18 +2,19 @@
 // Writes scripts/drive-crawl/service-account.json for the Drive crawl.
 //
 // The service-account key is not a repository secret of its own: it lives in
-// Neon (`drive_integration.service_account_json`), which is where the running
-// app reads it from too. Keeping one copy means a rotated key cannot leave the
-// crawl authenticating with a stale one — the failure mode that looks
-// like "Permission denied on the service".
+// Cloudflare D1 (`drive_integration.service_account_json`, id = 1), which is
+// where the running app reads it from too. Keeping one copy means a rotated key
+// cannot leave the crawl authenticating with a stale one — the failure mode
+// that looks like "Permission denied on the service".
 //
 // Credential sources, in order:
-//   1. DATABASE_URL (or NEON_DATABASE_URL) -> query Neon (see neon-config.mjs).
-//   2. SERVICE_ACCOUNT -> raw key JSON, kept as a fallback for a runner that
-//      has no database access.
+//   1. CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_D1_API_TOKEN (+ optional
+//      CLOUDFLARE_D1_DATABASE_ID, auto-read from wrangler.toml) -> query D1.
+//   2. DATABASE_URL (or NEON_DATABASE_URL) -> legacy Neon fallback.
+//   3. SERVICE_ACCOUNT -> raw key JSON fallback for a runner with no DB access.
 //
 // Usage:
-//   DATABASE_URL=postgres://... node scripts/drive-crawl/fetch-credentials.mjs
+//   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_D1_API_TOKEN=... node scripts/drive-crawl/fetch-credentials.mjs
 //   SERVICE_ACCOUNT="$(cat key.json)" node scripts/drive-crawl/fetch-credentials.mjs
 //
 // Never prints key material; prints only the client_email it will crawl as.
@@ -21,6 +22,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { getDriveServiceAccountFromD1, hasD1Config } from "./d1-config.mjs";
 import { databaseUrl, getDriveServiceAccount } from "./neon-config.mjs";
 
 const OUT = path.resolve(process.cwd(), "scripts/drive-crawl/service-account.json");
@@ -45,9 +47,12 @@ async function main() {
 
   let key;
   let source;
-  if (connectionString) {
+  if (hasD1Config()) {
+    key = validate(await getDriveServiceAccountFromD1(), "Cloudflare D1 drive_integration");
+    source = "Cloudflare D1 drive_integration";
+  } else if (connectionString) {
     key = await getDriveServiceAccount();
-    source = "Neon drive_integration";
+    source = "Neon drive_integration (legacy)";
   } else if (inlineKey.trim()) {
     let parsed;
     try {
@@ -59,8 +64,8 @@ async function main() {
     source = "SERVICE_ACCOUNT env";
   } else {
     fail(
-      "No credentials. Set DATABASE_URL (preferred — the key is read from Neon's " +
-        "drive_integration row) or SERVICE_ACCOUNT with the raw key JSON.",
+      "No credentials. Set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_D1_API_TOKEN " +
+        "(preferred — reads from D1's drive_integration row), or SERVICE_ACCOUNT with the raw key JSON.",
     );
   }
 

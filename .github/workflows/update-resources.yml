@@ -60,12 +60,15 @@ jobs:
 
       - name: "[Setup] Fetch Google Drive credentials"
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           SERVICE_ACCOUNT: ${{ secrets.SERVICE_ACCOUNT }}
         run: |
-          # The service-account key lives in Neon (drive_integration), the same
-          # row the app reads at runtime, so the crawl never holds a second copy
-          # that can go stale after a key rotation. SERVICE_ACCOUNT is only a
+          # The service-account key lives in Cloudflare D1 (drive_integration, id = 1),
+          # the same row the app reads at runtime, so the crawl never holds a second
+          # copy that can go stale after a key rotation. CLOUDFLARE_D1_DATABASE_ID
+          # is auto-read from wrangler.toml if left blank, and SERVICE_ACCOUNT is a
           # fallback for a runner without database access.
           #
           # googleapis falls back to anonymous Application Default Credentials

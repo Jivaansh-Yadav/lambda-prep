@@ -18,7 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { memo, type ReactNode, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -63,17 +63,18 @@ import {
   downloadCsv,
 } from './admin-ui';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
+import type { MergedPageRow } from '@/lib/analytics-merge';
 import { DetailedPagesMatrix, SummaryTopPagesTable } from './pages-matrix';
 
 export type AnalyticsDashboardMode = 'summary' | 'detailed';
 
 const DEVICE_COLORS: Record<string, string> = {
-  mobile: '#6366f1',
-  desktop: '#10b981',
-  tablet: '#f59e0b',
+  mobile: '#3b66f5',
+  desktop: '#228b5d',
+  tablet: '#c98a1c',
 };
 
-const PALETTE = ['#6366f1', '#14b8a6', '#f59e0b', '#0ea5e9', '#a855f7', '#f43f5e'];
+const PALETTE = ['#3b66f5', '#228b5d', '#7c4dcc', '#c98a1c', '#1e8a8a', '#c94a58'];
 const D1_DAILY_WRITE_LIMIT = 100_000;
 
 function capitalize(value: string): string {
@@ -81,7 +82,7 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-function MetricTile({
+const MetricTile = memo(function MetricTile({
   label,
   value,
   sublabel,
@@ -101,12 +102,12 @@ function MetricTile({
   const styles = ADMIN_TONE_STYLES[tone];
   return (
     <div
-      className={`rounded-3xl border p-5 shadow-sm transition-all duration-200 hover:shadow-md ${styles.border} ${styles.hoverBorder} ${styles.surface}`}
+      className={`rounded-2xl border p-5 ${styles.border} ${styles.surface}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-3">
           <span
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${styles.iconBg}`}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${styles.iconBg}`}
           >
             {icon}
           </span>
@@ -120,9 +121,9 @@ function MetricTile({
       <p className="mt-1.5 truncate text-xs text-muted-foreground">{sublabel}</p>
     </div>
   );
-}
+});
 
-function MiniStatTile({
+const MiniStatTile = memo(function MiniStatTile({
   label,
   value,
   hint,
@@ -135,13 +136,13 @@ function MiniStatTile({
 }) {
   const styles = ADMIN_TONE_STYLES[tone];
   return (
-    <div className={`rounded-2xl border p-4 ${styles.border} ${styles.surface}`}>
+    <div className={`rounded-xl border p-4 ${styles.border} ${styles.surface}`}>
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-foreground">{value}</p>
+      <p className={`mt-1.5 font-mono text-xl font-bold tabular-nums ${styles.accentText}`}>{value}</p>
       {hint && <p className="mt-1 truncate text-[11px] text-muted-foreground">{hint}</p>}
     </div>
   );
-}
+});
 
 function describeSourceGap(
   primary: number,
@@ -201,7 +202,7 @@ function formatSignedDelta(a: number, b: number): string {
   return diff > 0 ? `+${diff.toLocaleString()}` : `−${Math.abs(diff).toLocaleString()}`;
 }
 
-function SourceComparisonPanel({
+const SourceComparisonPanel = memo(function SourceComparisonPanel({
   rangeLabel,
   hasTraffic,
   hasRum,
@@ -334,7 +335,7 @@ function SourceComparisonPanel({
     <AdminPanel tone="violet" className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+          <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
             <GitCompareArrows size={19} />
           </span>
           <div>
@@ -375,12 +376,12 @@ function SourceComparisonPanel({
           return (
             <div
               key={card.key}
-              className={`flex flex-col justify-between rounded-3xl border p-5 ${styles.border} ${styles.surface}`}
+              className="flex flex-col justify-between rounded-xl border border-border bg-background p-5"
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${styles.iconBg}`}>
+                    <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${styles.iconBg}`}>
                       {card.icon}
                     </span>
                     <div>
@@ -389,17 +390,17 @@ function SourceComparisonPanel({
                     </div>
                   </div>
                   <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                       card.active
                         ? styles.badge
-                        : 'border-border bg-muted/60 text-muted-foreground'
+                        : 'border-border bg-muted text-muted-foreground'
                     }`}
                   >
                     {card.active ? 'Live' : 'No data'}
                   </span>
                 </div>
 
-                <div className="mt-4 grid grid-cols-2 gap-3 rounded-2xl border border-border/60 bg-background/70 p-3.5">
+                <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/40 p-3.5">
                   <div>
                     <p className="text-[11px] font-medium text-muted-foreground">{card.primaryLabel}</p>
                     <p className={`mt-1 font-mono text-2xl font-bold tabular-nums ${styles.accentText}`}>
@@ -430,30 +431,30 @@ function SourceComparisonPanel({
 
       {/* Paired visual comparison + delta diagnosis table */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-5">
-        <div className="rounded-2xl border border-border/70 bg-background/60 p-4 xl:col-span-2">
+        <div className="rounded-xl border border-border bg-background p-4 xl:col-span-2">
           <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Side-by-side volume
           </p>
           <div className="h-52">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" debounce={120}>
               <BarChart data={comparisonChart} margin={{ top: 6, right: 10, left: 0, bottom: 2 }}>
-                <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/40" />
+                <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
                 <XAxis dataKey="metric" tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                 <Tooltip content={<AdminChartTooltip />} />
                 <Legend wrapperStyle={{ fontSize: 12 }} iconType="circle" />
-                <Bar dataKey="d1" name="D1 In-site" fill="#10b981" radius={[8, 8, 0, 0]} maxBarSize={32} />
-                <Bar dataKey="rum" name="CF RUM" fill="#8b5cf6" radius={[8, 8, 0, 0]} maxBarSize={32} />
-                <Bar dataKey="edge" name="CF Edge" fill="#6366f1" radius={[8, 8, 0, 0]} maxBarSize={32} />
+                <Bar dataKey="d1" name="D1 In-site" fill="#228b5d" radius={[6, 6, 0, 0]} maxBarSize={32} isAnimationActive={false} />
+                <Bar dataKey="rum" name="CF RUM" fill="#7c4dcc" radius={[6, 6, 0, 0]} maxBarSize={32} isAnimationActive={false} />
+                <Bar dataKey="edge" name="CF Edge" fill="#3b66f5" radius={[6, 6, 0, 0]} maxBarSize={32} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-2xl border border-border/70 bg-background/60 xl:col-span-3">
+        <div className="overflow-x-auto rounded-xl border border-border bg-background xl:col-span-3">
           <Table>
             <TableHeader>
-              <TableRow className="bg-muted/40 hover:bg-muted/40">
+              <TableRow className="bg-muted hover:bg-muted">
                 <TableHead className="px-4 py-2.5 text-xs font-semibold">Comparison</TableHead>
                 <TableHead className="px-3 py-2.5 text-right text-xs font-semibold">Diff</TableHead>
                 <TableHead className="px-3 py-2.5 text-right text-xs font-semibold">Ratio</TableHead>
@@ -478,7 +479,7 @@ function SourceComparisonPanel({
                   <TableCell className="px-4 py-3">
                     {row.diagnosis ? (
                       <div className="space-y-1">
-                        <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${ADMIN_TONE_STYLES[row.diagnosis.tone].badge}`}>
+                        <span className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold ${ADMIN_TONE_STYLES[row.diagnosis.tone].badge}`}>
                           {row.diagnosis.label}
                         </span>
                         <p className="text-xs text-muted-foreground">{row.diagnosis.detail}</p>
@@ -495,9 +496,9 @@ function SourceComparisonPanel({
       </div>
     </AdminPanel>
   );
-}
+});
 
-function MergedDimensionBars({
+const MergedDimensionBars = memo(function MergedDimensionBars({
   title,
   items,
   order,
@@ -556,7 +557,7 @@ function MergedDimensionBars({
                     <span className="opacity-70"> · {row.sharePct.toFixed(0)}%</span>
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-secondary" aria-hidden="true">
                   <div
                     className={`h-full rounded-full ${styles.barBg}`}
                     style={{ width: `${widthPct}%` }}
@@ -569,9 +570,9 @@ function MergedDimensionBars({
       )}
     </div>
   );
-}
+});
 
-function BrowserMiniBars({
+const BrowserMiniBars = memo(function BrowserMiniBars({
   items,
   order,
 }: {
@@ -611,7 +612,7 @@ function BrowserMiniBars({
                     <span className="opacity-70"> · {pct}%</span>
                   </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-secondary" aria-hidden="true">
                   <div
                     className={`h-full rounded-full ${ADMIN_TONE_STYLES.emerald.barBg}`}
                     style={{ width: `${Math.max(4, Math.round((b.visits / max) * 100))}%` }}
@@ -624,7 +625,144 @@ function BrowserMiniBars({
       )}
     </div>
   );
-}
+});
+
+/** Isolated leaf component so route search/filter typing never re-renders charts. */
+const PagesMatrixPanel = memo(function PagesMatrixPanel({
+  pages,
+  rangeLabel,
+}: {
+  pages: MergedPageRow[];
+  rangeLabel: string;
+}) {
+  const [routeSearch, setRouteSearch] = useState('');
+  const [sectionFilter, setSectionFilter] = useState('all');
+
+  return (
+    <AdminPanel tone="neutral">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+            <BarChart3 size={18} className="text-primary" />
+            All pages matrix — {rangeLabel}
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Complete outer join of Cloudflare RUM paths and D1 daily engagement rollups. Click any header to sort.
+          </p>
+        </div>
+        <AdminCardInfo title="All pages matrix">
+          <AdminInfoNote lead="Every recorded route across both sources.">
+            Includes quick engagement filters, click-to-copy paths, and one-click CSV export.
+          </AdminInfoNote>
+        </AdminCardInfo>
+      </div>
+      <DetailedPagesMatrix
+        pages={pages}
+        searchQuery={routeSearch}
+        onSearchQueryChange={setRouteSearch}
+        sectionFilter={sectionFilter}
+        onSectionFilterChange={setSectionFilter}
+      />
+    </AdminPanel>
+  );
+});
+
+/** Isolated leaf component so search-term filtering never re-renders charts. */
+const SearchQueriesPanel = memo(function SearchQueriesPanel({
+  searchTerms,
+  rangeLabel,
+}: {
+  searchTerms: Array<{ term: string; searches: number; sharePct: number; lastSearchedAt: string }>;
+  rangeLabel: string;
+}) {
+  const [searchTermQuery, setSearchTermQuery] = useState('');
+
+  const filteredSearchTerms = useMemo(() => {
+    const q = searchTermQuery.trim().toLowerCase();
+    if (!q) return searchTerms;
+    return searchTerms.filter((t) => t.term.toLowerCase().includes(q));
+  }, [searchTerms, searchTermQuery]);
+
+  function exportSearchTermsCsv() {
+    downloadCsv(
+      `lambda-prep-search-terms-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
+      ['Query', 'Searches', 'Share %', 'Last searched'],
+      filteredSearchTerms.map((t) => [t.term, t.searches, t.sharePct, t.lastSearchedAt]),
+    );
+  }
+
+  return (
+    <AdminPanel tone="amber">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+            <SearchIcon size={17} className="text-[var(--amber-ink)]" />
+            All search queries — {rangeLabel}
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Privacy-safe normalized terms committed across quick search and the resource library.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-56">
+            <SearchIcon size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={searchTermQuery}
+              onChange={(e) => setSearchTermQuery(e.target.value)}
+              placeholder="Filter terms…"
+              className="h-9 rounded-lg border-border pl-8 pr-8 text-xs"
+            />
+            {searchTermQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchTermQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                aria-label="Clear term filter"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <ExportCsvButton onClick={exportSearchTermsCsv} disabled={filteredSearchTerms.length === 0} />
+          <AdminCardInfo title="Search queries">
+            <AdminInfoNote lead="Scrubbed of emails and long numbers before storage.">
+              Filter terms live or export the full list to CSV.
+            </AdminInfoNote>
+          </AdminCardInfo>
+        </div>
+      </div>
+
+      {filteredSearchTerms.length === 0 ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          {searchTermQuery ? 'No search terms match your filter.' : 'No searches recorded for this window yet.'}
+        </p>
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-border">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted hover:bg-muted">
+                <TableHead className="px-4 py-2.5 text-xs font-semibold uppercase">Query</TableHead>
+                <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Searches</TableHead>
+                <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Share</TableHead>
+                <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Last searched</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filteredSearchTerms.slice(0, 50).map((t) => (
+                <TableRow key={t.term} className="transition-colors hover:bg-muted/60">
+                  <TableCell className="px-4 py-2.5 font-mono text-sm font-medium text-foreground">{t.term}</TableCell>
+                  <TableCell className="px-4 py-2.5 text-right font-mono text-sm tabular-nums">{t.searches.toLocaleString()}</TableCell>
+                  <TableCell className="px-4 py-2.5 text-right font-mono text-sm tabular-nums text-muted-foreground">{t.sharePct.toFixed(1)}%</TableCell>
+                  <TableCell className="px-4 py-2.5 text-right text-sm text-muted-foreground">{formatMomentLabel(t.lastSearchedAt)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </AdminPanel>
+  );
+});
 
 export interface DeepAnalyticsViewProps {
   mode: AnalyticsDashboardMode;
@@ -654,12 +792,9 @@ export function DeepAnalyticsView({
   const [detailedTrendMode, setDetailedTrendMode] = useState<
     'combined' | 'compare' | 'actions' | 'bounce'
   >('combined');
-  const [routeSearch, setRouteSearch] = useState('');
-  const [sectionFilter, setSectionFilter] = useState('all');
   const [deviceFilter, setDeviceFilter] = useState('all');
   const [audienceOrder, setAudienceOrder] = useState<'visits' | 'activeTime' | 'label'>('visits');
   const [audienceView, setAudienceView] = useState<'bars' | 'table'>('bars');
-  const [searchTermQuery, setSearchTermQuery] = useState('');
 
   const merged = useMemo(
     () => mergeDeepAnalytics({ traffic, rum, engagement, campaign, doxx }),
@@ -714,12 +849,12 @@ export function DeepAnalyticsView({
 
   const keyActionsChart = useMemo(
     () => [
-      { label: 'Resource opens', count: summary.resourceOpens, color: '#6366f1' },
-      { label: 'Searches', count: summary.searches, color: '#8b5cf6' },
-      { label: 'Ratings', count: summary.ratings, color: '#f59e0b' },
-      { label: 'Shares', count: summary.shares, color: '#14b8a6' },
-      { label: 'Comments', count: summary.comments, color: '#0ea5e9' },
-      { label: 'Doxxmarks exits', count: summary.outboundClicks, color: '#f43f5e' },
+      { label: 'Resource opens', count: summary.resourceOpens, color: '#3b66f5' },
+      { label: 'Searches', count: summary.searches, color: '#7c4dcc' },
+      { label: 'Ratings', count: summary.ratings, color: '#c98a1c' },
+      { label: 'Shares', count: summary.shares, color: '#1e8a8a' },
+      { label: 'Comments', count: summary.comments, color: '#228b5d' },
+      { label: 'Doxxmarks exits', count: summary.outboundClicks, color: '#c94a58' },
     ],
     [summary],
   );
@@ -728,12 +863,6 @@ export function DeepAnalyticsView({
     if (deviceFilter === 'all') return merged.devices;
     return merged.devices.filter((d) => d.value === deviceFilter);
   }, [merged.devices, deviceFilter]);
-
-  const filteredSearchTerms = useMemo(() => {
-    const q = searchTermQuery.trim().toLowerCase();
-    if (!q) return merged.searchTerms;
-    return merged.searchTerms.filter((t) => t.term.toLowerCase().includes(q));
-  }, [merged.searchTerms, searchTermQuery]);
 
   const d1WritePct = Math.min(
     100,
@@ -747,14 +876,6 @@ export function DeepAnalyticsView({
       { title: 'Referrers', rows: merged.referrers, format: (v: string) => v },
     ];
   }, [merged.countries, filteredDevices, merged.referrers]);
-
-  function exportSearchTermsCsv() {
-    downloadCsv(
-      `lambda-prep-search-terms-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
-      ['Query', 'Searches', 'Share %', 'Last searched'],
-      filteredSearchTerms.map((t) => [t.term, t.searches, t.sharePct, t.lastSearchedAt]),
-    );
-  }
 
   function exportTopPagesCsv() {
     downloadCsv(
@@ -774,8 +895,8 @@ export function DeepAnalyticsView({
 
   if (isInitialLoading) {
     return (
-      <div className="flex items-center justify-center gap-2.5 rounded-3xl border border-border/70 bg-card py-24 text-sm text-muted-foreground">
-        <Loader2 size={18} className="animate-spin text-indigo-500" />
+      <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-border bg-card py-24 text-sm text-muted-foreground">
+        <Loader2 size={18} className="animate-spin text-primary" />
         Loading analytics…
       </div>
     );
@@ -907,15 +1028,15 @@ export function DeepAnalyticsView({
             </p>
           ) : (
             <div className="h-80 sm:h-96">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" debounce={120}>
                 <ComposedChart data={summaryTrend} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                   <defs>
                     <linearGradient id="summaryGradViews" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity={0.34} />
-                      <stop offset="100%" stopColor="#6366f1" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="#3b66f5" stopOpacity={0.2} />
+                      <stop offset="100%" stopColor="#3b66f5" stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
                   <XAxis
                     dataKey="key"
                     tickFormatter={(v: string) =>
@@ -955,35 +1076,38 @@ export function DeepAnalyticsView({
                   <Legend wrapperStyle={{ fontSize: 13, paddingTop: 10 }} iconType="circle" />
                   <Area
                     yAxisId="left"
-                    type="natural"
+                    type="monotone"
                     dataKey="views"
                     name="Views"
-                    stroke="#6366f1"
+                    stroke="#3b66f5"
                     fill="url(#summaryGradViews)"
-                    strokeWidth={3}
+                    strokeWidth={2.5}
                     connectNulls
+                    isAnimationActive={false}
                   />
                   <Line
                     yAxisId="left"
-                    type="natural"
+                    type="monotone"
                     dataKey="sessions"
                     name="Sessions"
-                    stroke="#10b981"
-                    strokeWidth={2.5}
+                    stroke="#228b5d"
+                    strokeWidth={2}
                     dot={false}
                     connectNulls
+                    isAnimationActive={false}
                   />
                   {hasReadingTrend && (
                     <Line
                       yAxisId="right"
-                      type="natural"
+                      type="monotone"
                       dataKey="readingSec"
                       name="Read time (s)"
-                      stroke="#f59e0b"
-                      strokeWidth={2.5}
+                      stroke="#c98a1c"
+                      strokeWidth={2}
                       strokeDasharray="6 4"
                       dot={false}
                       connectNulls
+                      isAnimationActive={false}
                     />
                   )}
                 </ComposedChart>
@@ -1007,13 +1131,13 @@ export function DeepAnalyticsView({
               </AdminCardInfo>
             </div>
             <div className="h-72">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" debounce={120}>
                 <BarChart
                   data={merged.funnel}
                   layout="vertical"
                   margin={{ left: 4, right: 20, top: 4, bottom: 4 }}
                 >
-                  <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/40" />
+                  <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/50" />
                   <XAxis type="number" tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                   <YAxis type="category" dataKey="label" width={128} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                   <Tooltip
@@ -1021,7 +1145,7 @@ export function DeepAnalyticsView({
                       <AdminChartTooltip valueFormatter={(val) => val.toLocaleString()} />
                     }
                   />
-                  <Bar dataKey="count" name="Count" radius={[0, 12, 12, 0]} barSize={22}>
+                  <Bar dataKey="count" name="Count" radius={[0, 8, 8, 0]} barSize={20} isAnimationActive={false}>
                     {merged.funnel.map((entry, idx) => (
                       <Cell key={entry.id} fill={PALETTE[idx % PALETTE.length]} />
                     ))}
@@ -1049,13 +1173,13 @@ export function DeepAnalyticsView({
               </p>
             ) : (
               <div className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" debounce={120}>
                   <BarChart data={sectionChartData} margin={{ left: 0, right: 8, top: 8, bottom: 16 }}>
-                    <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/40" />
+                    <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-18} textAnchor="end" height={52} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                     <Tooltip content={<AdminChartTooltip />} />
-                    <Bar dataKey="views" name="Views" radius={[10, 10, 0, 0]} maxBarSize={38}>
+                    <Bar dataKey="views" name="Views" radius={[6, 6, 0, 0]} maxBarSize={36} isAnimationActive={false}>
                       {sectionChartData.map((entry, idx) => (
                         <Cell key={entry.name} fill={PALETTE[idx % PALETTE.length]} />
                       ))}
@@ -1070,7 +1194,7 @@ export function DeepAnalyticsView({
             <div className="mb-4 flex items-start justify-between gap-2">
               <div>
                 <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                  <Smartphone size={16} className="text-violet-500" />
+                  <Smartphone size={16} className="text-[var(--purple-ink)]" />
                   Device split
                 </h3>
                 <p className="mt-0.5 text-xs text-muted-foreground">Share &amp; average read time</p>
@@ -1088,7 +1212,7 @@ export function DeepAnalyticsView({
             ) : (
               <div className="flex h-72 flex-col items-center justify-center gap-4">
                 <div className="h-44 w-44">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" debounce={120}>
                     <PieChart>
                       <Pie
                         data={deviceChartData}
@@ -1096,8 +1220,9 @@ export function DeepAnalyticsView({
                         nameKey="name"
                         innerRadius={46}
                         outerRadius={72}
-                        paddingAngle={4}
-                        cornerRadius={10}
+                        paddingAngle={3}
+                        cornerRadius={6}
+                        isAnimationActive={false}
                       >
                         {deviceChartData.map((entry, idx) => (
                           <Cell
@@ -1114,7 +1239,7 @@ export function DeepAnalyticsView({
                   {deviceChartData.map((d, idx) => (
                     <div key={d.key} className="flex items-center gap-2">
                       <span
-                        className="h-3 w-3 rounded-full"
+                        className="h-2.5 w-2.5 rounded-full"
                         style={{
                           backgroundColor: DEVICE_COLORS[d.key] ?? PALETTE[idx % PALETTE.length],
                         }}
@@ -1157,7 +1282,7 @@ export function DeepAnalyticsView({
           <AdminPanel tone="emerald">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                <Activity size={17} className="text-emerald-500" />
+                <Activity size={17} className="text-[var(--green-ink)]" />
                 Action mix
               </h3>
               <AdminCardInfo title="Action mix">
@@ -1167,13 +1292,13 @@ export function DeepAnalyticsView({
               </AdminCardInfo>
             </div>
             <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" debounce={120}>
                 <BarChart data={keyActionsChart} margin={{ left: 0, right: 8, top: 8, bottom: 20 }}>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/40" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
                   <XAxis dataKey="label" tick={{ fontSize: 11 }} interval={0} angle={-18} textAnchor="end" height={54} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                   <Tooltip content={<AdminChartTooltip />} />
-                  <Bar dataKey="count" name="Actions" radius={[10, 10, 0, 0]} maxBarSize={36}>
+                  <Bar dataKey="count" name="Actions" radius={[6, 6, 0, 0]} maxBarSize={34} isAnimationActive={false}>
                     {keyActionsChart.map((entry) => (
                       <Cell key={entry.label} fill={entry.color} />
                     ))}
@@ -1186,7 +1311,7 @@ export function DeepAnalyticsView({
           <AdminPanel tone="sky">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                <Globe2 size={17} className="text-sky-500" />
+                <Globe2 size={17} className="text-primary" />
                 Regions &amp; referrers
               </h3>
               <AdminCardInfo title="Regions & referrers">
@@ -1207,9 +1332,9 @@ export function DeepAnalyticsView({
                         <span className="font-mono font-semibold text-foreground">{c.value}</span>
                         <span className="font-mono tabular-nums text-muted-foreground">{c.primaryCount.toLocaleString()}</span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-muted">
+                      <div className="h-1.5 rounded-full bg-secondary">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-sky-500 to-indigo-500"
+                          className="h-full rounded-full bg-primary"
                           style={{ width: `${Math.max(6, Math.round((c.primaryCount / maxCountry) * 100))}%` }}
                         />
                       </div>
@@ -1228,9 +1353,9 @@ export function DeepAnalyticsView({
                         <span className="truncate font-medium text-foreground" title={r.value}>{r.value}</span>
                         <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{r.primaryCount.toLocaleString()}</span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-muted">
+                      <div className="h-1.5 rounded-full bg-secondary">
                         <div
-                          className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500"
+                          className="h-full rounded-full bg-[var(--teal-ink)]"
                           style={{ width: `${Math.max(6, Math.round((r.primaryCount / maxRef) * 100))}%` }}
                         />
                       </div>
@@ -1244,7 +1369,7 @@ export function DeepAnalyticsView({
           <AdminPanel tone="amber">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                <SearchIcon size={17} className="text-amber-500" />
+                <SearchIcon size={17} className="text-[var(--amber-ink)]" />
                 Top searches
               </h3>
               <AdminCardInfo title="Top searches">
@@ -1267,7 +1392,7 @@ export function DeepAnalyticsView({
                         {t.searches.toLocaleString()}
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-muted">
+                    <div className="h-1.5 rounded-full bg-secondary">
                       <div
                         className={`h-full rounded-full ${ADMIN_TONE_STYLES.amber.barBg}`}
                         style={{ width: `${Math.max(6, Math.round((t.searches / maxSearch) * 100))}%` }}
@@ -1307,14 +1432,14 @@ export function DeepAnalyticsView({
               {statusItems.map((s) => (
                 <span
                   key={s.label}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-medium ${
                     s.active
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                      : 'border-border/70 bg-muted/50 text-muted-foreground'
+                      ? 'border-[var(--green-ink)]/25 bg-[var(--green-soft)] text-[var(--green-ink)]'
+                      : 'border-border bg-muted text-muted-foreground'
                   }`}
                 >
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${s.active ? 'bg-emerald-500' : 'bg-muted-foreground/50'}`}
+                    className={`h-1.5 w-1.5 rounded-full ${s.active ? 'bg-[var(--green-ink)]' : 'bg-muted-foreground/50'}`}
                     aria-hidden="true"
                   />
                   {s.label}
@@ -1323,7 +1448,7 @@ export function DeepAnalyticsView({
             </div>
           </div>
           {sources.hasEngagement && sources.hasTraffic && summary.d1VsCfRatioPct !== null && (
-            <span className="font-mono text-xs font-semibold tabular-nums text-indigo-600 dark:text-indigo-300">
+            <span className="font-mono text-xs font-semibold tabular-nums text-primary">
               D1 vs CF coverage: {summary.d1VsCfRatioPct.toFixed(1)}%
             </span>
           )}
@@ -1331,7 +1456,7 @@ export function DeepAnalyticsView({
       </AdminPanel>
 
       {engagement && !engagement.configured && (
-        <div className="rounded-3xl border border-amber-500/40 bg-amber-500/10 px-6 py-4 text-sm text-foreground">
+        <div className="rounded-2xl border border-[var(--amber-ink)]/30 bg-[var(--amber-soft)] px-6 py-4 text-sm text-foreground">
           <strong className="font-semibold">D1 engagement tracking notice:</strong>{' '}
           <span className="text-muted-foreground">{engagement.reason}</span>
         </div>
@@ -1477,7 +1602,7 @@ export function DeepAnalyticsView({
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <div
-              className="inline-flex flex-wrap items-center rounded-2xl border border-border/80 bg-muted/40 p-1"
+              className="inline-flex flex-wrap items-center rounded-xl border border-border bg-muted p-1"
               role="group"
               aria-label="Detailed chart mode"
             >
@@ -1494,9 +1619,9 @@ export function DeepAnalyticsView({
                   type="button"
                   onClick={() => setDetailedTrendMode(key)}
                   aria-pressed={detailedTrendMode === key}
-                  className={`whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition-all sm:text-sm ${
+                  className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
                     detailedTrendMode === key
-                      ? 'bg-background text-indigo-700 shadow-sm dark:text-indigo-300'
+                      ? 'bg-card text-primary shadow-xs'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
@@ -1519,53 +1644,53 @@ export function DeepAnalyticsView({
           </p>
         ) : (
           <div className="h-80 sm:h-96">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" debounce={120}>
               {detailedTrendMode === 'compare' ? (
                 <ComposedChart data={merged.trendSeries}>
                   <defs>
                     <linearGradient id="detCfFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity={0.28} />
-                      <stop offset="100%" stopColor="#6366f1" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="#3b66f5" stopOpacity={0.2} />
+                      <stop offset="100%" stopColor="#3b66f5" stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
                   <XAxis dataKey="key" tickFormatter={(v: string) => (merged.bucket === 'hour' ? formatHourLabel(v) : formatDayLabel(v))} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                   <Tooltip content={<AdminChartTooltip labelFormatter={(v) => formatBucketTooltip(v, merged.bucket === 'hour')} />} />
                   <Legend wrapperStyle={{ fontSize: 13 }} iconType="circle" />
                   {sources.hasTraffic && (
-                    <Area type="natural" dataKey="cfPageLoads" name="CF page loads" stroke="#6366f1" fill="url(#detCfFill)" strokeWidth={2.5} connectNulls />
+                    <Area type="monotone" dataKey="cfPageLoads" name="CF page loads" stroke="#3b66f5" fill="url(#detCfFill)" strokeWidth={2.5} connectNulls isAnimationActive={false} />
                   )}
                   {sources.hasEngagement && (
-                    <Line type="natural" dataKey="d1PageViews" name="D1 tracked views" stroke="#10b981" strokeWidth={2.5} dot={false} connectNulls />
+                    <Line type="monotone" dataKey="d1PageViews" name="D1 tracked views" stroke="#228b5d" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
                   )}
                   {sources.hasTraffic && (
-                    <Line type="natural" dataKey="cfVisits" name="CF visits" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls />
+                    <Line type="monotone" dataKey="cfVisits" name="CF visits" stroke="#7c4dcc" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls isAnimationActive={false} />
                   )}
                   {sources.hasEngagement && (
-                    <Line type="natural" dataKey="d1Sessions" name="D1 sessions" stroke="#f59e0b" strokeWidth={2} dot={false} connectNulls />
+                    <Line type="monotone" dataKey="d1Sessions" name="D1 sessions" stroke="#c98a1c" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
                   )}
                 </ComposedChart>
               ) : detailedTrendMode === 'actions' ? (
                 <BarChart data={merged.trendSeries}>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
                   <XAxis dataKey="key" tickFormatter={(v: string) => (merged.bucket === 'hour' ? formatHourLabel(v) : formatDayLabel(v))} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                   <Tooltip content={<AdminChartTooltip labelFormatter={(v) => formatBucketTooltip(v, merged.bucket === 'hour')} />} />
                   <Legend wrapperStyle={{ fontSize: 13 }} iconType="circle" />
-                  <Bar dataKey="d1ResourceOpens" name="Resource opens" fill="#6366f1" radius={[8, 8, 0, 0]} />
-                  <Bar dataKey="d1Searches" name="Searches" fill="#14b8a6" radius={[8, 8, 0, 0]} />
-                  <Bar dataKey="d1OutboundClicks" name="Doxxmarks exits" fill="#f43f5e" radius={[8, 8, 0, 0]} />
+                  <Bar dataKey="d1ResourceOpens" name="Resource opens" fill="#3b66f5" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="d1Searches" name="Searches" fill="#1e8a8a" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="d1OutboundClicks" name="Doxxmarks exits" fill="#c94a58" radius={[6, 6, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               ) : detailedTrendMode === 'bounce' ? (
                 <AreaChart data={merged.trendSeries}>
                   <defs>
                     <linearGradient id="detBounceFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#f43f5e" stopOpacity={0.32} />
-                      <stop offset="100%" stopColor="#f43f5e" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="#c94a58" stopOpacity={0.22} />
+                      <stop offset="100%" stopColor="#c94a58" stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
                   <XAxis dataKey="key" tickFormatter={(v: string) => (merged.bucket === 'hour' ? formatHourLabel(v) : formatDayLabel(v))} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} tickFormatter={(v: number) => `${v}%`} axisLine={false} tickLine={false} />
                   <Tooltip
@@ -1576,17 +1701,17 @@ export function DeepAnalyticsView({
                       />
                     }
                   />
-                  <Area type="natural" dataKey="d1BounceRatePct" name="Bounce rate" stroke="#f43f5e" fill="url(#detBounceFill)" strokeWidth={2.5} connectNulls />
+                  <Area type="monotone" dataKey="d1BounceRatePct" name="Bounce rate" stroke="#c94a58" fill="url(#detBounceFill)" strokeWidth={2.5} connectNulls isAnimationActive={false} />
                 </AreaChart>
               ) : (
                 <ComposedChart data={merged.trendSeries}>
                   <defs>
                     <linearGradient id="detCombinedFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity={0.3} />
-                      <stop offset="100%" stopColor="#6366f1" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="#3b66f5" stopOpacity={0.2} />
+                      <stop offset="100%" stopColor="#3b66f5" stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
                   <XAxis dataKey="key" tickFormatter={(v: string) => (merged.bucket === 'hour' ? formatHourLabel(v) : formatDayLabel(v))} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                   <YAxis yAxisId="left" tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                   {sources.hasEngagement && (
@@ -1602,13 +1727,13 @@ export function DeepAnalyticsView({
                   />
                   <Legend wrapperStyle={{ fontSize: 13 }} iconType="circle" />
                   {sources.hasTraffic ? (
-                    <Area yAxisId="left" type="natural" dataKey="cfPageLoads" name="Edge page loads" stroke="#6366f1" fill="url(#detCombinedFill)" strokeWidth={2.5} connectNulls />
+                    <Area yAxisId="left" type="monotone" dataKey="cfPageLoads" name="Edge page loads" stroke="#3b66f5" fill="url(#detCombinedFill)" strokeWidth={2.5} connectNulls isAnimationActive={false} />
                   ) : (
-                    <Area yAxisId="left" type="natural" dataKey="d1PageViews" name="D1 page views" stroke="#6366f1" fill="url(#detCombinedFill)" strokeWidth={2.5} connectNulls />
+                    <Area yAxisId="left" type="monotone" dataKey="d1PageViews" name="D1 page views" stroke="#3b66f5" fill="url(#detCombinedFill)" strokeWidth={2.5} connectNulls isAnimationActive={false} />
                   )}
-                  <Line yAxisId="left" type="natural" dataKey={sources.hasEngagement ? 'd1Sessions' : 'cfVisits'} name={sources.hasEngagement ? 'Sessions (D1)' : 'Visits (CF)'} stroke="#10b981" strokeWidth={2.5} dot={false} connectNulls />
+                  <Line yAxisId="left" type="monotone" dataKey={sources.hasEngagement ? 'd1Sessions' : 'cfVisits'} name={sources.hasEngagement ? 'Sessions (D1)' : 'Visits (CF)'} stroke="#228b5d" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
                   {sources.hasEngagement && (
-                    <Line yAxisId="right" type="natural" dataKey="d1AvgActiveSec" name="Avg active (s)" stroke="#f59e0b" strokeWidth={2.5} dot={false} connectNulls />
+                    <Line yAxisId="right" type="monotone" dataKey="d1AvgActiveSec" name="Avg active (s)" stroke="#c98a1c" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
                   )}
                 </ComposedChart>
               )}
@@ -1623,7 +1748,7 @@ export function DeepAnalyticsView({
           <div className="mb-4 flex items-start justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-                <Sparkles size={17} className="text-teal-500" />
+                <Sparkles size={17} className="text-[var(--teal-ink)]" />
                 Engagement funnel
               </h3>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -1637,13 +1762,13 @@ export function DeepAnalyticsView({
             </AdminCardInfo>
           </div>
           <div className="h-72 sm:h-80">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" debounce={120}>
               <BarChart data={merged.funnel} layout="vertical" margin={{ left: 6, right: 20, top: 4, bottom: 4 }}>
-                <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/40" />
+                <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/50" />
                 <XAxis type="number" tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                 <YAxis type="category" dataKey="label" width={165} tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
                 <Tooltip content={<AdminChartTooltip valueFormatter={(val) => val.toLocaleString()} />} />
-                <Bar dataKey="count" name="Count" radius={[0, 12, 12, 0]} barSize={24}>
+                <Bar dataKey="count" name="Count" radius={[0, 8, 8, 0]} barSize={22} isAnimationActive={false}>
                   {merged.funnel.map((entry, idx) => (
                     <Cell key={entry.id} fill={PALETTE[idx % PALETTE.length]} />
                   ))}
@@ -1651,10 +1776,10 @@ export function DeepAnalyticsView({
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="mt-4 overflow-x-auto rounded-2xl border border-border/60">
+          <div className="mt-4 overflow-x-auto rounded-xl border border-border">
             <Table>
               <TableHeader>
-                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                <TableRow className="bg-muted hover:bg-muted">
                   <TableHead className="px-3 py-2 text-xs">Stage</TableHead>
                   <TableHead className="px-3 py-2 text-right text-xs">Count</TableHead>
                   <TableHead className="px-3 py-2 text-right text-xs">Rate</TableHead>
@@ -1681,7 +1806,7 @@ export function DeepAnalyticsView({
           <div className="mb-4 flex items-start justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-                <Layers size={17} className="text-sky-500" />
+                <Layers size={17} className="text-primary" />
                 Section performance
               </h3>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -1699,22 +1824,22 @@ export function DeepAnalyticsView({
           ) : (
             <div className="space-y-4">
               <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" debounce={120}>
                   <BarChart data={sectionChartData} margin={{ left: 0, right: 8, top: 8, bottom: 16 }}>
-                    <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/40" />
+                    <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-18} textAnchor="end" height={52} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                     <Tooltip content={<AdminChartTooltip />} />
                     <Legend wrapperStyle={{ fontSize: 12 }} iconType="circle" />
-                    <Bar dataKey="edgeViews" name="Edge views" fill="#6366f1" radius={[8, 8, 0, 0]} />
-                    <Bar dataKey="d1Views" name="D1 views" fill="#10b981" radius={[8, 8, 0, 0]} />
+                    <Bar dataKey="edgeViews" name="Edge views" fill="#3b66f5" radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="d1Views" name="D1 views" fill="#228b5d" radius={[6, 6, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
-              <div className="overflow-x-auto rounded-2xl border border-border/60">
+              <div className="overflow-x-auto rounded-xl border border-border">
                 <Table>
                   <TableHeader>
-                    <TableRow className="bg-muted/40 hover:bg-muted/40">
+                    <TableRow className="bg-muted hover:bg-muted">
                       <TableHead className="px-3 py-2 text-xs">Section</TableHead>
                       <TableHead className="px-3 py-2 text-right text-xs">Edge</TableHead>
                       <TableHead className="px-3 py-2 text-right text-xs">D1</TableHead>
@@ -1726,16 +1851,16 @@ export function DeepAnalyticsView({
                     {merged.sections.map((s) => (
                       <TableRow key={s.key}>
                         <TableCell className="px-3 py-2 text-sm font-medium">{s.label}</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-muted-foreground">
+                        <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-primary">
                           {s.cfPageViews > 0 ? s.cfPageViews.toLocaleString() : '—'}
                         </TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-indigo-600 dark:text-indigo-300">
+                        <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-[var(--green-ink)]">
                           {s.d1Views > 0 ? s.d1Views.toLocaleString() : '—'}
                         </TableCell>
                         <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-muted-foreground">
                           {s.activeMs > 0 ? formatDurationMs(s.activeMs) : '—'}
                         </TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-teal-600 dark:text-teal-400">
+                        <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-[var(--teal-ink)]">
                           {s.avgActiveMs > 0 ? formatDurationMs(s.avgActiveMs) : '—'}
                         </TableCell>
                       </TableRow>
@@ -1748,32 +1873,8 @@ export function DeepAnalyticsView({
         </AdminPanel>
       </div>
 
-      {/* Full searchable, filterable, exportable All Pages Matrix */}
-      <AdminPanel tone="neutral">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-              <BarChart3 size={18} className="text-indigo-500" />
-              All pages matrix — {rangeLabel}
-            </h3>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Complete outer join of Cloudflare RUM paths and D1 daily engagement rollups. Click any header to sort.
-            </p>
-          </div>
-          <AdminCardInfo title="All pages matrix">
-            <AdminInfoNote lead="Every recorded route across both sources.">
-              Includes quick engagement filters, click-to-copy paths, and one-click CSV export.
-            </AdminInfoNote>
-          </AdminCardInfo>
-        </div>
-        <DetailedPagesMatrix
-          pages={merged.pages}
-          searchQuery={routeSearch}
-          onSearchQueryChange={setRouteSearch}
-          sectionFilter={sectionFilter}
-          onSectionFilterChange={setSectionFilter}
-        />
-      </AdminPanel>
+      {/* Full searchable, filterable, exportable All Pages Matrix (isolated state) */}
+      <PagesMatrixPanel pages={merged.pages} rangeLabel={rangeLabel} />
 
       {/* Complete Audience Breakdown: Bars OR Full Multi-Column Tables */}
       <AdminPanel tone="violet">
@@ -1785,36 +1886,36 @@ export function DeepAnalyticsView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-2xl border border-border/80 bg-muted/40 p-1" role="group" aria-label="Audience view">
+            <div className="inline-flex rounded-xl border border-border bg-muted p-1" role="group" aria-label="Audience view">
               {(['bars', 'table'] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setAudienceView(v)}
-                  className={`rounded-xl px-3 py-1 text-xs font-semibold capitalize transition-all ${
-                    audienceView === v ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold capitalize transition-colors ${
+                    audienceView === v ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {v}
                 </button>
               ))}
             </div>
-            <div className="inline-flex rounded-2xl border border-border/80 bg-muted/40 p-1" role="group" aria-label="Filter device type">
+            <div className="inline-flex rounded-xl border border-border bg-muted p-1" role="group" aria-label="Filter device type">
               {(['all', 'mobile', 'desktop', 'tablet'] as const).map((dev) => (
                 <button
                   key={dev}
                   type="button"
                   onClick={() => setDeviceFilter(dev)}
                   aria-pressed={deviceFilter === dev}
-                  className={`rounded-xl px-2.5 py-1 text-xs font-semibold capitalize transition-all ${
-                    deviceFilter === dev ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold capitalize transition-colors ${
+                    deviceFilter === dev ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {dev}
                 </button>
               ))}
             </div>
-            <div className="inline-flex rounded-2xl border border-border/80 bg-muted/40 p-1" role="group" aria-label="Sort audience lists">
+            <div className="inline-flex rounded-xl border border-border bg-muted p-1" role="group" aria-label="Sort audience lists">
               {(
                 [
                   ['visits', 'Visits'],
@@ -1827,8 +1928,8 @@ export function DeepAnalyticsView({
                   type="button"
                   onClick={() => setAudienceOrder(key)}
                   aria-pressed={audienceOrder === key}
-                  className={`rounded-xl px-2.5 py-1 text-xs font-semibold transition-all ${
-                    audienceOrder === key ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    audienceOrder === key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {label}
@@ -1837,7 +1938,7 @@ export function DeepAnalyticsView({
             </div>
             <AdminCardInfo title="Audience breakdown">
               <AdminInfoNote lead="Toggle between visual Bars and raw Tables.">
-                Table mode places Cloudflare RUM (violet) and in-site D1 (emerald) side by side alongside share %, total time, and average active time per row.
+                Table mode places Cloudflare RUM (purple) and in-site D1 (green) side by side alongside share %, total time, and average active time per row.
               </AdminInfoNote>
               <AdminInfoNote lead="Why can RUM and D1 differ on a single row?">
                 Ad blockers can drop D1 client beacons on privacy-focused browsers, while SPA navigations can push D1 counts higher than RUM visits.
@@ -1856,16 +1957,16 @@ export function DeepAnalyticsView({
         ) : (
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
             {detailedDimensionRows.map((group) => (
-              <div key={group.title} className="overflow-x-auto rounded-2xl border border-border/70">
-                <div className="border-b border-border/60 bg-muted/35 px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <div key={group.title} className="overflow-x-auto rounded-xl border border-border">
+                <div className="border-b border-border bg-muted px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {group.title} ({group.rows.length})
                 </div>
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead className="px-3 py-2 text-xs">Value</TableHead>
-                      <TableHead className="px-3 py-2 text-right text-xs text-violet-600 dark:text-violet-400">RUM</TableHead>
-                      <TableHead className="px-3 py-2 text-right text-xs text-emerald-600 dark:text-emerald-400">D1</TableHead>
+                      <TableHead className="px-3 py-2 text-right text-xs text-[var(--purple-ink)]">RUM</TableHead>
+                      <TableHead className="px-3 py-2 text-right text-xs text-[var(--green-ink)]">D1</TableHead>
                       <TableHead className="px-3 py-2 text-right text-xs">Share</TableHead>
                       <TableHead className="px-3 py-2 text-right text-xs">Avg time</TableHead>
                     </TableRow>
@@ -1874,10 +1975,10 @@ export function DeepAnalyticsView({
                     {group.rows.slice(0, 20).map((r) => (
                       <TableRow key={r.value}>
                         <TableCell className="max-w-[180px] truncate px-3 py-2 font-mono text-xs font-medium">{group.format(r.value)}</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-violet-600 dark:text-violet-400">{r.rumVisits.toLocaleString()}</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-emerald-600 dark:text-emerald-400">{r.d1Views.toLocaleString()}</TableCell>
+                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--purple-ink)]">{r.rumVisits.toLocaleString()}</TableCell>
+                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--green-ink)]">{r.d1Views.toLocaleString()}</TableCell>
                         <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-muted-foreground">{r.sharePct.toFixed(1)}%</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-teal-600 dark:text-teal-400">
+                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--teal-ink)]">
                           {r.avgActiveMs > 0 ? formatDurationMs(r.avgActiveMs) : '—'}
                         </TableCell>
                       </TableRow>
@@ -1887,8 +1988,8 @@ export function DeepAnalyticsView({
               </div>
             ))}
 
-            <div className="overflow-x-auto rounded-2xl border border-border/70">
-              <div className="border-b border-border/60 bg-muted/35 px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <div className="overflow-x-auto rounded-xl border border-border">
+              <div className="border-b border-border bg-muted px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 Browsers (RUM) ({merged.browsers.length})
               </div>
               <Table>
@@ -1912,76 +2013,8 @@ export function DeepAnalyticsView({
         )}
       </AdminPanel>
 
-      {/* Top search queries with filter + CSV export */}
-      <AdminPanel tone="amber">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-              <SearchIcon size={17} className="text-amber-500" />
-              All search queries — {rangeLabel}
-            </h3>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Privacy-safe normalized terms committed across quick search and the resource library.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative w-56">
-              <SearchIcon size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={searchTermQuery}
-                onChange={(e) => setSearchTermQuery(e.target.value)}
-                placeholder="Filter terms…"
-                className="h-9 rounded-xl pl-8 pr-8 text-xs"
-              />
-              {searchTermQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTermQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
-                  aria-label="Clear term filter"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-            <ExportCsvButton onClick={exportSearchTermsCsv} disabled={filteredSearchTerms.length === 0} />
-            <AdminCardInfo title="Search queries">
-              <AdminInfoNote lead="Scrubbed of emails and long numbers before storage.">
-                Filter terms live or export the full list to CSV.
-              </AdminInfoNote>
-            </AdminCardInfo>
-          </div>
-        </div>
-
-        {filteredSearchTerms.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            {searchTermQuery ? 'No search terms match your filter.' : 'No searches recorded for this window yet.'}
-          </p>
-        ) : (
-          <div className="overflow-x-auto rounded-2xl border border-border/70">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/40 hover:bg-muted/40">
-                  <TableHead className="px-4 py-2.5 text-xs font-semibold uppercase">Query</TableHead>
-                  <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Searches</TableHead>
-                  <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Share</TableHead>
-                  <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Last searched</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredSearchTerms.slice(0, 50).map((t) => (
-                  <TableRow key={t.term} className="hover:bg-amber-500/[0.04]">
-                    <TableCell className="px-4 py-2.5 font-mono text-sm font-medium text-foreground">{t.term}</TableCell>
-                    <TableCell className="px-4 py-2.5 text-right font-mono text-sm tabular-nums">{t.searches.toLocaleString()}</TableCell>
-                    <TableCell className="px-4 py-2.5 text-right font-mono text-sm tabular-nums text-muted-foreground">{t.sharePct.toFixed(1)}%</TableCell>
-                    <TableCell className="px-4 py-2.5 text-right text-sm text-muted-foreground">{formatMomentLabel(t.lastSearchedAt)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </AdminPanel>
+      {/* Top search queries with isolated filter + CSV export */}
+      <SearchQueriesPanel searchTerms={merged.searchTerms} rangeLabel={rangeLabel} />
 
       {/* Campaign attribution & Doxxmarks outbound sections */}
       {campaignSection}
@@ -2000,7 +2033,7 @@ export function DeepAnalyticsView({
               </p>
             </div>
             <div className="flex items-center gap-3.5">
-              <div className="h-3 w-36 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+              <div className="h-2.5 w-36 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
                 <div
                   className={`h-full rounded-full ${
                     d1WritePct > 75

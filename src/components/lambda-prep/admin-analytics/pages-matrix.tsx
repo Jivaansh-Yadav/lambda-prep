@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -28,13 +28,10 @@ function ScrollBar({ value, tone = 'indigo' }: { value: number | null; tone?: 'i
     return <span className="text-muted-foreground">—</span>;
   }
   const pct = Math.max(0, Math.min(100, value));
-  const barClass =
-    tone === 'teal'
-      ? 'bg-gradient-to-r from-teal-500 to-cyan-500 dark:from-teal-400 dark:to-cyan-400'
-      : 'bg-gradient-to-r from-indigo-500 to-violet-500 dark:from-indigo-400 dark:to-violet-400';
+  const barClass = tone === 'teal' ? 'bg-[var(--teal-ink)]' : 'bg-primary';
   return (
     <div className="flex items-center justify-end gap-2.5">
-      <div className="h-2 w-20 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+      <div className="h-1.5 w-20 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
         <div className={`h-full rounded-full ${barClass}`} style={{ width: `${pct}%` }} />
       </div>
       <span className="w-10 text-right font-mono text-xs font-medium tabular-nums sm:text-[13px]">
@@ -45,7 +42,7 @@ function ScrollBar({ value, tone = 'indigo' }: { value: number | null; tone?: 'i
 }
 
 /** Compact, jargon-free top-pages table shown in Summary mode (top 10 routes). */
-export function SummaryTopPagesTable({
+export const SummaryTopPagesTable = memo(function SummaryTopPagesTable({
   pages,
   limit = 10,
 }: {
@@ -65,10 +62,10 @@ export function SummaryTopPagesTable({
 
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto rounded-2xl border border-border/70">
+      <div className="overflow-x-auto rounded-xl border border-border">
         <Table>
           <TableHeader>
-            <TableRow className="bg-muted/40 hover:bg-muted/40">
+            <TableRow className="bg-muted hover:bg-muted">
               <TableHead className="px-4 py-3 text-xs font-semibold uppercase tracking-wide">Page</TableHead>
               <TableHead className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide">Views</TableHead>
               <TableHead className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide">Avg read time</TableHead>
@@ -84,7 +81,7 @@ export function SummaryTopPagesTable({
               return (
                 <TableRow
                   key={row.path}
-                  className="transition-colors hover:bg-indigo-500/[0.04] dark:hover:bg-indigo-400/[0.06]"
+                  className="transition-colors hover:bg-muted/60"
                 >
                   <TableCell className="max-w-[320px] px-4 py-3">
                     <div className="flex items-center gap-2">
@@ -94,9 +91,9 @@ export function SummaryTopPagesTable({
                         </div>
                         <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
                           <span>{row.sectionLabel}</span>
-                          <span className="h-1 w-16 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                          <span className="h-1 w-16 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
                             <span
-                              className="block h-full rounded-full bg-indigo-500/70"
+                              className="block h-full rounded-full bg-primary/70"
                               style={{ width: `${viewPct}%` }}
                             />
                           </span>
@@ -108,7 +105,7 @@ export function SummaryTopPagesTable({
                   <TableCell className="px-4 py-3 text-right font-mono text-sm font-semibold tabular-nums text-foreground">
                     {row.mergedViews.toLocaleString()}
                   </TableCell>
-                  <TableCell className="px-4 py-3 text-right font-mono text-sm tabular-nums text-teal-600 dark:text-teal-400">
+                  <TableCell className="px-4 py-3 text-right font-mono text-sm tabular-nums text-[var(--teal-ink)]">
                     {row.avgActiveMs > 0 ? formatDurationMs(row.avgActiveMs) : '—'}
                   </TableCell>
                   <TableCell className="px-4 py-3 text-right">
@@ -128,10 +125,10 @@ export function SummaryTopPagesTable({
       </div>
     </div>
   );
-}
+});
 
 /** Full searchable, filterable, sortable, exportable route matrix for Full Detailed mode. */
-export function DetailedPagesMatrix({
+export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
   pages,
   searchQuery,
   onSearchQueryChange,
@@ -255,7 +252,7 @@ export function DetailedPagesMatrix({
           type="button"
           onClick={() => toggleSort(key)}
           className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wide transition-colors hover:text-foreground ${
-            active ? 'text-indigo-600 dark:text-indigo-300' : 'text-muted-foreground'
+            active ? 'text-primary' : 'text-muted-foreground'
           }`}
         >
           {align === 'right' && <Icon size={13} className="shrink-0 opacity-75" />}
@@ -287,7 +284,7 @@ export function DetailedPagesMatrix({
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
               placeholder="Filter routes (e.g. /classes, /resources)"
-              className="h-10 rounded-2xl border-border/80 pl-10 pr-9 text-sm"
+              className="h-10 rounded-xl border-border pl-10 pr-9 text-sm"
             />
             {searchQuery && (
               <button
@@ -301,10 +298,10 @@ export function DetailedPagesMatrix({
             )}
           </div>
           <Select value={sectionFilter} onValueChange={onSectionFilterChange}>
-            <SelectTrigger className="h-10 w-[195px] rounded-2xl text-sm">
+            <SelectTrigger className="h-10 w-[195px] rounded-xl text-sm">
               <SelectValue placeholder="All sections" />
             </SelectTrigger>
-            <SelectContent className="rounded-2xl">
+            <SelectContent className="rounded-xl">
               <SelectItem value="all">All sections</SelectItem>
               {sectionOptions.map(([key, label]) => (
                 <SelectItem key={key} value={key}>
@@ -333,10 +330,10 @@ export function DetailedPagesMatrix({
               type="button"
               onClick={() => setQuickFilter(f.key)}
               aria-pressed={active}
-              className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+              className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                 active
-                  ? 'border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:border-indigo-400/40 dark:bg-indigo-400/18 dark:text-indigo-300'
-                  : 'border-border/70 bg-background text-muted-foreground hover:border-indigo-500/25 hover:text-foreground'
+                  ? 'border-primary/35 bg-[var(--blue-soft)] text-primary'
+                  : 'border-border bg-card text-muted-foreground hover:border-primary/30 hover:text-foreground'
               }`}
             >
               {f.label}
@@ -346,15 +343,15 @@ export function DetailedPagesMatrix({
       </div>
 
       {filtered.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-border/70 py-10 text-center text-sm text-muted-foreground">
+        <p className="rounded-xl border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
           No routes match your current filter.
         </p>
       ) : (
         <>
-          <div className="overflow-x-auto rounded-2xl border border-border/70">
+          <div className="overflow-x-auto rounded-xl border border-border">
             <Table>
               <TableHeader>
-                <TableRow className="bg-muted/45 hover:bg-muted/45">
+                <TableRow className="bg-muted hover:bg-muted">
                   {renderSortHeader('Route', 'path', 'left')}
                   {renderSortHeader('Merged', 'mergedViews')}
                   {renderSortHeader('D1 views', 'd1Views')}
@@ -373,7 +370,7 @@ export function DetailedPagesMatrix({
                 {visible.map((row) => (
                   <TableRow
                     key={row.path}
-                    className="transition-colors hover:bg-indigo-500/[0.04] dark:hover:bg-indigo-400/[0.06]"
+                    className="transition-colors hover:bg-muted/60"
                   >
                     <TableCell className="max-w-[310px] px-4 py-3">
                       <div className="flex items-center gap-2">
@@ -384,7 +381,7 @@ export function DetailedPagesMatrix({
                           <div className="text-xs text-muted-foreground">
                             {row.sectionLabel}
                             {row.inBothSources && (
-                              <span className="ml-2 text-emerald-600 dark:text-emerald-400">· both</span>
+                              <span className="ml-2 text-[var(--green-ink)]">· both</span>
                             )}
                           </div>
                         </div>
@@ -394,20 +391,20 @@ export function DetailedPagesMatrix({
                     <TableCell className="px-3 py-3 text-right font-mono text-sm font-semibold tabular-nums text-foreground">
                       {row.mergedViews > 0 ? row.mergedViews.toLocaleString() : '—'}
                     </TableCell>
-                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-indigo-600 dark:text-indigo-300">
+                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-[var(--green-ink)]">
                       {row.d1Views > 0 ? row.d1Views.toLocaleString() : '—'}
                     </TableCell>
-                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-muted-foreground">
+                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-[var(--purple-ink)]">
                       {row.rumVisits > 0 ? row.rumVisits.toLocaleString() : '—'}
                     </TableCell>
                     <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-muted-foreground">
                       {row.totalActiveMs > 0 ? formatDurationMs(row.totalActiveMs) : '—'}
                     </TableCell>
-                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-teal-600 dark:text-teal-400">
+                    <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-[var(--teal-ink)]">
                       {row.avgActiveMs > 0 ? formatDurationMs(row.avgActiveMs) : '—'}
                     </TableCell>
                     <TableCell className="px-3 py-3 text-right">
-                      <ScrollBar value={row.avgScrollPct} />
+                      <ScrollBar value={row.avgScrollPct} tone="teal" />
                     </TableCell>
                     <TableCell className="px-3 py-3 text-right font-mono text-sm tabular-nums text-muted-foreground">
                       {row.bounceRatePct !== null ? `${row.bounceRatePct.toFixed(0)}%` : '—'}
@@ -435,7 +432,7 @@ export function DetailedPagesMatrix({
               <button
                 type="button"
                 onClick={() => setShowAll((prev) => !prev)}
-                className="rounded-full border border-indigo-500/30 bg-indigo-500/[0.06] px-5 py-2 text-sm font-medium text-indigo-700 transition-colors hover:bg-indigo-500/12 dark:border-indigo-400/30 dark:text-indigo-300"
+                className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
               >
                 {showAll ? 'Show top 30 routes' : `Show all ${filtered.length.toLocaleString()} routes`}
               </button>
@@ -445,4 +442,4 @@ export function DetailedPagesMatrix({
       )}
     </div>
   );
-}
+});

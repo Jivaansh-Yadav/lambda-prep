@@ -16,7 +16,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { type ReactNode, useMemo } from 'react';
+import { memo, type ReactNode, useMemo } from 'react';
 import {
   Area,
   AreaChart,
@@ -49,14 +49,14 @@ import { AdminCardInfo, AdminInfoNote } from './info-popover';
 type OverviewDestination = 'analytics' | 'stats' | 'manage' | 'contributions' | 'messages';
 
 const DEVICE_COLORS: Record<string, string> = {
-  mobile: '#6366f1',
-  desktop: '#10b981',
-  tablet: '#f59e0b',
+  mobile: '#3b66f5',
+  desktop: '#228b5d',
+  tablet: '#c98a1c',
 };
 
-const PULSE_COLORS = ['#6366f1', '#14b8a6', '#f59e0b', '#0ea5e9', '#a855f7'];
+const PULSE_COLORS = ['#3b66f5', '#1e8a8a', '#c98a1c', '#7c4dcc', '#c94a58'];
 
-function OverviewKpiCard({
+const OverviewKpiCard = memo(function OverviewKpiCard({
   label,
   value,
   sublabel,
@@ -81,7 +81,7 @@ function OverviewKpiCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-3">
           <span
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${styles.iconBg}`}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${styles.iconBg}`}
           >
             {icon}
           </span>
@@ -89,7 +89,7 @@ function OverviewKpiCard({
         </div>
         <AdminCardInfo title={infoTitle}>{infoBody}</AdminCardInfo>
       </div>
-      <div className="mt-5 font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
+      <div className="mt-4 font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
         {value}
       </div>
       <p className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -116,7 +116,7 @@ function OverviewKpiCard({
             onClick();
           }
         }}
-        className={`group cursor-pointer rounded-3xl border p-5 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${styles.border} ${styles.hoverBorder} ${styles.surface}`}
+        className={`group cursor-pointer rounded-2xl border p-5 transition-colors hover:bg-muted/35 ${styles.border} ${styles.hoverBorder} ${styles.surface}`}
       >
         {inner}
       </div>
@@ -125,14 +125,14 @@ function OverviewKpiCard({
 
   return (
     <div
-      className={`rounded-3xl border p-5 shadow-sm transition-colors ${styles.border} ${styles.surface}`}
+      className={`rounded-2xl border p-5 ${styles.border} ${styles.surface}`}
     >
       {inner}
     </div>
   );
-}
+});
 
-export function AdminOverview({
+export const AdminOverview = memo(function AdminOverview({
   rangeLabel,
   traffic,
   rum,
@@ -287,14 +287,14 @@ export function AdminOverview({
 
   return (
     <div className="space-y-6">
-      {/* Vibrant curvy hero pulse band — focal anchor with live trend spark curve */}
-      <section className="relative overflow-hidden rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-indigo-500/[0.11] via-violet-500/[0.06] to-teal-500/[0.09] p-6 shadow-sm sm:p-7 dark:border-indigo-400/25 dark:from-indigo-500/[0.16] dark:via-violet-500/[0.09] dark:to-teal-500/[0.12]">
+      {/* Clean hero snapshot card — flat Lambda Prep surface with crisp trend curve */}
+      <section className="rounded-2xl border border-border bg-card p-6 sm:p-7">
         <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-6">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary">
               <span>Performance snapshot</span>
               <span aria-hidden="true">·</span>
-              <span>{rangeLabel}</span>
+              <span className="text-muted-foreground">{rangeLabel}</span>
             </div>
             <div>
               <h2 className="text-balance font-mono text-4xl font-bold tracking-tight tabular-nums text-foreground sm:text-5xl">
@@ -318,7 +318,7 @@ export function AdminOverview({
                       <>
                         {' '}
                         and{' '}
-                        <strong className="font-semibold text-teal-700 tabular-nums dark:text-teal-300">
+                        <strong className="font-semibold text-[var(--teal-ink)] tabular-nums">
                           {formatDurationMs(totalResourceTimeMs)}
                         </strong>{' '}
                         total PDF study time
@@ -337,16 +337,16 @@ export function AdminOverview({
               <button
                 type="button"
                 onClick={() => onNavigate('analytics')}
-                className="inline-flex items-center gap-2 rounded-full bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-0.5 hover:bg-indigo-500 hover:shadow-md dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
               >
                 Explore analytics <ArrowRight size={15} />
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('stats')}
-                className="inline-flex items-center gap-2 rounded-full border border-border/80 bg-background/80 px-5 py-2.5 text-sm font-semibold text-foreground backdrop-blur-sm transition-colors hover:border-teal-500/40 hover:bg-teal-500/10"
+                className="inline-flex items-center gap-2 rounded-xl border border-border bg-secondary/50 px-5 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-secondary"
               >
-                <BookOpen size={15} className="text-teal-600 dark:text-teal-400" />
+                <BookOpen size={15} className="text-[var(--teal-ink)]" />
                 Resource stats
               </button>
             </div>
@@ -354,16 +354,16 @@ export function AdminOverview({
 
           <div className="h-44 w-full sm:h-52 lg:col-span-6">
             {flowSeries.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" debounce={120}>
                 <AreaChart data={flowSeries} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
                   <defs>
                     <linearGradient id="overviewHeroViews" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity={0.38} />
-                      <stop offset="100%" stopColor="#6366f1" stopOpacity={0.0} />
+                      <stop offset="0%" stopColor="#3b66f5" stopOpacity={0.22} />
+                      <stop offset="100%" stopColor="#3b66f5" stopOpacity={0.0} />
                     </linearGradient>
                     <linearGradient id="overviewHeroSessions" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#14b8a6" stopOpacity={0.28} />
-                      <stop offset="100%" stopColor="#14b8a6" stopOpacity={0.0} />
+                      <stop offset="0%" stopColor="#228b5d" stopOpacity={0.16} />
+                      <stop offset="100%" stopColor="#228b5d" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
                   <Tooltip
@@ -374,30 +374,32 @@ export function AdminOverview({
                     }
                   />
                   <Area
-                    type="natural"
+                    type="monotone"
                     dataKey="views"
                     name="Views"
-                    stroke="#6366f1"
-                    strokeWidth={3}
+                    stroke="#3b66f5"
+                    strokeWidth={2.5}
                     fill="url(#overviewHeroViews)"
                     connectNulls
+                    isAnimationActive={false}
                   />
                   <Area
-                    type="natural"
+                    type="monotone"
                     dataKey="sessions"
                     name="Sessions"
-                    stroke="#14b8a6"
-                    strokeWidth={2.5}
+                    stroke="#228b5d"
+                    strokeWidth={2}
                     fill="url(#overviewHeroSessions)"
                     connectNulls
+                    isAnimationActive={false}
                   />
                 </AreaChart>
               </ResponsiveContainer>
             ) : (
-              <div className="flex h-full items-center justify-center rounded-2xl border border-dashed border-border/60 bg-background/40 text-sm text-muted-foreground">
+              <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-border bg-muted/40 text-sm text-muted-foreground">
                 {loading ? (
                   <span className="inline-flex items-center gap-2">
-                    <Loader2 size={16} className="animate-spin" /> Loading trend curve…
+                    <Loader2 size={16} className="animate-spin text-primary" /> Loading trend curve…
                   </span>
                 ) : (
                   'Traffic curve will appear as visits arrive.'
@@ -531,15 +533,15 @@ export function AdminOverview({
             </p>
           ) : (
             <div className="h-80">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" debounce={120}>
                 <ComposedChart data={flowSeries} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                   <defs>
                     <linearGradient id="overviewTrendViews" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity={0.32} />
-                      <stop offset="100%" stopColor="#6366f1" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="#3b66f5" stopOpacity={0.2} />
+                      <stop offset="100%" stopColor="#3b66f5" stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/50" />
+                  <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
                   <XAxis
                     dataKey="key"
                     tickFormatter={(v: string) =>
@@ -579,35 +581,38 @@ export function AdminOverview({
                   <Legend wrapperStyle={{ fontSize: 13, paddingTop: 10 }} iconType="circle" />
                   <Area
                     yAxisId="left"
-                    type="natural"
+                    type="monotone"
                     dataKey="views"
                     name="Views"
-                    stroke="#6366f1"
+                    stroke="#3b66f5"
                     fill="url(#overviewTrendViews)"
                     strokeWidth={2.5}
                     connectNulls
+                    isAnimationActive={false}
                   />
                   <Line
                     yAxisId="left"
-                    type="natural"
+                    type="monotone"
                     dataKey="sessions"
                     name="Sessions"
-                    stroke="#10b981"
-                    strokeWidth={2.5}
+                    stroke="#228b5d"
+                    strokeWidth={2}
                     dot={false}
                     connectNulls
+                    isAnimationActive={false}
                   />
                   {hasReadingTrend && (
                     <Line
                       yAxisId="right"
-                      type="natural"
+                      type="monotone"
                       dataKey="readingSec"
                       name="Reading time (s)"
-                      stroke="#f59e0b"
-                      strokeWidth={2.5}
+                      stroke="#c98a1c"
+                      strokeWidth={2}
                       strokeDasharray="6 4"
                       dot={false}
                       connectNulls
+                      isAnimationActive={false}
                     />
                   )}
                 </ComposedChart>
@@ -634,13 +639,13 @@ export function AdminOverview({
             </p>
           ) : (
             <div className="h-80">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" debounce={120}>
                 <BarChart
                   data={resourcePulseData}
                   layout="vertical"
                   margin={{ left: 4, right: 20, top: 8, bottom: 8 }}
                 >
-                  <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/40" />
+                  <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/50" />
                   <XAxis type="number" tick={{ fontSize: 12 }} allowDecimals={false} axisLine={false} tickLine={false} />
                   <YAxis type="category" dataKey="label" width={92} tick={{ fontSize: 13 }} axisLine={false} tickLine={false} />
                   <Tooltip
@@ -648,7 +653,7 @@ export function AdminOverview({
                       <AdminChartTooltip valueFormatter={(val) => `${val.toLocaleString()} items`} />
                     }
                   />
-                  <Bar dataKey="count" name="Active items" radius={[0, 12, 12, 0]} barSize={24}>
+                  <Bar dataKey="count" name="Active items" radius={[0, 8, 8, 0]} barSize={22} isAnimationActive={false}>
                     {resourcePulseData.map((entry) => (
                       <Cell key={entry.label} fill={entry.color} />
                     ))}
@@ -665,7 +670,7 @@ export function AdminOverview({
         <AdminPanel tone="teal">
           <div className="mb-4 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2.5 text-base font-semibold text-foreground">
-              <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
+              <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
                 <Clock size={17} />
               </span>
               Most-studied files
@@ -690,11 +695,11 @@ export function AdminOverview({
                       <span className="truncate font-medium text-foreground" title={item.fileName}>
                         {item.fileName}
                       </span>
-                      <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-teal-600 dark:text-teal-300">
+                      <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-[var(--teal-ink)]">
                         {formatDurationMs(item.activeMs)}
                       </span>
                     </div>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
                       <div
                         className={`h-full rounded-full ${ADMIN_TONE_STYLES.teal.barBg}`}
                         style={{ width: `${pct}%` }}
@@ -714,7 +719,7 @@ export function AdminOverview({
           <button
             type="button"
             onClick={() => onNavigate('stats')}
-            className="mt-5 inline-flex items-center gap-1.5 text-sm font-semibold text-teal-600 hover:underline dark:text-teal-300"
+            className="mt-5 inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
           >
             View all stats <ArrowRight size={15} />
           </button>
@@ -723,7 +728,7 @@ export function AdminOverview({
         <AdminPanel tone="violet">
           <div className="mb-4 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2.5 text-base font-semibold text-foreground">
-              <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+              <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
                 <Smartphone size={17} />
               </span>
               Audience snapshot
@@ -741,7 +746,7 @@ export function AdminOverview({
               {deviceChartData.length > 0 && (
                 <div className="flex items-center gap-4">
                   <div className="h-36 w-36 shrink-0">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" debounce={120}>
                       <PieChart>
                         <Pie
                           data={deviceChartData}
@@ -749,8 +754,9 @@ export function AdminOverview({
                           nameKey="name"
                           innerRadius={38}
                           outerRadius={60}
-                          paddingAngle={4}
-                          cornerRadius={8}
+                          paddingAngle={3}
+                          cornerRadius={6}
+                          isAnimationActive={false}
                         >
                           {deviceChartData.map((entry, idx) => (
                             <Cell
@@ -787,7 +793,7 @@ export function AdminOverview({
               )}
 
               {topCountries.length > 0 && (
-                <div className="border-t border-border/60 pt-4">
+                <div className="border-t border-border pt-4">
                   <p className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     <Globe2 size={13} /> Top regions
                   </p>
@@ -797,9 +803,9 @@ export function AdminOverview({
                         <span className="w-10 shrink-0 font-mono font-semibold text-foreground">
                           {c.value}
                         </span>
-                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-secondary">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-violet-500 to-indigo-500"
+                            className="h-full rounded-full bg-primary"
                             style={{ width: `${Math.max(5, Math.round((c.primaryCount / maxCountry) * 100))}%` }}
                           />
                         </div>
@@ -825,9 +831,9 @@ export function AdminOverview({
             Jump to workspace
           </p>
           <p className="hidden text-xs text-muted-foreground/80 sm:block">
-            Tip: press <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px]">1</kbd>–
-            <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px]">6</kbd> to switch views ·{' '}
-            <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px]">R</kbd> to refresh
+            Tip: press <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">1</kbd>–
+            <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">6</kbd> to switch views ·{' '}
+            <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">R</kbd> to refresh
           </p>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
@@ -838,15 +844,15 @@ export function AdminOverview({
                 key={item.key}
                 type="button"
                 onClick={() => onNavigate(item.key)}
-                className={`group flex flex-col items-start rounded-3xl border p-5 text-left shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${styles.border} ${styles.hoverBorder} ${styles.surface}`}
+                className={`group flex flex-col items-start rounded-2xl border p-5 text-left transition-colors hover:bg-muted/35 ${styles.border} ${styles.hoverBorder} ${styles.surface}`}
               >
                 <div className="flex w-full items-center justify-between">
                   <span
-                    className={`flex h-11 w-11 items-center justify-center rounded-2xl ${styles.iconBg}`}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${styles.iconBg}`}
                   >
                     {item.icon}
                   </span>
-                  <kbd className="hidden rounded-lg border border-border/70 bg-background/70 px-2 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
+                  <kbd className="hidden rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
                     {item.shortcut}
                   </kbd>
                 </div>
@@ -854,7 +860,7 @@ export function AdminOverview({
                   {item.title}
                   <ArrowRight
                     size={16}
-                    className={`transition-transform group-hover:translate-x-0.5 ${styles.iconText}`}
+                    className={`text-muted-foreground transition-colors group-hover:text-foreground`}
                   />
                 </span>
                 <span className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
@@ -870,4 +876,4 @@ export function AdminOverview({
       </div>
     </div>
   );
-}
+});

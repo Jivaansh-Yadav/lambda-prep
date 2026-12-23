@@ -387,11 +387,11 @@ export function ResourceCatalogueModal({
   return (
     <ModalRoot open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <ModalSurface
-        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-5"
-        className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-violet-500/25 bg-background text-foreground shadow-2xl"
+        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-3 sm:p-5"
+        className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-xl"
       >
         {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 bg-gradient-to-r from-violet-500/[0.08] via-indigo-500/[0.05] to-transparent px-6 py-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border bg-muted/50 px-6 py-5">
           <div className="min-w-0">
             <ModalTitle asChild>
               <h2 className="text-xl font-semibold tracking-tight text-foreground">
@@ -488,7 +488,7 @@ export function ResourceCatalogueModal({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
-                  className="inline-flex items-center gap-1 rounded-2xl border border-border/80 bg-muted/40 p-1"
+                  className="inline-flex items-center gap-1 rounded-xl border border-border bg-muted p-1"
                   role="tablist"
                   aria-label="Catalogue table view"
                 >
@@ -497,9 +497,9 @@ export function ResourceCatalogueModal({
                     role="tab"
                     aria-selected={viewMode === 'types'}
                     onClick={() => setViewMode('types')}
-                    className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all sm:text-sm ${
+                    className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
                       viewMode === 'types'
-                        ? 'bg-background text-violet-700 shadow-sm dark:text-violet-300'
+                        ? 'bg-card text-primary shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -510,9 +510,9 @@ export function ResourceCatalogueModal({
                     role="tab"
                     aria-selected={viewMode === 'sums'}
                     onClick={() => setViewMode('sums')}
-                    className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all sm:text-sm ${
+                    className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
                       viewMode === 'sums'
-                        ? 'bg-background text-violet-700 shadow-sm dark:text-violet-300'
+                        ? 'bg-card text-primary shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
