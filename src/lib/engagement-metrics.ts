@@ -26,6 +26,10 @@ export type EngagementBeaconPayload = {
   isSecondPage: boolean;
   /** First page of the session (used to decrement bounce_sessions on page 2). */
   entryPath: string | null;
+  /** IST day bucket ('YYYY-MM-DD') where the session entered. */
+  entryDay?: string | null;
+  /** UTC hour bucket ('YYYY-MM-DDTHH:00:00.000Z') where the session entered. */
+  entryHour?: string | null;
   /** External referrer host captured on entry (null when direct or internal). */
   referrerHost: string | null;
   /** Resource previews opened during this page visit. */
@@ -41,6 +45,8 @@ export type EngagementBeaconPayload = {
 const MAX_PATH_LENGTH = 160;
 const MAX_REFERRER_LENGTH = 120;
 const MAX_TERM_LENGTH = 64;
+const DAY_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const HOUR_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/;
 
 /** Normalizes any URL pathname so D1 rollups and Cloudflare RUM paths join cleanly. */
 export function normalizeAnalyticsPath(raw: string): string {
@@ -173,6 +179,16 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     if (!isExcludedAnalyticsPath(normalizedEntry)) entryPath = normalizedEntry;
   }
 
+  let entryDay: string | null = null;
+  if (typeof d["entryDay"] === "string" && DAY_KEY_PATTERN.test(d["entryDay"].trim())) {
+    entryDay = d["entryDay"].trim();
+  }
+
+  let entryHour: string | null = null;
+  if (typeof d["entryHour"] === "string" && HOUR_KEY_PATTERN.test(d["entryHour"].trim())) {
+    entryHour = d["entryHour"].trim();
+  }
+
   let referrerHost: string | null = null;
   if (typeof d["referrerHost"] === "string" && d["referrerHost"].trim()) {
     const ref = normalizeReferrerHost(d["referrerHost"]);
@@ -215,6 +231,8 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     isEntrySession,
     isSecondPage,
     entryPath,
+    entryDay,
+    entryHour,
     referrerHost,
     resourceOpens,
     outboundClicks,

@@ -261,7 +261,10 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
   ];
 
   // Decrement bounce counters atomically when the visitor advances to page 2.
+  const hourlyStatements: D1PreparedStatement[] = [upsertHourly];
   if (payload.isSecondPage) {
+    const bounceDay = payload.entryDay ?? day;
+    const bounceHour = payload.entryHour ?? hour;
     statements.push(
       db
         .prepare(
@@ -269,7 +272,7 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
            SET bounce_sessions = MAX(0, bounce_sessions - 1), updated_at = ?
            WHERE day = ?`
         )
-        .bind(now, day)
+        .bind(now, bounceDay)
     );
     if (payload.entryPath) {
       statements.push(
@@ -279,9 +282,18 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
              SET bounce_sessions = MAX(0, bounce_sessions - 1)
              WHERE day = ? AND path = ?`
           )
-          .bind(day, payload.entryPath)
+          .bind(bounceDay, payload.entryPath)
       );
     }
+    hourlyStatements.push(
+      db
+        .prepare(
+          `UPDATE site_hourly_stats
+           SET bounce_sessions = MAX(0, bounce_sessions - 1), updated_at = ?
+           WHERE hour = ?`
+        )
+        .bind(now, bounceHour)
+    );
   }
 
   if (country) {
@@ -329,7 +341,7 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
   }
 
   try {
-    await db.batch([...statements, upsertHourly]);
+    await db.batch([...statements, ...hourlyStatements]);
   } catch (error) {
     // Graceful fallback when site_hourly_stats hasn't been migrated yet.
     try {

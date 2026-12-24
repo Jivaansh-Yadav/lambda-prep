@@ -15,6 +15,7 @@ import {
 } from '@/lib/advanced-search';
 import { formatFileSize } from '@/lib/format';
 import { usePersistedFilters } from '@/lib/search-state';
+import { trackEngagementSearch } from '@/lib/engagement-tracker';
 
 import {
   FILE_KIND_LABEL,
@@ -162,6 +163,10 @@ function HitFileCard({
       to={sourcePath}
       search={{ class: entry.classSlug, subject: subjectLabel, file: entry.item.id, stream }}
       className={`resource-file-card tone-${meta.tone}`}
+      onClick={() => {
+        const q = rawQuery.trim();
+        if (q.length >= 2) trackEngagementSearch(q);
+      }}
     >
       <FileRatingBadge fileId={entry.item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>

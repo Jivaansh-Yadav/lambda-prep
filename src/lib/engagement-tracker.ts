@@ -31,7 +31,30 @@ const IDLE_TIMEOUT_MS = 45_000;
 const CHECKPOINT_BACKOFF_MS = [15_000, 45_000, 60_000, 120_000] as const;
 const SESSION_PAGE_COUNT_KEY = "lp.eng.pages";
 const SESSION_ENTRY_PATH_KEY = "lp.eng.entry";
+const SESSION_ENTRY_DAY_KEY = "lp.eng.entryDay";
+const SESSION_ENTRY_HOUR_KEY = "lp.eng.entryHour";
 const SESSION_REFERRER_KEY = "lp.eng.ref";
+
+const IST_DAY_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function currentIstDay(date: Date = new Date()): string {
+  const parts = IST_DAY_FMT.formatToParts(date);
+  const y = parts.find((p) => p.type === "year")?.value ?? "";
+  const m = parts.find((p) => p.type === "month")?.value ?? "";
+  const d = parts.find((p) => p.type === "day")?.value ?? "";
+  return `${y}-${m}-${d}`;
+}
+
+function currentUtcHourBucket(date: Date = new Date()): string {
+  const b = new Date(date.getTime());
+  b.setUTCMinutes(0, 0, 0);
+  return b.toISOString();
+}
 
 type PageState = {
   path: string;
@@ -49,11 +72,15 @@ type PageState = {
   isEntrySession: boolean;
   isSecondPage: boolean;
   entryPath: string | null;
+  entryDay: string | null;
+  entryHour: string | null;
   referrerHost: string | null;
   /** Action counters accumulated since the last flush. */
   resourceOpens: number;
   outboundClicks: number;
   searchTerms: string[];
+  /** Search terms already queued on this page visit (prevents 2s-pause + click double counts). */
+  seenSearchTerms: Set<string>;
   /** Number of periodic checkpoints already sent on this page view. */
   checkpointCount: number;
 };
@@ -246,6 +273,8 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
     isEntrySession: shouldSendView && currentPage.isEntrySession,
     isSecondPage: shouldSendView && currentPage.isSecondPage,
     entryPath: currentPage.entryPath,
+    entryDay: currentPage.entryDay,
+    entryHour: currentPage.entryHour,
     referrerHost: shouldSendView && currentPage.isEntrySession ? currentPage.referrerHost : null,
     resourceOpens: currentPage.resourceOpens,
     outboundClicks: currentPage.outboundClicks,
@@ -322,20 +351,30 @@ export function trackEngagementRoute(pathname: string): void {
   const isSecondPage = safePrev === 1;
 
   let entryPath: string | null = null;
+  let entryDay: string | null = null;
+  let entryHour: string | null = null;
   let referrerHost: string | null = null;
+
+  const now = Date.now();
+  const nowDate = new Date(now);
 
   if (isEntrySession) {
     entryPath = normalized;
+    entryDay = currentIstDay(nowDate);
+    entryHour = currentUtcHourBucket(nowDate);
     writeSessionStorage(SESSION_ENTRY_PATH_KEY, normalized);
+    writeSessionStorage(SESSION_ENTRY_DAY_KEY, entryDay);
+    writeSessionStorage(SESSION_ENTRY_HOUR_KEY, entryHour);
     const ref = normalizeReferrerHost(document.referrer, window.location.hostname);
     referrerHost = ref === "internal" ? null : ref;
     if (referrerHost) writeSessionStorage(SESSION_REFERRER_KEY, referrerHost);
   } else {
     entryPath = readSessionStorage(SESSION_ENTRY_PATH_KEY);
+    entryDay = readSessionStorage(SESSION_ENTRY_DAY_KEY);
+    entryHour = readSessionStorage(SESSION_ENTRY_HOUR_KEY);
     referrerHost = readSessionStorage(SESSION_REFERRER_KEY);
   }
 
-  const now = Date.now();
   currentPage = {
     path: normalized,
     activeMs: 0,
@@ -346,10 +385,13 @@ export function trackEngagementRoute(pathname: string): void {
     isEntrySession,
     isSecondPage,
     entryPath,
+    entryDay,
+    entryHour,
     referrerHost,
     resourceOpens: 0,
     outboundClicks: 0,
     searchTerms: [],
+    seenSearchTerms: new Set<string>(),
     checkpointCount: 0,
   };
   scheduleIdlePause();
@@ -370,12 +412,14 @@ export function trackEngagementOutboundClick(): void {
   recordInteraction();
 }
 
-/** Records a committed search query on the active page (deduped, capped per flush). */
+/** Records a committed search query on the active page (deduped per page visit, capped per flush). */
 export function trackEngagementSearch(rawQuery: string): void {
   if (!currentPage) return;
   const term = normalizeSearchTerm(rawQuery);
   if (!term) return;
-  if (!currentPage.searchTerms.includes(term) && currentPage.searchTerms.length < MAX_SEARCH_TERMS_PER_FLUSH) {
+  if (currentPage.seenSearchTerms.has(term)) return;
+  if (currentPage.searchTerms.length < MAX_SEARCH_TERMS_PER_FLUSH) {
+    currentPage.seenSearchTerms.add(term);
     currentPage.searchTerms.push(term);
   }
   recordInteraction();

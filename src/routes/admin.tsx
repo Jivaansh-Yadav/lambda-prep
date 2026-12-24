@@ -244,6 +244,14 @@ function AdminPage() {
   const [schemaStatus, setSchemaStatus] = useState<SchemaStatus | null>(null);
   const [openIssuesCount, setOpenIssuesCount] = useState(0);
   const [recentReports, setRecentReports] = useState<ResourceIssueRow[]>([]);
+  const [pendingContributionsCount, setPendingContributionsCount] = useState(0);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const [lastCrawlSummary, setLastCrawlSummary] = useState<{
+    delta: number | null;
+    grandTotal: number | null;
+    runNumber?: number | null;
+    createdAt?: string | null;
+  } | null>(null);
   const [initialManageTab, setInitialManageTab] = useState<'drive' | 'workflow'>('drive');
 
   async function handleUnlock(e: React.FormEvent) {
@@ -494,6 +502,47 @@ function AdminPage() {
         if (res.configured) {
           setOpenIssuesCount(res.openCount);
           setRecentReports(res.rows.slice(0, 5));
+        }
+      })
+      .catch(() => undefined);
+    void getAdminContributions({ data: {} })
+      .then((res) => {
+        if (res.configured) {
+          setPendingContributionsCount(
+            res.contributions.filter((c) => c.status === 'pending').length,
+          );
+        }
+      })
+      .catch(() => undefined);
+    void getAdminContactMessages({ data: {} })
+      .then((res) => {
+        if (res.configured) {
+          setUnreadMessagesCount(res.messages.filter((m) => m.status === 'unread').length);
+        }
+      })
+      .catch(() => undefined);
+    void getResourceCatalogueHistory({ data: { limit: 10 } })
+      .then((res) => {
+        if (res.ok) {
+          const withCounts = res.runs.find((r) => r.counts !== null);
+          if (withCounts && withCounts.counts) {
+            setLastCrawlSummary({
+              delta: withCounts.deltaFromPrevious,
+              grandTotal: withCounts.counts.grandTotal,
+              runNumber: withCounts.runNumber,
+              createdAt: withCounts.createdAt,
+            });
+          } else if (res.localSnapshot) {
+            setLastCrawlSummary({
+              delta: null,
+              grandTotal: res.localSnapshot.grandTotal,
+            });
+          }
+        } else if (res.localSnapshot) {
+          setLastCrawlSummary({
+            delta: null,
+            grandTotal: res.localSnapshot.grandTotal,
+          });
         }
       })
       .catch(() => undefined);
@@ -986,16 +1035,6 @@ function AdminPage() {
                 ))}
               </div>
             )}
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="hidden h-10 items-center gap-2 rounded-2xl border border-border/80 bg-background/80 px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground sm:inline-flex"
-              title="Open command palette (Ctrl/⌘ + K)"
-            >
-              <Search size={14} />
-              <span>Jump…</span>
-              <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">⌘K</kbd>
-            </button>
             {showRangeControls && (
               <RangeSelect
                 value={range}
@@ -1070,6 +1109,9 @@ function AdminPage() {
               schemaStatus={schemaStatus}
               openIssuesCount={openIssuesCount}
               recentReports={recentReports}
+              pendingContributionsCount={pendingContributionsCount}
+              unreadMessagesCount={unreadMessagesCount}
+              lastCrawlSummary={lastCrawlSummary}
               onNavigate={(section) => setOpenSection(section)}
             />
           </>

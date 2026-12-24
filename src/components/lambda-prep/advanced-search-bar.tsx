@@ -189,8 +189,8 @@ export function AdvancedSearchBar({
     };
   }, []);
 
-  // Automatically record meaningful queries after the student pauses typing (900ms)
-  // so clicking directly into a result card still remembers the search.
+  // Record meaningful queries to D1 only after a 2-second pause in typing
+  // so slow typing doesn't trigger unnecessary writes or pollute analytics.
   useEffect(() => {
     const trimmed = filters.query.trim();
     if (trimmed.length < 2) {
@@ -204,7 +204,7 @@ export function AdvancedSearchBar({
         lastTrackedTermRef.current = key;
         trackEngagementSearch(trimmed);
       }
-    }, 900);
+    }, 2000);
     return () => clearTimeout(timer);
   }, [filters.query]);
 
@@ -255,6 +255,13 @@ export function AdvancedSearchBar({
   const update = (patch: Partial<AdvancedSearchFilters>) => {
     onActivateCorpus?.();
     onChange({ ...filters, ...patch });
+  };
+
+  const saveRecentLocal = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed.length >= 2) {
+      setRecentSearches(prev => saveRecentSearch(trimmed, prev));
+    }
   };
 
   const commitQuery = (value: string) => {
@@ -437,7 +444,7 @@ export function AdvancedSearchBar({
                 setRecentsPinned(false);
               }}
               onBlur={() => {
-                commitQuery(filters.query);
+                saveRecentLocal(filters.query);
               }}
               onChange={e => {
                 update({ query: e.target.value });

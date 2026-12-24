@@ -7,7 +7,6 @@ import type { ClassSubjectAnalytics } from './analytics-breakdown';
 import type { MergedDeepAnalytics } from './analytics-merge';
 import { formatDurationMs } from './engagement-metrics';
 import { formatMomentLabel, SITE_TIMEZONE_LABEL } from './time-labels';
-import { downloadCsv } from '@/components/lambda-prep/admin-analytics/admin-ui';
 
 export type ExportFormat = 'pdf' | 'md' | 'csv';
 
@@ -19,9 +18,26 @@ export type ExportBarItem = {
 };
 
 export type ExportBarChart = {
+  type?: 'bar';
   title: string;
   items: ExportBarItem[];
 };
+
+export type ExportLineSeries = {
+  label: string;
+  color: [number, number, number];
+  values: number[];
+};
+
+export type ExportLineChart = {
+  type: 'line';
+  title: string;
+  subtitle?: string;
+  labels: string[];
+  series: ExportLineSeries[];
+};
+
+export type ExportChart = ExportBarChart | ExportLineChart;
 
 export type ExportSectionPayload = {
   id: string;
@@ -30,9 +46,9 @@ export type ExportSectionPayload = {
   headers: string[];
   rows: Array<Array<string | number>>;
   summaryNotes?: Array<{ label: string; value: string }>;
-  /** Optional native vector bar chart(s) rendered above the table in PDF exports. */
-  charts?: ExportBarChart[];
-  /** Accent RGB color used for table headers and section numbers in PDF exports. */
+  /** Optional native vector chart(s) rendered above the table in PDF exports. */
+  charts?: ExportChart[];
+  /** Accent RGB color used for section numbers, chart cues, and header rules in PDF exports. */
   accent?: [number, number, number];
 };
 
@@ -43,6 +59,8 @@ export type ExportAnalyticsExtras = {
   resourceStats?: AdminResourceStatsResult | null;
 };
 
+const BRAND_NAME = 'lambda.';
+const BRAND_FILE_PREFIX = 'lambda';
 const LOGO_URL = '/lambda-prep-logo.svg';
 
 const ACCENT_INDIGO: [number, number, number] = [59, 102, 245];
@@ -62,7 +80,52 @@ const BAR_PALETTE: Array<[number, number, number]> = [
   ACCENT_ROSE,
 ];
 
-/** Rasterizes `/lambda-prep-logo.svg` into a PNG data URL for crisp embedding in jsPDF. */
+/**
+ * Normalizes Unicode glyphs to crisp WinAnsi-safe equivalents so jsPDF's
+ * built-in Helvetica never renders weird character gaps, missing symbols,
+ * or broken line wraps.
+ */
+function sanitizePdfText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '-';
+  return String(raw)
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2014\u2013\u2212]/g, '-')
+    .replace(/\u00B7/g, ' | ')
+    .replace(/\u00D7/g, 'x')
+    .replace(/\u2192/g, '->')
+    .replace(/\u2190/g, '<-')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u00F7/g, '/')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\u2605/g, ' stars')
+    .replace(/\s*\|\s*\|\s*/g, ' | ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .split('')
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126) || (code >= 161 && code <= 255);
+    })
+    .join('')
+    .trim();
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '').replace(/\r\n|\r|\n/g, ' ');
+  if (/[",]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Rasterizes `/lambda-prep-logo.svg` into a transparent, aspect-locked 1:1 PNG
+ * with generous internal padding so it sits cleanly on white PDF pages with
+ * zero dark box and zero width stretching.
+ */
 async function loadLogoPngDataUrl(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   try {
@@ -73,15 +136,23 @@ async function loadLogoPngDataUrl(): Promise<string | null> {
       img.onerror = () => reject(new Error('Logo load failed'));
       img.src = LOGO_URL;
     });
-    const size = 200;
+    const size = 256;
+    const pad = 20;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, size, size);
-    ctx.drawImage(img, 10, 10, size - 20, size - 20);
+    ctx.clearRect(0, 0, size, size);
+    const natW = img.naturalWidth || size;
+    const natH = img.naturalHeight || size;
+    const maxDraw = size - pad * 2;
+    const scale = Math.min(maxDraw / natW, maxDraw / natH);
+    const drawW = natW * scale;
+    const drawH = natH * scale;
+    const dx = (size - drawW) / 2;
+    const dy = (size - drawH) / 2;
+    ctx.drawImage(img, dx, dy, drawW, drawH);
     return canvas.toDataURL('image/png');
   } catch {
     return null;
@@ -109,14 +180,42 @@ function slugifyFile(raw: string): string {
 }
 
 function formatDeltaText(val: number | null, unit: '%' | 'pt' = '%'): string {
-  if (val === null || !Number.isFinite(val)) return '—';
-  const sign = val > 0 ? '+' : val < 0 ? '−' : '';
+  if (val === null || !Number.isFinite(val)) return '-';
+  const sign = val > 0 ? '+' : val < 0 ? '-' : '';
   return `${sign}${Math.abs(val).toFixed(unit === 'pt' ? 1 : 0)}${unit}`;
 }
 
 function capitalize(raw: string): string {
   if (!raw) return raw;
   return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+function shortBucketLabel(rawKey: string, isHourly: boolean): string {
+  if (isHourly && rawKey.length >= 16) {
+    // 'YYYY-MM-DDTHH:00:00.000Z' -> 'HH:00'
+    return `${rawKey.slice(11, 13)}:00`;
+  }
+  if (rawKey.length >= 10) {
+    // 'YYYY-MM-DD' -> 'MM-DD'
+    return rawKey.slice(5, 10);
+  }
+  return rawKey.slice(0, 10);
+}
+
+const NUMERIC_HEADER_HINT =
+  /(views?|loads?|visits?|sessions?|count|share|%|delta|rate|time|scroll|bounce|opens?|search(es)?|clicks?|exits?|rating|comments?|shares?|files?|metric|value|writes?)/i;
+
+function isNumericColumnHeader(header: string, colIdx: number): boolean {
+  if (colIdx === 0) return false;
+  return NUMERIC_HEADER_HINT.test(header);
+}
+
+function isLikelyNumericValue(raw: string): boolean {
+  const s = sanitizePdfText(raw);
+  if (!s || s === '-') return true;
+  if (s.length > 26) return false;
+  return /^[~+-]?[\d.,]+(?:\s*(?:%|pt|s|m|h|ms|stars|votes|total shares))?(?:\s*\([\d.,\s]+\))?$/i.test(s) ||
+    /^\d+\s*\/\s*\d+(?:\s*\/\s*\d+)?$/.test(s);
 }
 
 /** Builds complete, un-truncated structured sections with vector charts for PDF / MD / CSV exports. */
@@ -131,52 +230,67 @@ export function buildAnalyticsExportSections(
 
   const windowAuditNote =
     merged.range === '24h'
-      ? 'Rolling 24-hour window (hourly UTC buckets for Cloudflare Traffic/RUM, D1 hourly site/resource rollups, and exact timestamps for ratings/comments/shares/campaigns/exits).'
+      ? `Rolling 24-hour window (hourly UTC buckets for Cloudflare Traffic/RUM, D1 hourly rollups, and exact timestamps for ratings, comments, shares, campaigns, and exits).`
       : merged.range === 'today'
         ? `Current calendar day in ${SITE_TIMEZONE_LABEL} (from 00:00 ${SITE_TIMEZONE_LABEL} to export time across all cards and tables).`
         : `Selected window (${merged.bucket === 'hour' ? 'hourly' : 'daily'} aggregation).`;
 
+  const pagesPerSession =
+    summary.visitsSource === 'cloudflare' && summary.cfPageLoads > 0 && summary.cfVisits > 0
+      ? (summary.cfPageLoads / summary.cfVisits).toFixed(2)
+      : summary.visitsSource === 'd1' && summary.d1Views > 0 && summary.d1Sessions > 0
+        ? (summary.d1Views / summary.d1Sessions).toFixed(2)
+        : '-';
+
+  const pagesPerSessionNote =
+    summary.visitsSource === 'cloudflare'
+      ? 'Cloudflare Edge loads / Cloudflare visits'
+      : summary.visitsSource === 'd1'
+        ? 'D1 views / D1 sessions'
+        : 'Requires matching view and session source';
+
   const kpiSection: ExportSectionPayload = {
     id: 'kpis',
     title: 'Executive KPI Snapshot',
-    subtitle: `${windowAuditNote}`,
+    subtitle: windowAuditNote,
     accent: ACCENT_INDIGO,
     summaryNotes: [
       { label: 'Total Views', value: summary.pageViews.toLocaleString() },
       { label: 'Sessions', value: summary.visits.toLocaleString() },
-      { label: 'Avg Read Time', value: summary.avgActiveMs > 0 ? formatDurationMs(summary.avgActiveMs) : '—' },
-      { label: 'Bounce Rate', value: summary.bounceRatePct !== null ? `${summary.bounceRatePct.toFixed(1)}%` : '—' },
+      { label: 'Avg Read Time', value: summary.avgActiveMs > 0 ? formatDurationMs(summary.avgActiveMs) : '-' },
+      { label: 'Bounce Rate', value: summary.bounceRatePct !== null ? `${summary.bounceRatePct.toFixed(1)}%` : '-' },
     ],
-    headers: ['Metric', 'Value', 'Prior Period Delta', 'Details & Source'],
+    headers: ['Metric', 'Value', 'Prior Delta', 'Details & Source'],
     rows: [
-      ['Total page views', summary.pageViews.toLocaleString(), formatDeltaText(deltas.viewsPct), `Primary source: ${summary.pageViewsSource} (Edge ${summary.cfPageLoads.toLocaleString()} · D1 ${summary.d1Views.toLocaleString()})`],
-      ['Sessions / visits', summary.visits.toLocaleString(), formatDeltaText(deltas.sessionsPct), `Primary source: ${summary.visitsSource} (CF ${summary.cfVisits.toLocaleString()} · RUM ${summary.rumVisits.toLocaleString()} · D1 ${summary.d1Sessions.toLocaleString()})`],
-      ['Pages per session', summary.visits > 0 ? (summary.pageViews / summary.visits).toFixed(2) : '—', '—', 'Calculated from headline views ÷ sessions'],
-      ['Avg active reading time', summary.avgActiveMs > 0 ? formatDurationMs(summary.avgActiveMs) : '—', formatDeltaText(deltas.avgActivePct), `${formatDurationMs(summary.totalActiveMs)} total visible active time`],
-      ['Avg session reading time', summary.avgSessionMs > 0 ? formatDurationMs(summary.avgSessionMs) : '—', '—', 'Total active reading time ÷ D1 sessions'],
-      ['Avg scroll depth', summary.avgScrollPct !== null ? `${summary.avgScrollPct.toFixed(1)}%` : '—', '—', `${summary.scrolled50Views.toLocaleString()} views reached ≥ 50% scroll depth`],
-      ['Deep scroll rate (50%+)', summary.scrolled50Pct !== null ? `${summary.scrolled50Pct.toFixed(1)}%` : '—', '—', 'Share of daily views scrolled at least halfway'],
-      ['Bounce rate', summary.bounceRatePct !== null ? `${summary.bounceRatePct.toFixed(1)}%` : '—', formatDeltaText(deltas.bounceRatePts, 'pt'), `${summary.bounceSessions.toLocaleString()} single-page visits of ${summary.d1Sessions.toLocaleString()} sessions`],
-      ['Total student actions', summary.totalActions.toLocaleString(), formatDeltaText(deltas.actionsPct), `${summary.resourceOpens} opens · ${summary.searches} searches · ${summary.socialActions} social · ${summary.outboundClicks} exits`],
-      ['Resource opens', summary.resourceOpens.toLocaleString(), '—', `Catalog views: ${summary.catalogResourceViews.toLocaleString()}`],
-      ['Searches', summary.searches.toLocaleString(), '—', 'Privacy-safe normalized search queries'],
-      ['Ratings / Shares / Comments', `${summary.ratings} / ${summary.shares} / ${summary.comments}`, '—', `${summary.socialActions.toLocaleString()} total community actions`],
-      ['Doxxmarks outbound exits', summary.outboundClicks.toLocaleString(), '—', 'Tracked outbound study sessions'],
-      ['D1 daily writes estimate', `~${summary.todayWritesEstimate.toLocaleString()}`, '—', `${((summary.todayWritesEstimate / 100_000) * 100).toFixed(1)}% of 100,000/day free-tier limit`],
+      ['Total page views', summary.pageViews.toLocaleString(), formatDeltaText(deltas.viewsPct), `Primary: ${summary.pageViewsSource} (Edge ${summary.cfPageLoads.toLocaleString()} | D1 ${summary.d1Views.toLocaleString()})`],
+      ['Sessions / visits', summary.visits.toLocaleString(), formatDeltaText(deltas.sessionsPct), `Primary: ${summary.visitsSource} (CF ${summary.cfVisits.toLocaleString()} | RUM ${summary.rumVisits.toLocaleString()} | D1 ${summary.d1Sessions.toLocaleString()})`],
+      ['Pages per session', pagesPerSession, '-', pagesPerSessionNote],
+      ['Avg active reading time', summary.avgActiveMs > 0 ? formatDurationMs(summary.avgActiveMs) : '-', formatDeltaText(deltas.avgActivePct), `${formatDurationMs(summary.totalActiveMs)} total visible active time`],
+      ['Avg session reading time', summary.avgSessionMs > 0 ? formatDurationMs(summary.avgSessionMs) : '-', '-', 'Total active reading time / D1 sessions'],
+      ['Avg scroll depth', summary.avgScrollPct !== null ? `${summary.avgScrollPct.toFixed(1)}%` : '-', '-', `${summary.scrolled50Views.toLocaleString()} views reached >= 50% scroll depth`],
+      ['Deep scroll rate (50%+)', summary.scrolled50Pct !== null ? `${summary.scrolled50Pct.toFixed(1)}%` : '-', '-', 'Share of daily views scrolled at least halfway'],
+      ['Bounce rate', summary.bounceRatePct !== null ? `${summary.bounceRatePct.toFixed(1)}%` : '-', formatDeltaText(deltas.bounceRatePts, 'pt'), `${summary.bounceSessions.toLocaleString()} single-page of ${summary.d1Sessions.toLocaleString()} D1 sessions`],
+      ['Total student actions', summary.totalActions.toLocaleString(), formatDeltaText(deltas.actionsPct), `${summary.resourceOpens} opens | ${summary.searches} searches | ${summary.socialActions} social | ${summary.outboundClicks} exits`],
+      ['Resource opens', summary.resourceOpens.toLocaleString(), '-', `Catalog file views: ${summary.catalogResourceViews.toLocaleString()}`],
+      ['Searches', summary.searches.toLocaleString(), '-', 'Privacy-safe normalized queries (2s pause or result click)'],
+      ['Ratings / Shares / Comments', `${summary.ratings} / ${summary.shares} / ${summary.comments}`, '-', `${summary.socialActions.toLocaleString()} total community actions`],
+      ['Doxxmarks outbound exits', summary.outboundClicks.toLocaleString(), '-', 'Tracked outbound study sessions'],
+      ['D1 daily writes estimate', `~${summary.todayWritesEstimate.toLocaleString()}`, '-', `${((summary.todayWritesEstimate / 100_000) * 100).toFixed(1)}% of 100,000/day free-tier limit`],
     ],
   };
 
   const sections: ExportSectionPayload[] = [kpiSection];
 
-  // 2. Source comparison (always rich in detailed, concise in summary)
+  // 2. Source comparison
   if (isDetailed) {
     sections.push({
       id: 'source-comparison',
       title: 'D1 vs RUM vs Edge Source Comparison',
-      subtitle: 'Diagnoses ad-blocker gaps, bot traffic, SPA navigations, and tracking coverage across all 3 data pipelines.',
+      subtitle: 'Compares tracking coverage, ad-blocker gaps, and SPA navigation capture across all three pipelines.',
       accent: ACCENT_VIOLET,
       charts: [
         {
+          type: 'bar',
           title: 'Headline volume by tracker',
           items: [
             { label: 'Cloudflare Edge loads', value: summary.cfPageLoads, displayValue: summary.cfPageLoads.toLocaleString(), color: ACCENT_INDIGO },
@@ -189,45 +303,70 @@ export function buildAnalyticsExportSections(
       ],
       headers: ['Data Source', 'Views / Loads', 'Visits / Sessions', 'Coverage vs Edge', 'Primary Role'],
       rows: [
-        ['In-site D1 Tracker', summary.d1Views.toLocaleString(), summary.d1Sessions.toLocaleString(), summary.d1VsCfRatioPct !== null ? `${summary.d1VsCfRatioPct.toFixed(1)}%` : '—', 'SPA route switches, reading time, scroll, bounce, searches'],
-        ['Cloudflare Web Analytics (RUM)', '—', summary.rumVisits.toLocaleString(), summary.rumCoveragePct !== null ? `${summary.rumCoveragePct.toFixed(1)}%` : '—', 'Browsers, devices, countries, referrers at zero D1 cost'],
-        ['Cloudflare Edge (Zone HTTP)', summary.cfPageLoads.toLocaleString(), summary.cfVisits.toLocaleString(), '100.0%', 'Ad-blocker-proof server/edge page-load baseline'],
-        ['Window methodology', merged.usesRollingHourlyTotals ? 'Hourly D1 rollup' : 'Daily IST rollup', merged.bucket === 'hour' ? 'Hourly buckets' : 'Daily buckets', '—', merged.trackedHost ? `Host: ${merged.trackedHost}` : 'Default zone'],
+        ['In-site D1 Tracker', summary.d1Views.toLocaleString(), summary.d1Sessions.toLocaleString(), summary.d1VsCfRatioPct !== null ? `${summary.d1VsCfRatioPct.toFixed(1)}%` : '-', 'SPA route switches, reading time, scroll, bounce, searches'],
+        ['Cloudflare Web Analytics (RUM)', '-', summary.rumVisits.toLocaleString(), summary.rumCoveragePct !== null ? `${summary.rumCoveragePct.toFixed(1)}%` : '-', 'Browsers, devices, countries, referrers at zero D1 cost'],
+        ['Cloudflare Edge (Zone HTTP)', summary.cfPageLoads.toLocaleString(), summary.cfVisits.toLocaleString(), '100.0%', 'Primary ad-blocker-proof views and sessions baseline'],
+        ['Window methodology', merged.usesRollingHourlyTotals ? 'Hourly D1 rollup' : 'Daily IST rollup', merged.bucket === 'hour' ? 'Hourly buckets' : 'Daily buckets', '-', merged.trackedHost ? `Host: ${merged.trackedHost}` : 'Default zone'],
       ],
     });
   }
 
-  // 3. Trend series (complete, zero truncation)
+  // 3. Trend series with native vector line chart!
+  const trendCharts: ExportChart[] = [];
+  if (merged.trendSeries.length >= 2) {
+    trendCharts.push({
+      type: 'line',
+      title: merged.bucket === 'hour' ? 'Hourly traffic trend' : 'Daily traffic trend',
+      subtitle: 'Page views vs sessions across all buckets in the selected window.',
+      labels: merged.trendSeries.map((pt) => shortBucketLabel(pt.key, merged.bucket === 'hour')),
+      series: [
+        {
+          label: 'Views',
+          color: ACCENT_INDIGO,
+          values: merged.trendSeries.map((pt) => pt.cfPageLoads ?? pt.d1PageViews ?? 0),
+        },
+        {
+          label: 'Sessions',
+          color: ACCENT_EMERALD,
+          values: merged.trendSeries.map((pt) => pt.cfVisits ?? pt.d1Sessions ?? 0),
+        },
+      ],
+    });
+  }
+
   sections.push({
     id: 'trend',
     title: 'Traffic & Engagement Trend',
-    subtitle: merged.bucket === 'hour'
-      ? `All ${merged.trendSeries.length} hourly buckets (UTC ISO timestamps; displayed in ${SITE_TIMEZONE_LABEL} inside the dashboard).`
-      : `All ${merged.trendSeries.length} daily buckets across the selected window.`,
+    subtitle:
+      merged.bucket === 'hour'
+        ? `All ${merged.trendSeries.length} hourly buckets (UTC ISO timestamps; dashboard displays ${SITE_TIMEZONE_LABEL}).`
+        : `All ${merged.trendSeries.length} daily buckets across the selected window.`,
     accent: ACCENT_INDIGO,
+    charts: trendCharts,
     headers: ['Bucket', 'Edge Loads', 'CF Visits', 'D1 Views', 'D1 Sessions', 'Avg Read (s)', 'Bounce %', 'Opens', 'Searches', 'Exits'],
     rows: merged.trendSeries.map((pt) => [
       pt.key,
-      pt.cfPageLoads ?? '—',
-      pt.cfVisits ?? '—',
-      pt.d1PageViews ?? '—',
-      pt.d1Sessions ?? '—',
-      pt.d1AvgActiveSec ?? '—',
-      pt.d1BounceRatePct !== null ? `${pt.d1BounceRatePct.toFixed(1)}%` : '—',
-      pt.d1ResourceOpens ?? '—',
-      pt.d1Searches ?? '—',
-      pt.d1OutboundClicks ?? '—',
+      pt.cfPageLoads ?? '-',
+      pt.cfVisits ?? '-',
+      pt.d1PageViews ?? '-',
+      pt.d1Sessions ?? '-',
+      pt.d1AvgActiveSec ?? '-',
+      pt.d1BounceRatePct !== null ? `${pt.d1BounceRatePct.toFixed(1)}%` : '-',
+      pt.d1ResourceOpens ?? '-',
+      pt.d1Searches ?? '-',
+      pt.d1OutboundClicks ?? '-',
     ]),
   });
 
-  // 4. Engagement Funnel & Portal Sections
+  // 4. Engagement Funnel
   sections.push({
     id: 'funnel',
     title: 'Engagement Funnel',
-    subtitle: 'Complete progression from top-level page views through deep reading, resource opens, searches, and community activity.',
+    subtitle: 'Progression from top-level page views through deep reading, resource opens, searches, and community activity.',
     accent: ACCENT_TEAL,
     charts: [
       {
+        type: 'bar',
         title: 'Funnel stage counts',
         items: merged.funnel.map((f, idx) => ({
           label: f.label,
@@ -241,40 +380,43 @@ export function buildAnalyticsExportSections(
     rows: merged.funnel.map((f) => [
       f.label,
       f.count.toLocaleString(),
-      f.rateFromTopPct !== null ? `${f.rateFromTopPct.toFixed(1)}%` : '—',
+      f.rateFromTopPct !== null ? `${f.rateFromTopPct.toFixed(1)}%` : '-',
       f.source.toUpperCase(),
     ]),
   });
 
+  // 5. Portal Sections
   sections.push({
     id: 'sections',
     title: 'Portal Section Performance',
     subtitle: 'Traffic and reading engagement across major portal areas (Home, Class hubs, Resource library, Timetables, Contribute).',
     accent: ACCENT_INDIGO,
-    charts: merged.sections.length > 0
-      ? [
-          {
-            title: 'Views by portal section',
-            items: merged.sections.map((s, idx) => ({
-              label: s.label,
-              value: Math.max(s.d1Views, s.cfPageViews),
-              displayValue: Math.max(s.d1Views, s.cfPageViews).toLocaleString(),
-              color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
-            })),
-          },
-        ]
-      : [],
+    charts:
+      merged.sections.length > 0
+        ? [
+            {
+              type: 'bar',
+              title: 'Views by portal section',
+              items: merged.sections.map((s, idx) => ({
+                label: s.label,
+                value: Math.max(s.d1Views, s.cfPageViews),
+                displayValue: Math.max(s.d1Views, s.cfPageViews).toLocaleString(),
+                color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
+              })),
+            },
+          ]
+        : [],
     headers: ['Section', 'Edge Views', 'D1 Views', 'Total Active Time', 'Avg Active Time'],
     rows: merged.sections.map((s) => [
       s.label,
       s.cfPageViews.toLocaleString(),
       s.d1Views.toLocaleString(),
-      s.activeMs > 0 ? formatDurationMs(s.activeMs) : '—',
-      s.avgActiveMs > 0 ? formatDurationMs(s.avgActiveMs) : '—',
+      s.activeMs > 0 ? formatDurationMs(s.activeMs) : '-',
+      s.avgActiveMs > 0 ? formatDurationMs(s.avgActiveMs) : '-',
     ]),
   });
 
-  // 5. Class-Sorted, Subject-Sorted & Class × Subject Matrix (COMPLETE!)
+  // 6. Class-Sorted and Subject-Sorted (SEPARATE, unmerged tables!)
   if (breakdown) {
     const classesByViews = [...breakdown.byClass].sort(
       (a, b) =>
@@ -284,25 +426,27 @@ export function buildAnalyticsExportSections(
     sections.push({
       id: 'by-class',
       title: 'Class-Sorted Analytics (All Classes)',
-      subtitle: 'Unified breakdown across ICSE 9, ICSE 10, ISC 11, and ISC 12 combining route engagement, resource activity, ratings, and exits.',
+      subtitle: 'Class-level metrics across ICSE 9, ICSE 10, ISC 11, and ISC 12 combining route engagement, resource activity, ratings, and exits.',
       accent: ACCENT_INDIGO,
       summaryNotes: [
         { label: 'Class Page Views', value: breakdown.totals.classPageViews.toLocaleString() },
         { label: 'Resource Views', value: breakdown.totals.resourceViews.toLocaleString() },
-        { label: 'File Study Time', value: breakdown.totals.resourceTimeMs > 0 ? formatDurationMs(breakdown.totals.resourceTimeMs) : '—' },
+        { label: 'File Study Time', value: breakdown.totals.resourceTimeMs > 0 ? formatDurationMs(breakdown.totals.resourceTimeMs) : '-' },
         { label: 'Doxx Exits', value: breakdown.totals.doxxClicks.toLocaleString() },
       ],
       charts: [
         {
+          type: 'bar',
           title: 'Combined views by class (Page + Resource)',
           items: classesByViews.map((c, idx) => ({
             label: c.classLabel,
             value: c.pageViews + c.resourceViews,
-            displayValue: `${(c.pageViews + c.resourceViews).toLocaleString()} (${c.pageViews} pg · ${c.resourceViews} file)`,
+            displayValue: `${(c.pageViews + c.resourceViews).toLocaleString()} (${c.pageViews} pg | ${c.resourceViews} file)`,
             color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
           })),
         },
         {
+          type: 'bar',
           title: 'Total active study time by class (Page + Resource)',
           items: [...breakdown.byClass]
             .sort((a, b) => b.activeMs + b.resourceTimeMs - (a.activeMs + a.resourceTimeMs))
@@ -320,12 +464,12 @@ export function buildAnalyticsExportSections(
         c.pageViews.toLocaleString(),
         c.d1Views.toLocaleString(),
         c.rumVisits.toLocaleString(),
-        c.activeMs > 0 ? formatDurationMs(c.activeMs) : '—',
-        c.avgScrollPct !== null ? `${c.avgScrollPct.toFixed(0)}%` : '—',
-        c.bounceRatePct !== null ? `${c.bounceRatePct.toFixed(0)}%` : '—',
+        c.activeMs > 0 ? formatDurationMs(c.activeMs) : '-',
+        c.avgScrollPct !== null ? `${c.avgScrollPct.toFixed(0)}%` : '-',
+        c.bounceRatePct !== null ? `${c.bounceRatePct.toFixed(0)}%` : '-',
         c.resourceViews.toLocaleString(),
-        c.resourceTimeMs > 0 ? formatDurationMs(c.resourceTimeMs) : '—',
-        c.resourceAvgRating !== null ? `${c.resourceAvgRating.toFixed(2)} (${c.resourceRatingsCount})` : '—',
+        c.resourceTimeMs > 0 ? formatDurationMs(c.resourceTimeMs) : '-',
+        c.resourceAvgRating !== null ? `${c.resourceAvgRating.toFixed(2)} (${c.resourceRatingsCount})` : '-',
         `${c.resourceComments} / ${c.resourceShares} / ${c.doxxClicks}`,
       ]),
     });
@@ -338,26 +482,26 @@ export function buildAnalyticsExportSections(
         accent: ACCENT_EMERALD,
         charts: [
           {
+            type: 'bar',
             title: 'Top subjects by combined views',
             items: breakdown.bySubject.slice(0, 14).map((s, idx) => ({
               label: s.subjectLabel,
               value: s.pageViews + s.resourceViews,
-              displayValue: `${(s.pageViews + s.resourceViews).toLocaleString()} (${s.pageViews} pg · ${s.resourceViews} file)`,
+              displayValue: `${(s.pageViews + s.resourceViews).toLocaleString()} (${s.pageViews} pg | ${s.resourceViews} file)`,
               color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
             })),
           },
         ],
-        headers: ['Subject', 'Classes', 'Page Views', 'Page Time', 'Scroll', 'Bounce', 'Res. Views', 'Res. Time', 'Rating', 'C / S / Exits'],
+        headers: ['Subject', 'Page Views', 'Page Time', 'Scroll', 'Bounce', 'Res. Views', 'Res. Time', 'Rating', 'C / S / Exits'],
         rows: breakdown.bySubject.map((s) => [
           s.subjectLabel,
-          s.classes.join(', ') || '—',
           s.pageViews.toLocaleString(),
-          s.activeMs > 0 ? formatDurationMs(s.activeMs) : '—',
-          s.avgScrollPct !== null ? `${s.avgScrollPct.toFixed(0)}%` : '—',
-          s.bounceRatePct !== null ? `${s.bounceRatePct.toFixed(0)}%` : '—',
+          s.activeMs > 0 ? formatDurationMs(s.activeMs) : '-',
+          s.avgScrollPct !== null ? `${s.avgScrollPct.toFixed(0)}%` : '-',
+          s.bounceRatePct !== null ? `${s.bounceRatePct.toFixed(0)}%` : '-',
           s.resourceViews.toLocaleString(),
-          s.resourceTimeMs > 0 ? formatDurationMs(s.resourceTimeMs) : '—',
-          s.resourceAvgRating !== null ? `${s.resourceAvgRating.toFixed(2)} (${s.resourceRatingsCount})` : '—',
+          s.resourceTimeMs > 0 ? formatDurationMs(s.resourceTimeMs) : '-',
+          s.resourceAvgRating !== null ? `${s.resourceAvgRating.toFixed(2)} (${s.resourceRatingsCount})` : '-',
           `${s.resourceComments} / ${s.resourceShares} / ${s.doxxClicks}`,
         ]),
       });
@@ -369,10 +513,11 @@ export function buildAnalyticsExportSections(
         sections.push({
           id: 'by-subject-time',
           title: 'Subject-Sorted Analytics (By Reading Time)',
-          subtitle: `All ${subjectsByTime.length} recorded subjects re-ranked by total active reading & study duration.`,
+          subtitle: `All ${subjectsByTime.length} recorded subjects re-ranked by total active reading and study duration.`,
           accent: ACCENT_AMBER,
           charts: [
             {
+              type: 'bar',
               title: 'Top subjects by total reading time',
               items: subjectsByTime.slice(0, 14).map((s, idx) => ({
                 label: s.subjectLabel,
@@ -382,48 +527,25 @@ export function buildAnalyticsExportSections(
               })),
             },
           ],
-          headers: ['Subject', 'Classes', 'Total Time', 'Page Active', 'File Study', 'Avg Page Read', 'Avg File Read', 'Active Files'],
+          headers: ['Subject', 'Total Time', 'Page Active', 'File Study', 'Avg Page Read', 'Avg File Read', 'Active Files'],
           rows: subjectsByTime.map((s) => [
             s.subjectLabel,
-            s.classes.join(', ') || '—',
             formatDurationMs(s.activeMs + s.resourceTimeMs),
-            s.activeMs > 0 ? formatDurationMs(s.activeMs) : '—',
-            s.resourceTimeMs > 0 ? formatDurationMs(s.resourceTimeMs) : '—',
-            s.avgActiveMs > 0 ? formatDurationMs(s.avgActiveMs) : '—',
-            s.resourceAvgTimeMs > 0 ? formatDurationMs(s.resourceAvgTimeMs) : '—',
+            s.activeMs > 0 ? formatDurationMs(s.activeMs) : '-',
+            s.resourceTimeMs > 0 ? formatDurationMs(s.resourceTimeMs) : '-',
+            s.avgActiveMs > 0 ? formatDurationMs(s.avgActiveMs) : '-',
+            s.resourceAvgTimeMs > 0 ? formatDurationMs(s.resourceAvgTimeMs) : '-',
             s.activeResourceFiles.toLocaleString(),
           ]),
         });
       }
     }
-
-    if (breakdown.matrix.length > 0) {
-      sections.push({
-        id: 'class-subject-matrix',
-        title: 'Complete Class × Subject Matrix',
-        subtitle: `Every recorded class-subject combination (${breakdown.matrix.length} rows) sorted by class and total activity.`,
-        accent: ACCENT_TEAL,
-        headers: ['Class', 'Subject', 'Page Views', 'D1', 'RUM', 'Page Time', 'Res. Views', 'Res. Time', 'Rating', 'C / S / Exits'],
-        rows: breakdown.matrix.map((m) => [
-          m.shortClassLabel,
-          m.subjectLabel,
-          m.pageViews.toLocaleString(),
-          m.d1Views.toLocaleString(),
-          m.rumVisits.toLocaleString(),
-          m.activeMs > 0 ? formatDurationMs(m.activeMs) : '—',
-          m.resourceViews.toLocaleString(),
-          m.resourceTimeMs > 0 ? formatDurationMs(m.resourceTimeMs) : '—',
-          m.resourceAvgRating !== null ? `${m.resourceAvgRating.toFixed(2)} (${m.resourceRatingsCount})` : '—',
-          `${m.resourceComments} / ${m.resourceShares} / ${m.doxxClicks}`,
-        ]),
-      });
-    }
   }
 
-  // 6. Complete Pages Matrix (NO truncation in PDF!)
+  // 7. Complete Pages Matrix
   sections.push({
     id: 'pages-by-views',
-    title: isDetailed ? `All Pages Matrix — Sorted by Views (${merged.pages.length})` : 'Top Pages Summary (By Views)',
+    title: isDetailed ? `All Pages - Sorted by Views (${merged.pages.length})` : 'Top Pages Summary (By Views)',
     subtitle: 'Full outer join of Cloudflare RUM paths and D1 engagement rollups across every recorded route.',
     accent: ACCENT_SLATE,
     headers: ['Path', 'Section', 'Views', 'D1', 'RUM', 'Total Time', 'Avg Time', 'Scroll', 'Bounce', 'Opens / Srch'],
@@ -433,10 +555,10 @@ export function buildAnalyticsExportSections(
       p.mergedViews,
       p.d1Views,
       p.rumVisits,
-      p.totalActiveMs > 0 ? formatDurationMs(p.totalActiveMs) : '—',
-      p.avgActiveMs > 0 ? formatDurationMs(p.avgActiveMs) : '—',
-      p.avgScrollPct !== null ? `${Math.round(p.avgScrollPct)}%` : '—',
-      p.bounceRatePct !== null ? `${p.bounceRatePct.toFixed(0)}%` : '—',
+      p.totalActiveMs > 0 ? formatDurationMs(p.totalActiveMs) : '-',
+      p.avgActiveMs > 0 ? formatDurationMs(p.avgActiveMs) : '-',
+      p.avgScrollPct !== null ? `${Math.round(p.avgScrollPct)}%` : '-',
+      p.bounceRatePct !== null ? `${p.bounceRatePct.toFixed(0)}%` : '-',
       `${p.resourceOpens} / ${p.searches}`,
     ]),
   });
@@ -448,7 +570,7 @@ export function buildAnalyticsExportSections(
     if (pagesByTime.length > 0) {
       sections.push({
         id: 'pages-by-time',
-        title: `All Pages — Sorted by Active Reading Time (${pagesByTime.length})`,
+        title: `All Pages - Sorted by Active Reading Time (${pagesByTime.length})`,
         subtitle: 'Routes where students spent the most total visible reading time, ranked highest first.',
         accent: ACCENT_AMBER,
         headers: ['Path', 'Section', 'Total Active', 'Avg Active', 'D1 Views', 'Avg Scroll', 'Bounce %'],
@@ -458,33 +580,35 @@ export function buildAnalyticsExportSections(
           formatDurationMs(p.totalActiveMs),
           formatDurationMs(p.avgActiveMs),
           p.d1Views,
-          p.avgScrollPct !== null ? `${Math.round(p.avgScrollPct)}%` : '—',
-          p.bounceRatePct !== null ? `${p.bounceRatePct.toFixed(0)}%` : '—',
+          p.avgScrollPct !== null ? `${Math.round(p.avgScrollPct)}%` : '-',
+          p.bounceRatePct !== null ? `${p.bounceRatePct.toFixed(0)}%` : '-',
         ]),
       });
     }
   }
 
-  // 7. Complete Audience Breakdown (Separate, clean, un-truncated tables + bar charts!)
+  // 8. Audience Breakdown
   sections.push({
     id: 'audience-countries',
-    title: `Audience — Countries (${merged.countries.length})`,
+    title: `Audience - Countries (${merged.countries.length})`,
     subtitle: 'Complete geographic distribution combining Cloudflare RUM and D1 country tags.',
     accent: ACCENT_INDIGO,
-    charts: merged.countries.length > 0
-      ? [
-          {
-            title: 'Top countries by volume',
-            items: merged.countries.slice(0, 12).map((c, idx) => ({
-              label: c.value,
-              value: c.primaryCount,
-              displayValue: `${c.primaryCount.toLocaleString()} (${c.sharePct.toFixed(1)}%)`,
-              color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
-            })),
-          },
-        ]
-      : [],
-    headers: ['Country', 'Primary Vol.', 'Share %', 'RUM Visits', 'D1 Views', 'D1 Sessions', 'Avg Active Time'],
+    charts:
+      merged.countries.length > 0
+        ? [
+            {
+              type: 'bar',
+              title: 'Top countries by volume',
+              items: merged.countries.slice(0, 12).map((c, idx) => ({
+                label: c.value,
+                value: c.primaryCount,
+                displayValue: `${c.primaryCount.toLocaleString()} (${c.sharePct.toFixed(1)}%)`,
+                color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
+              })),
+            },
+          ]
+        : [],
+    headers: ['Country', 'Primary Vol.', 'Share %', 'RUM Visits', 'D1 Views', 'D1 Sessions', 'Avg Time'],
     rows: merged.countries.map((c) => [
       c.value,
       c.primaryCount,
@@ -492,28 +616,30 @@ export function buildAnalyticsExportSections(
       c.rumVisits,
       c.d1Views,
       c.d1Sessions,
-      c.avgActiveMs > 0 ? formatDurationMs(c.avgActiveMs) : '—',
+      c.avgActiveMs > 0 ? formatDurationMs(c.avgActiveMs) : '-',
     ]),
   });
 
   sections.push({
     id: 'audience-devices',
-    title: `Audience — Devices (${merged.devices.length}) & Browsers (${merged.browsers.length})`,
+    title: `Audience - Devices (${merged.devices.length}) & Browsers (${merged.browsers.length})`,
     subtitle: 'Device categories merged from RUM and D1, followed by browser share from Cloudflare Web Analytics.',
     accent: ACCENT_VIOLET,
-    charts: merged.devices.length > 0
-      ? [
-          {
-            title: 'Device split',
-            items: merged.devices.map((d, idx) => ({
-              label: capitalize(d.value),
-              value: d.primaryCount,
-              displayValue: `${d.primaryCount.toLocaleString()} (${d.sharePct.toFixed(1)}%)`,
-              color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
-            })),
-          },
-        ]
-      : [],
+    charts:
+      merged.devices.length > 0
+        ? [
+            {
+              type: 'bar',
+              title: 'Device split',
+              items: merged.devices.map((d, idx) => ({
+                label: capitalize(d.value),
+                value: d.primaryCount,
+                displayValue: `${d.primaryCount.toLocaleString()} (${d.sharePct.toFixed(1)}%)`,
+                color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
+              })),
+            },
+          ]
+        : [],
     headers: ['Type', 'Name', 'Primary / Visits', 'Share %', 'RUM Visits', 'D1 Views', 'Avg Time'],
     rows: [
       ...merged.devices.map((d) => [
@@ -523,7 +649,7 @@ export function buildAnalyticsExportSections(
         `${d.sharePct.toFixed(1)}%`,
         d.rumVisits,
         d.d1Views,
-        d.avgActiveMs > 0 ? formatDurationMs(d.avgActiveMs) : '—',
+        d.avgActiveMs > 0 ? formatDurationMs(d.avgActiveMs) : '-',
       ]),
       ...merged.browsers.map((b) => {
         const totalB = merged.browsers.reduce((s, r) => s + r.visits, 0);
@@ -531,10 +657,10 @@ export function buildAnalyticsExportSections(
           'Browser',
           b.label,
           b.visits,
-          totalB > 0 ? `${((b.visits / totalB) * 100).toFixed(1)}%` : '—',
+          totalB > 0 ? `${((b.visits / totalB) * 100).toFixed(1)}%` : '-',
           b.visits,
-          '—',
-          '—',
+          '-',
+          '-',
         ];
       }),
     ],
@@ -542,23 +668,25 @@ export function buildAnalyticsExportSections(
 
   sections.push({
     id: 'audience-referrers',
-    title: `Audience — Referrers (${merged.referrers.length})`,
+    title: `Audience - Referrers (${merged.referrers.length})`,
     subtitle: 'All referring hosts captured across Cloudflare RUM and D1 entry sessions.',
     accent: ACCENT_TEAL,
-    charts: merged.referrers.length > 0
-      ? [
-          {
-            title: 'Top referrers',
-            items: merged.referrers.slice(0, 12).map((r, idx) => ({
-              label: r.value,
-              value: r.primaryCount,
-              displayValue: `${r.primaryCount.toLocaleString()} (${r.sharePct.toFixed(1)}%)`,
-              color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
-            })),
-          },
-        ]
-      : [],
-    headers: ['Referrer Host', 'Primary Vol.', 'Share %', 'RUM Visits', 'D1 Views', 'D1 Sessions', 'Avg Active Time'],
+    charts:
+      merged.referrers.length > 0
+        ? [
+            {
+              type: 'bar',
+              title: 'Top referrers',
+              items: merged.referrers.slice(0, 12).map((r, idx) => ({
+                label: r.value,
+                value: r.primaryCount,
+                displayValue: `${r.primaryCount.toLocaleString()} (${r.sharePct.toFixed(1)}%)`,
+                color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
+              })),
+            },
+          ]
+        : [],
+    headers: ['Referrer Host', 'Primary Vol.', 'Share %', 'RUM Visits', 'D1 Views', 'D1 Sessions', 'Avg Time'],
     rows: merged.referrers.map((r) => [
       r.value,
       r.primaryCount,
@@ -566,19 +694,20 @@ export function buildAnalyticsExportSections(
       r.rumVisits,
       r.d1Views,
       r.d1Sessions,
-      r.avgActiveMs > 0 ? formatDurationMs(r.avgActiveMs) : '—',
+      r.avgActiveMs > 0 ? formatDurationMs(r.avgActiveMs) : '-',
     ]),
   });
 
-  // 8. Complete Search Queries (NO truncation!)
+  // 9. Search Queries
   if (merged.searchTerms.length > 0) {
     sections.push({
       id: 'searches',
       title: `All Search Queries (${merged.searchTerms.length})`,
-      subtitle: 'Complete list of privacy-safe normalized student search terms committed in this window.',
+      subtitle: 'Normalized student search terms logged after a 2-second typing pause or result click.',
       accent: ACCENT_AMBER,
       charts: [
         {
+          type: 'bar',
           title: 'Top searched terms',
           items: merged.searchTerms.slice(0, 12).map((t, idx) => ({
             label: t.term,
@@ -598,25 +727,25 @@ export function buildAnalyticsExportSections(
     });
   }
 
-  // 9. Campaign Attribution (UTM) — complete!
+  // 10. Campaign Attribution (UTM)
   if (isDetailed && campaign?.configured && campaign.rows.length > 0) {
     sections.push({
       id: 'campaigns',
-      title: `Campaign Attribution — UTM Sources (${campaign.rows.length})`,
+      title: `Campaign Attribution - UTM Sources (${campaign.rows.length})`,
       subtitle: `${campaign.total.toLocaleString()} attributed sessions in this window (${campaign.allTimeTotal.toLocaleString()} all time).`,
       accent: ACCENT_INDIGO,
       headers: ['Source', 'Medium', 'Campaign', 'Sessions', `Last Seen (${SITE_TIMEZONE_LABEL})`],
       rows: campaign.rows.map((r) => [
         r.source,
-        r.medium ?? '—',
-        r.campaign ?? '—',
+        r.medium ?? '-',
+        r.campaign ?? '-',
         r.sessions,
         formatMomentLabel(r.lastSeenAt),
       ]),
     });
   }
 
-  // 10. Doxxmarks Outbound Exits — complete!
+  // 11. Doxxmarks Outbound Exits
   if (isDetailed && doxx?.configured && doxx.rows.length > 0) {
     sections.push({
       id: 'doxxmarks',
@@ -626,28 +755,28 @@ export function buildAnalyticsExportSections(
       headers: ['Entry Point', 'Board', 'Class', 'Subject', 'Clicks', `Last Seen (${SITE_TIMEZONE_LABEL})`],
       rows: doxx.rows.map((r) => [
         r.entry,
-        r.board ?? '—',
-        r.classSlug ?? '—',
-        r.subject ?? '—',
+        r.board ?? '-',
+        r.classSlug ?? '-',
+        r.subject ?? '-',
         r.clicks,
         formatMomentLabel(r.lastSeenAt),
       ]),
     });
   }
 
-  // 11. Complete Resource Stats (Views, Reading Time, Ratings, Comments, Shares!)
+  // 12. Resource Stats
   if (isDetailed && resourceStats?.configured) {
     if (resourceStats.views.length > 0) {
       sections.push({
         id: 'resource-views',
-        title: `Resource File Views — All Files (${resourceStats.views.length})`,
+        title: `Resource File Views - All Files (${resourceStats.views.length})`,
         subtitle: 'Every viewed resource file in this window, ranked by views with class, subject, and all-time totals.',
         accent: ACCENT_INDIGO,
         headers: ['File Name', 'Class', 'Subject', 'Window Views', 'All-Time Views', 'Last Viewed'],
         rows: resourceStats.views.map((v) => [
           v.fileName,
           v.classLabel,
-          v.subject ?? '—',
+          v.subject ?? '-',
           v.viewCount,
           v.allTimeViewCount,
           v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : v.lastViewedOn,
@@ -658,14 +787,14 @@ export function buildAnalyticsExportSections(
     if (resourceStats.time.length > 0) {
       sections.push({
         id: 'resource-time',
-        title: `Resource Reading Time — All Files (${resourceStats.time.length})`,
+        title: `Resource Reading Time - All Files (${resourceStats.time.length})`,
         subtitle: 'Cumulative active reading time measured per file, sorted longest first.',
         accent: ACCENT_AMBER,
         headers: ['File Name', 'Class', 'Subject', 'Total Time', 'Sessions', 'Avg / Session', 'Last Active'],
         rows: resourceStats.time.map((t) => [
           t.fileName,
           t.classLabel,
-          t.subject ?? '—',
+          t.subject ?? '-',
           formatDurationMs(t.activeMs),
           t.sessions,
           formatDurationMs(t.avgActiveMs),
@@ -686,15 +815,15 @@ export function buildAnalyticsExportSections(
             'Rating',
             r.fileName,
             r.classLabel,
-            r.subject ?? '—',
-            `${r.average.toFixed(2)}★ (${r.count} votes)`,
+            r.subject ?? '-',
+            `${r.average.toFixed(2)} stars (${r.count} votes)`,
             formatMomentLabel(r.lastRatedAt),
           ]),
           ...resourceStats.shares.map((s) => [
             'Share',
             s.fileName,
             s.classLabel,
-            s.subject ?? '—',
+            s.subject ?? '-',
             `${s.shareCount} total shares`,
             formatMomentLabel(s.lastSharedAt),
           ]),
@@ -712,7 +841,7 @@ export function buildAnalyticsExportSections(
         rows: resourceStats.comments.map((c) => [
           c.fileName,
           c.classLabel,
-          c.subject ?? '—',
+          c.subject ?? '-',
           c.body.replace(/\s+/g, ' ').trim(),
           formatMomentLabel(c.createdAt),
         ]),
@@ -723,7 +852,7 @@ export function buildAnalyticsExportSections(
   return sections;
 }
 
-/** Exports one or many analytics sections to Markdown (.md). */
+/** Exports one or many analytics sections to well-formatted, aligned Markdown (.md). */
 export function exportSectionsAsMarkdown(
   title: string,
   rangeLabel: string,
@@ -731,73 +860,139 @@ export function exportSectionsAsMarkdown(
 ) {
   const exportedAt = formatMomentLabel(new Date().toISOString());
   const lines: string[] = [
-    `# Lambda Prep — ${title}`,
+    `# ${BRAND_NAME} - ${title}`,
     '',
-    `- **Data window:** ${rangeLabel}`,
-    `- **Exported:** ${exportedAt} (${SITE_TIMEZONE_LABEL})`,
-    `- **Total sections:** ${sections.length}`,
+    '> Complete analytics export generated directly from the admin dashboard with zero row truncation.',
+    '',
+    '| Property | Value |',
+    '| :--- | :--- |',
+    `| Brand | ${BRAND_NAME} |`,
+    `| Report | ${title} |`,
+    `| Data window | ${rangeLabel} |`,
+    `| Exported | ${exportedAt} (${SITE_TIMEZONE_LABEL}) |`,
+    `| Total sections | ${sections.length} |`,
     '',
     '## Contents',
-    ...sections.map((s, i) => `${i + 1}. [${s.title}](#${slugifyFile(s.title)})`),
+    '',
+    ...sections.map((s, i) => {
+      const num = String(i + 1).padStart(2, '0');
+      return `${num}. [${s.title}](#${slugifyFile(`${num}-${s.title}`)})`;
+    }),
+    '',
+    '---',
     '',
   ];
 
-  for (const section of sections) {
-    lines.push(`## ${section.title}`);
-    if (section.subtitle) lines.push(`_${section.subtitle}_`, '');
+  sections.forEach((section, idx) => {
+    const num = String(idx + 1).padStart(2, '0');
+    lines.push(`<a id="${slugifyFile(`${num}-${section.title}`)}"></a>`);
+    lines.push(`## ${num}. ${section.title}`, '');
+    if (section.subtitle) lines.push(`*${section.subtitle}*`, '');
     if (section.summaryNotes?.length) {
       lines.push(
-        section.summaryNotes.map((n) => `**${n.label}:** ${n.value}`).join(' · '),
+        '| ' + section.summaryNotes.map((n) => n.label).join(' | ') + ' |',
+        '| ' + section.summaryNotes.map(() => ':---:').join(' | ') + ' |',
+        '| ' + section.summaryNotes.map((n) => `**${n.value}**`).join(' | ') + ' |',
         '',
       );
     }
     if (section.rows.length > 0) {
+      const alignments = section.headers.map((h, colIdx) =>
+        isNumericColumnHeader(h, colIdx) ? '---:' : ':---',
+      );
       lines.push(`| ${section.headers.join(' | ')} |`);
-      lines.push(`| ${section.headers.map(() => '---').join(' | ')} |`);
+      lines.push(`| ${alignments.join(' | ')} |`);
       for (const row of section.rows) {
-        const escaped = row.map((cell) => String(cell ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' '));
+        const escaped = row.map((cell) =>
+          String(cell ?? '-')
+            .replace(/\|/g, '\\|')
+            .replace(/\r?\n/g, ' ')
+            .trim(),
+        );
         lines.push(`| ${escaped.join(' | ')} |`);
       }
       lines.push('');
     } else {
-      lines.push('_No data recorded for this window._', '');
+      lines.push('*No data recorded for this window.*', '');
     }
-  }
+    lines.push('---', '');
+  });
+
+  lines.push(`*Generated by ${BRAND_NAME} on ${exportedAt} (${SITE_TIMEZONE_LABEL}).*`, '');
 
   triggerTextDownload(
-    `lambda-prep-${slugifyFile(title)}.md`,
+    `${BRAND_FILE_PREFIX}-${slugifyFile(title)}.md`,
     lines.join('\n'),
     'text/markdown',
   );
 }
 
-/** Exports one or many analytics sections to CSV (.csv). */
-export function exportSectionsAsCsv(title: string, sections: ExportSectionPayload[]) {
+/** Exports one or many analytics sections to a clean, UTF-8 BOM-tagged CSV (.csv). */
+export function exportSectionsAsCsv(
+  title: string,
+  sections: ExportSectionPayload[],
+  rangeLabel?: string,
+) {
+  const exportedAt = formatMomentLabel(new Date().toISOString());
+  const rows: string[] = [];
+
   if (sections.length === 1) {
     const s = sections[0]!;
-    downloadCsv(`lambda-prep-${slugifyFile(title)}`, s.headers, s.rows);
+    rows.push([BRAND_NAME, title].map(escapeCsvCell).join(','));
+    if (rangeLabel) rows.push(['Data Window', rangeLabel].map(escapeCsvCell).join(','));
+    rows.push(['Exported', `${exportedAt} (${SITE_TIMEZONE_LABEL})`].map(escapeCsvCell).join(','));
+    rows.push('');
+    rows.push(s.headers.map(escapeCsvCell).join(','));
+    for (const r of s.rows) {
+      rows.push(r.map(escapeCsvCell).join(','));
+    }
+    triggerTextDownload(
+      `${BRAND_FILE_PREFIX}-${slugifyFile(title)}.csv`,
+      `\uFEFF${rows.join('\r\n')}\r\n`,
+      'text/csv',
+    );
     return;
   }
 
-  const maxCols = Math.max(8, ...sections.map((s) => s.headers.length));
-  const combinedRows: Array<Array<string | number>> = [];
-  for (const section of sections) {
-    combinedRows.push([`=== ${section.title} ===`, ...Array.from({ length: Math.max(0, maxCols - 1) }, () => '')]);
-    combinedRows.push(section.headers);
-    for (const row of section.rows) {
-      combinedRows.push(row);
+  rows.push(['Brand', BRAND_NAME].map(escapeCsvCell).join(','));
+  rows.push(['Report', title].map(escapeCsvCell).join(','));
+  if (rangeLabel) rows.push(['Data Window', rangeLabel].map(escapeCsvCell).join(','));
+  rows.push(['Exported', `${exportedAt} (${SITE_TIMEZONE_LABEL})`].map(escapeCsvCell).join(','));
+  rows.push(['Total Sections', String(sections.length)].map(escapeCsvCell).join(','));
+  rows.push('');
+
+  sections.forEach((section, idx) => {
+    const num = String(idx + 1).padStart(2, '0');
+    rows.push([`SECTION ${num}`, section.title].map(escapeCsvCell).join(','));
+    if (section.subtitle) {
+      rows.push(['Note', section.subtitle].map(escapeCsvCell).join(','));
     }
-    combinedRows.push([]);
-  }
-  const colHeaders = ['Section / Field', ...Array.from({ length: maxCols - 1 }, (_, i) => `Col ${i + 2}`)];
-  downloadCsv(`lambda-prep-${slugifyFile(title)}`, colHeaders, combinedRows);
+    rows.push(section.headers.map(escapeCsvCell).join(','));
+    if (section.rows.length > 0) {
+      for (const r of section.rows) {
+        rows.push(r.map(escapeCsvCell).join(','));
+      }
+    } else {
+      rows.push(escapeCsvCell('No data recorded for this window.'));
+    }
+    rows.push('');
+  });
+
+  triggerTextDownload(
+    `${BRAND_FILE_PREFIX}-${slugifyFile(title)}.csv`,
+    `\uFEFF${rows.join('\r\n')}\r\n`,
+    'text/csv',
+  );
 }
 
 /**
- * Renders a publication-grade multi-page branded PDF client-side:
- * - Cover page with Lambda Prep SVG logo, exact window & export timestamp, KPI tiles, and dynamic 2-column Table of Contents
- * - Dedicated section pages with native vector bar charts, accent headers, generous whitespace, and complete un-truncated tables
- * - Accurate "Page X of Y" footers and exact Index page numbers patched across all pages
+ * Renders a crisp, clean, publication-grade multi-page PDF with:
+ * - NO dark/colored header strip — clean editorial white header with `lambda.` branding & aspect-locked logo
+ * - Sanitized WinAnsi-safe typography preventing weird character gaps or wraps
+ * - Clickable internal hyperlinks on every Report Index entry jumping to its section page
+ * - Native vector horizontal bar charts AND vector line trend chart
+ * - Rounded table outer frames with clean horizontal row rules and right/left data alignment
+ * - Exact footer on every page showing `XX - Section Name` and `Page X of Y`
  */
 export async function exportSectionsAsPdf(
   title: string,
@@ -818,138 +1013,278 @@ export async function exportSectionsAsPdf(
   const marginX = 36;
   const contentWidth = pageWidth - marginX * 2;
   const exportedAt = formatMomentLabel(new Date().toISOString());
+  const cleanTitle = sanitizePdfText(title);
+  const cleanRange = sanitizePdfText(rangeLabel);
+  const cleanExported = sanitizePdfText(`${exportedAt} (${SITE_TIMEZONE_LABEL})`);
   const includeIndex = options.includeIndex ?? sections.length > 2;
 
-  const drawHeader = (
+  const pageSectionMeta = new Map<number, { number: number; title: string }>();
+  const registerPageMeta = (pageNum: number, sectionNumber: number, sectionTitle: string) => {
+    pageSectionMeta.set(pageNum, { number: sectionNumber, title: sanitizePdfText(sectionTitle) });
+  };
+
+  /** Clean white running header — NO dark or colored banner strip. */
+  const drawRunningHeader = (accent: [number, number, number]) => {
+    const logoSize = 20;
+    if (logoDataUrl) {
+      doc.addImage(logoDataUrl, 'PNG', marginX, 22, logoSize, logoSize);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    doc.text(BRAND_NAME, logoDataUrl ? marginX + logoSize + 8 : marginX, 36);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${cleanTitle}  |  ${cleanRange}`, pageWidth - marginX, 30, { align: 'right' });
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Exported ${cleanExported}`, pageWidth - marginX, 41, { align: 'right' });
+
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.7);
+    doc.line(marginX, 50, pageWidth - marginX, 50);
+
+    // Subtle tiny accent tick on left end of rule (never a full strip)
+    doc.setDrawColor(accent[0], accent[1], accent[2]);
+    doc.setLineWidth(1.6);
+    doc.line(marginX, 50, marginX + 34, 50);
+  };
+
+  const drawSectionHeading = (
     heading: string,
     subtitle: string | undefined,
     sectionNumber: number,
     accent: [number, number, number],
-  ) => {
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, pageWidth, 56, 'F');
-    // Crisp accent rule under top bar
-    doc.setFillColor(accent[0], accent[1], accent[2]);
-    doc.rect(0, 56, pageWidth, 3, 'F');
+  ): number => {
+    drawRunningHeader(accent);
 
-    if (logoDataUrl) {
-      doc.addImage(logoDataUrl, 'PNG', marginX, 12, 32, 32);
-    }
-    doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.text('lambda prep.', logoDataUrl ? marginX + 42 : marginX, 28);
-    doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    doc.setTextColor(190, 204, 226);
-    doc.text(`${title}  ·  ${rangeLabel}`, logoDataUrl ? marginX + 42 : marginX, 42);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(148, 163, 184);
-    doc.text(`Exported ${exportedAt} (${SITE_TIMEZONE_LABEL})`, pageWidth - marginX, 34, { align: 'right' });
-
-    // Section index numeral + heading
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
     doc.setTextColor(accent[0], accent[1], accent[2]);
-    doc.text(`SECTION ${String(sectionNumber).padStart(2, '0')}`, marginX, 82);
+    doc.text(`SECTION ${String(sectionNumber).padStart(2, '0')}`, marginX, 72);
 
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(17);
-    doc.text(heading, marginX, 102, { maxWidth: contentWidth });
+    doc.setFontSize(16);
+    const titleLines = doc.splitTextToSize(sanitizePdfText(heading), contentWidth) as string[];
+    doc.text(titleLines, marginX, 90);
 
-    let nextY = 116;
+    let nextY = 90 + (titleLines.length - 1) * 19 + 14;
     if (subtitle) {
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
+      doc.setFontSize(8.5);
       doc.setTextColor(100, 116, 139);
-      const subLines = doc.splitTextToSize(subtitle, contentWidth) as string[];
+      const subLines = doc.splitTextToSize(sanitizePdfText(subtitle), contentWidth) as string[];
       doc.text(subLines, marginX, nextY);
-      nextY += subLines.length * 12 + 4;
+      nextY += subLines.length * 11.5 + 8;
+    } else {
+      nextY += 4;
     }
 
-    doc.setDrawColor(226, 232, 240);
+    doc.setDrawColor(241, 245, 249);
     doc.setLineWidth(0.75);
     doc.line(marginX, nextY, pageWidth - marginX, nextY);
     return nextY + 14;
   };
 
-  /** Draws a clean, crisp vector horizontal bar chart inside the current page. */
-  const drawBarChart = (chart: ExportBarChart, startY: number, accent: [number, number, number]): number => {
+  /** Draws a clean vector horizontal bar chart inside a rounded light card. */
+  const drawBarChart = (
+    chart: ExportBarChart,
+    startY: number,
+    sectionNumber: number,
+    sectionTitle: string,
+    accent: [number, number, number],
+  ): number => {
     const valid = chart.items.filter((i) => Number.isFinite(i.value) && i.value >= 0);
     if (valid.length === 0) return startY;
 
-    const rowHeight = 17;
-    const neededHeight = 28 + valid.length * rowHeight + 12;
+    const rowHeight = 18;
+    const neededHeight = 32 + valid.length * rowHeight + 10;
     let y = startY;
-    if (y + neededHeight > pageHeight - 60) {
+    if (y + neededHeight > pageHeight - 62) {
       doc.addPage();
-      y = 48;
+      registerPageMeta(doc.getNumberOfPages(), sectionNumber, sectionTitle);
+      drawRunningHeader(accent);
+      y = 64;
     }
 
-    // Light chart container frame
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.6);
-    doc.roundedRect(marginX, y, contentWidth, neededHeight, 6, 6, 'FD');
+    doc.setLineWidth(0.65);
+    doc.roundedRect(marginX, y, contentWidth, neededHeight, 7, 7, 'FD');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(30, 41, 59);
-    doc.text(chart.title, marginX + 12, y + 17);
+    doc.text(sanitizePdfText(chart.title), marginX + 14, y + 18);
 
     const maxVal = Math.max(1, ...valid.map((i) => i.value));
     const labelColW = 148;
-    const valColW = 112;
-    const barTrackX = marginX + 12 + labelColW;
-    const barTrackW = Math.max(60, contentWidth - 24 - labelColW - valColW);
+    const valColW = 118;
+    const barTrackX = marginX + 14 + labelColW;
+    const barTrackW = Math.max(60, contentWidth - 28 - labelColW - valColW);
 
-    let barY = y + 31;
+    let barY = y + 32;
     for (const item of valid) {
-      const lbl = item.label.length > 26 ? `${item.label.slice(0, 25)}…` : item.label;
+      const cleanLbl = sanitizePdfText(item.label);
+      const lbl = cleanLbl.length > 26 ? `${cleanLbl.slice(0, 24)}...` : cleanLbl;
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(51, 65, 85);
-      doc.text(lbl, marginX + 12, barY + 7);
+      doc.text(lbl, marginX + 14, barY + 7);
 
-      // Track
       doc.setFillColor(226, 232, 240);
-      doc.roundedRect(barTrackX, barY, barTrackW, 8, 2, 2, 'F');
+      doc.roundedRect(barTrackX, barY, barTrackW, 8, 2.5, 2.5, 'F');
 
-      // Filled bar
       const color = item.color ?? accent;
       const pct = Math.max(0, Math.min(1, item.value / maxVal));
       if (item.value > 0) {
         doc.setFillColor(color[0], color[1], color[2]);
-        doc.roundedRect(barTrackX, barY, Math.max(4, barTrackW * pct), 8, 2, 2, 'F');
+        doc.roundedRect(barTrackX, barY, Math.max(5, barTrackW * pct), 8, 2.5, 2.5, 'F');
       }
 
-      // Value label
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
       doc.setTextColor(15, 23, 42);
-      doc.text(item.displayValue, barTrackX + barTrackW + 8, barY + 7, { maxWidth: valColW - 4 });
+      doc.text(sanitizePdfText(item.displayValue), marginX + contentWidth - 14, barY + 7, {
+        align: 'right',
+      });
 
       barY += rowHeight;
     }
 
-    return y + neededHeight + 12;
+    return y + neededHeight + 14;
   };
 
-  // Reserve Page 1 for the cover & Table of Contents if includeIndex is enabled
+  /** Draws a crisp native vector line chart (trend lines, grid, ticks, legend) inside a rounded frame. */
+  const drawLineChart = (
+    chart: ExportLineChart,
+    startY: number,
+    sectionNumber: number,
+    sectionTitle: string,
+    accent: [number, number, number],
+  ): number => {
+    const count = chart.labels.length;
+    if (count < 2 || chart.series.length === 0) return startY;
+
+    const cardH = 168;
+    let y = startY;
+    if (y + cardH > pageHeight - 62) {
+      doc.addPage();
+      registerPageMeta(doc.getNumberOfPages(), sectionNumber, sectionTitle);
+      drawRunningHeader(accent);
+      y = 64;
+    }
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.65);
+    doc.roundedRect(marginX, y, contentWidth, cardH, 7, 7, 'FD');
+
+    // Title & legend
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(30, 41, 59);
+    doc.text(sanitizePdfText(chart.title), marginX + 14, y + 18);
+
+    if (chart.subtitle) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(sanitizePdfText(chart.subtitle), marginX + 14, y + 29);
+    }
+
+    let legendX = marginX + contentWidth - 14;
+    for (let i = chart.series.length - 1; i >= 0; i--) {
+      const s = chart.series[i]!;
+      const lbl = sanitizePdfText(s.label);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      const tw = doc.getTextWidth(lbl);
+      doc.setTextColor(51, 65, 85);
+      doc.text(lbl, legendX, y + 18, { align: 'right' });
+      doc.setFillColor(s.color[0], s.color[1], s.color[2]);
+      doc.circle(legendX - tw - 6, y + 15.5, 2.8, 'F');
+      legendX -= tw + 22;
+    }
+
+    const plotLeft = marginX + 42;
+    const plotRight = marginX + contentWidth - 16;
+    const plotTop = y + 42;
+    const plotBottom = y + cardH - 28;
+    const plotW = plotRight - plotLeft;
+    const plotH = plotBottom - plotTop;
+
+    const allVals = chart.series.flatMap((s) => s.values);
+    const maxVal = Math.max(1, ...allVals);
+    const gridSteps = 4;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    for (let g = 0; g <= gridSteps; g++) {
+      const ratio = g / gridSteps;
+      const gy = plotBottom - ratio * plotH;
+      const tickVal = Math.round(maxVal * ratio);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(g === 0 ? 0.7 : 0.45);
+      doc.line(plotLeft, gy, plotRight, gy);
+      doc.setTextColor(100, 116, 139);
+      doc.text(tickVal.toLocaleString(), plotLeft - 6, gy + 2.5, { align: 'right' });
+    }
+
+    // X-axis tick labels (evenly spaced up to 7 labels so labels never collide)
+    const maxTicks = Math.min(7, count);
+    const tickIndices = new Set<number>();
+    for (let i = 0; i < maxTicks; i++) {
+      tickIndices.add(Math.round((i * (count - 1)) / Math.max(1, maxTicks - 1)));
+    }
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    for (const ti of tickIndices) {
+      const tx = plotLeft + (ti / (count - 1)) * plotW;
+      const align = ti === 0 ? 'left' : ti === count - 1 ? 'right' : 'center';
+      doc.text(sanitizePdfText(chart.labels[ti] ?? ''), tx, plotBottom + 13, { align });
+    }
+
+    // Series lines & point markers
+    for (const s of chart.series) {
+      doc.setDrawColor(s.color[0], s.color[1], s.color[2]);
+      doc.setLineWidth(1.65);
+      const pts: Array<[number, number]> = s.values.map((v, idx) => {
+        const px = plotLeft + (idx / (count - 1)) * plotW;
+        const py = plotBottom - (Math.max(0, v) / maxVal) * plotH;
+        return [px, py];
+      });
+      for (let i = 1; i < pts.length; i++) {
+        doc.line(pts[i - 1]![0], pts[i - 1]![1], pts[i]![0], pts[i]![1]);
+      }
+      if (pts.length <= 28) {
+        doc.setFillColor(255, 255, 255);
+        doc.setLineWidth(1.2);
+        for (const [px, py] of pts) {
+          doc.circle(px, py, 2.2, 'FD');
+        }
+      }
+    }
+
+    return y + cardH + 14;
+  };
+
   const sectionStartPages: number[] = [];
 
-  // Render every section cleanly on its own page
+  // Render every section cleanly on its own starting page
   sections.forEach((sec, idx) => {
     if (includeIndex || idx > 0) {
       doc.addPage();
     }
     const accent = sec.accent ?? BAR_PALETTE[idx % BAR_PALETTE.length]!;
-    sectionStartPages.push(doc.getNumberOfPages());
+    const startPage = doc.getNumberOfPages();
+    sectionStartPages.push(startPage);
+    registerPageMeta(startPage, idx + 1, sec.title);
 
-    let y = drawHeader(sec.title, sec.subtitle, idx + 1, accent);
+    let y = drawSectionHeading(sec.title, sec.subtitle, idx + 1, accent);
 
     if (sec.summaryNotes && sec.summaryNotes.length > 0) {
       const gap = 10;
@@ -958,167 +1293,232 @@ export async function exportSectionsAsPdf(
         const x = marginX + i * (boxW + gap);
         doc.setFillColor(248, 250, 252);
         doc.setDrawColor(226, 232, 240);
-        doc.setLineWidth(0.75);
-        doc.roundedRect(x, y, boxW, 48, 6, 6, 'FD');
+        doc.setLineWidth(0.7);
+        doc.roundedRect(x, y, boxW, 48, 7, 7, 'FD');
 
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
+        doc.setFontSize(7.5);
         doc.setTextColor(100, 116, 139);
-        doc.text(note.label, x + 10, y + 17, { maxWidth: boxW - 20 });
+        doc.text(sanitizePdfText(note.label), x + 11, y + 17, { maxWidth: boxW - 22 });
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(13.5);
         doc.setTextColor(15, 23, 42);
-        doc.text(note.value, x + 10, y + 36, { maxWidth: boxW - 20 });
+        doc.text(sanitizePdfText(note.value), x + 11, y + 36, { maxWidth: boxW - 22 });
       });
-      y += 64;
+      y += 62;
     }
 
     if (sec.charts && sec.charts.length > 0) {
       for (const chart of sec.charts) {
-        y = drawBarChart(chart, y, accent);
+        if (chart.type === 'line') {
+          y = drawLineChart(chart, y, idx + 1, sec.title, accent);
+        } else {
+          y = drawBarChart(chart, y, idx + 1, sec.title, accent);
+        }
       }
     }
 
-    if (y > pageHeight - 100) {
+    if (y > pageHeight - 108) {
       doc.addPage();
-      y = 48;
+      registerPageMeta(doc.getNumberOfPages(), idx + 1, sec.title);
+      drawRunningHeader(accent);
+      y = 64;
     }
 
     const colCount = sec.headers.length;
-    const fontSize = colCount >= 10 ? 7 : colCount >= 8 ? 7.5 : 8.5;
-    const cellPadding = colCount >= 10 ? 4 : 5.5;
+    const fontSize = colCount >= 10 ? 7 : colCount >= 8 ? 7.5 : 8.2;
+    const cellPadding = colCount >= 10 ? 4.2 : 5.5;
+    const cleanHeaders = sec.headers.map((h) => sanitizePdfText(h));
+    const cleanBody =
+      sec.rows.length > 0
+        ? sec.rows.map((r) => r.map((v) => sanitizePdfText(v)))
+        : [['No data recorded for this window.']];
+
+    // Track per-page table bounds so we can wrap each table fragment in a crisp rounded border!
+    const pageTableBounds = new Map<number, { top: number; bottom: number }>();
 
     autoTable(doc, {
       startY: y,
-      head: [sec.headers],
-      body:
-        sec.rows.length > 0
-          ? sec.rows.map((r) => r.map((v) => String(v ?? '—')))
-          : [['No data recorded for this window.']],
-      margin: { left: marginX, right: marginX, top: 44, bottom: 48 },
+      head: [cleanHeaders],
+      body: cleanBody,
+      margin: { left: marginX, right: marginX, top: 62, bottom: 52 },
+      tableLineWidth: 0,
       styles: {
+        font: 'helvetica',
         fontSize,
         cellPadding,
         textColor: [30, 41, 59],
         lineColor: [226, 232, 240],
-        lineWidth: 0.45,
+        lineWidth: { top: 0, right: 0, bottom: 0.4, left: 0 },
         overflow: 'linebreak',
         valign: 'middle',
       },
       headStyles: {
-        fillColor: accent,
-        textColor: [255, 255, 255],
+        fillColor: [255, 255, 255],
+        textColor: [15, 23, 42],
         fontStyle: 'bold',
         fontSize,
-        cellPadding: cellPadding + 0.5,
+        cellPadding: cellPadding + 1,
+        lineColor: accent,
+        lineWidth: { top: 0, right: 0, bottom: 1.2, left: 0 },
       },
       alternateRowStyles: {
-        fillColor: [248, 250, 252],
+        fillColor: [250, 251, 253],
       },
       didParseCell: (hookData) => {
-        if (hookData.section === 'body' && hookData.column.index > 0) {
-          const text = String(hookData.cell.raw ?? '');
-          if (/^[\d.,%+\-−~★()\s/]+[a-zA-Z]?$/.test(text) && text.length <= 24) {
-            hookData.cell.styles.halign = 'right';
-          }
+        const colIdx = hookData.column.index;
+        const header = cleanHeaders[colIdx] ?? '';
+        const shouldRightAlign =
+          isNumericColumnHeader(header, colIdx) ||
+          (hookData.section === 'body' && colIdx > 0 && isLikelyNumericValue(String(hookData.cell.raw ?? '')));
+        if (hookData.section === 'head' || hookData.section === 'body') {
+          hookData.cell.styles.halign = shouldRightAlign ? 'right' : 'left';
+        }
+      },
+      didDrawCell: (hookData) => {
+        const p = hookData.pageNumber;
+        const prev = pageTableBounds.get(p);
+        const cellTop = hookData.cell.y;
+        const cellBottom = hookData.cell.y + hookData.cell.height;
+        if (!prev) {
+          pageTableBounds.set(p, { top: cellTop, bottom: cellBottom });
+        } else {
+          if (cellTop < prev.top) prev.top = cellTop;
+          if (cellBottom > prev.bottom) prev.bottom = cellBottom;
+        }
+      },
+      didDrawPage: (hookData) => {
+        const p = hookData.pageNumber;
+        registerPageMeta(p, idx + 1, sec.title);
+        if (p !== startPage) {
+          drawRunningHeader(accent);
         }
       },
     });
+
+    // Draw crisp rounded outer border around each page's table segment!
+    const currentPageAfter = doc.getNumberOfPages();
+    for (const [p, bounds] of pageTableBounds.entries()) {
+      doc.setPage(p);
+      doc.setDrawColor(216, 224, 236);
+      doc.setLineWidth(0.75);
+      doc.roundedRect(marginX, bounds.top, contentWidth, bounds.bottom - bounds.top, 6, 6, 'S');
+    }
+    doc.setPage(currentPageAfter);
   });
 
-  // Draw the Cover & EXACT Dynamic Table of Contents on Page 1
+  // Draw clean white editorial Cover & Clickable Report Index on Page 1
   if (includeIndex) {
     doc.setPage(1);
 
-    // Top dark hero header
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, pageWidth, 238, 'F');
-    doc.setFillColor(59, 102, 245);
-    doc.rect(0, 238, pageWidth, 4, 'F');
-
+    // Top row: crisp transparent `lambda.` logo + wordmark + right-aligned metadata (NO colored strip!)
+    const coverLogoSize = 42;
     if (logoDataUrl) {
-      doc.addImage(logoDataUrl, 'PNG', marginX + 4, 44, 58, 58);
+      doc.addImage(logoDataUrl, 'PNG', marginX, 42, coverLogoSize, coverLogoSize);
     }
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(27);
-    doc.text('lambda prep.', logoDataUrl ? marginX + 76 : marginX + 4, 78);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.setTextColor(148, 163, 184);
-    doc.text('COMPLETE ANALYTICS & INSIGHTS REPORT', logoDataUrl ? marginX + 76 : marginX + 4, 98);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(22);
-    doc.setTextColor(255, 255, 255);
-    doc.text(title, marginX + 4, 152, { maxWidth: contentWidth - 8 });
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.setTextColor(203, 213, 225);
-    doc.text(`Data window: ${rangeLabel}`, marginX + 4, 180);
-    doc.text(
-      `Exported on: ${exportedAt} (${SITE_TIMEZONE_LABEL})`,
-      pageWidth - marginX - 4,
-      180,
-      { align: 'right' },
-    );
-
-    // Executive snapshot cards inside cover footer band
-    const coverNotes = sections[0]?.summaryNotes ?? [];
-    if (coverNotes.length > 0) {
-      const gap = 10;
-      const boxW = (contentWidth - 8 - (coverNotes.length - 1) * gap) / coverNotes.length;
-      coverNotes.forEach((n, i) => {
-        const x = marginX + 4 + i * (boxW + gap);
-        doc.setFillColor(30, 41, 59);
-        doc.roundedRect(x, 194, boxW, 34, 5, 5, 'F');
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(148, 163, 184);
-        doc.text(n.label, x + 8, 206);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(255, 255, 255);
-        doc.text(n.value, x + 8, 221);
-      });
-    }
-
-    // Dynamic Table of Contents (2-column layout so 16+ sections stay spacious and balanced!)
+    const brandX = logoDataUrl ? marginX + coverLogoSize + 14 : marginX;
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.text('Report Index', marginX + 4, 274);
+    doc.setFontSize(26);
+    doc.text(BRAND_NAME, brandX, 68);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
+    doc.text('ANALYTICS & INSIGHTS REPORT', brandX, 82);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(cleanRange, pageWidth - marginX, 64, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Exported ${cleanExported}`, pageWidth - marginX, 78, { align: 'right' });
+
+    // Clean thin hairline rule
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.8);
+    doc.line(marginX, 102, pageWidth - marginX, 102);
+
+    // Report title block
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(22);
+    doc.setTextColor(15, 23, 42);
+    doc.text(cleanTitle, marginX, 134, { maxWidth: contentWidth });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
     doc.text(
-      `${sections.length} complete sections  ·  ${doc.getNumberOfPages()} total pages  ·  Zero row truncation`,
-      pageWidth - marginX - 4,
-      274,
-      { align: 'right' },
+      `Complete snapshot covering ${sections.length} sections and ${doc.getNumberOfPages()} pages with clickable section links and zero row truncation.`,
+      marginX,
+      154,
+      { maxWidth: contentWidth },
     );
+
+    // Light KPI summary cards on white cover
+    const coverNotes = sections[0]?.summaryNotes ?? [];
+    if (coverNotes.length > 0) {
+      const gap = 10;
+      const boxW = (contentWidth - (coverNotes.length - 1) * gap) / coverNotes.length;
+      coverNotes.forEach((n, i) => {
+        const x = marginX + i * (boxW + gap);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.75);
+        doc.roundedRect(x, 174, boxW, 50, 7, 7, 'FD');
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(sanitizePdfText(n.label), x + 12, 192, { maxWidth: boxW - 24 });
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(14);
+        doc.setTextColor(15, 23, 42);
+        doc.text(sanitizePdfText(n.value), x + 12, 212, { maxWidth: boxW - 24 });
+      });
+    }
+
+    // Dynamic clickable Table of Contents (2-column layout for spaciousness)
+    const indexTopY = 262;
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text('Report Index', marginX, indexTopY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Click any row to jump directly to that section', pageWidth - marginX, indexTopY, {
+      align: 'right',
+    });
 
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.75);
-    doc.line(marginX + 4, 284, pageWidth - marginX - 4, 284);
+    doc.line(marginX, indexTopY + 10, pageWidth - marginX, indexTopY + 10);
 
     const useTwoCols = sections.length > 9;
     const colGap = 24;
-    const colWidth = useTwoCols ? (contentWidth - 8 - colGap) / 2 : contentWidth - 8;
+    const colWidth = useTwoCols ? (contentWidth - colGap) / 2 : contentWidth;
     const perCol = useTwoCols ? Math.ceil(sections.length / 2) : sections.length;
 
     sections.forEach((sec, idx) => {
       const col = useTwoCols && idx >= perCol ? 1 : 0;
       const rowInCol = col === 0 ? idx : idx - perCol;
-      const x = marginX + 4 + col * (colWidth + colGap);
-      const y = 308 + rowInCol * 42;
-      if (y > pageHeight - 115) return;
+      const x = marginX + col * (colWidth + colGap);
+      const y = indexTopY + 34 + rowInCol * 42;
+      if (y > pageHeight - 108) return;
 
       const targetPage = sectionStartPages[idx] ?? idx + 2;
       const accent = sec.accent ?? BAR_PALETTE[idx % BAR_PALETTE.length]!;
+      const cleanSecTitle = sanitizePdfText(sec.title);
+      const shortTitle =
+        cleanSecTitle.length > (useTwoCols ? 36 : 70)
+          ? `${cleanSecTitle.slice(0, useTwoCols ? 34 : 68)}...`
+          : cleanSecTitle;
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
@@ -1126,69 +1526,83 @@ export async function exportSectionsAsPdf(
       doc.text(String(idx + 1).padStart(2, '0'), x, y);
 
       doc.setTextColor(15, 23, 42);
-      doc.setFontSize(9.2);
-      doc.text(sec.title, x + 20, y, { maxWidth: colWidth - 62 });
+      doc.setFontSize(9);
+      doc.text(shortTitle, x + 20, y, { maxWidth: colWidth - 58 });
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(100, 116, 139);
+      doc.setFontSize(8.2);
+      doc.setTextColor(accent[0], accent[1], accent[2]);
       doc.text(`p.${targetPage}`, x + colWidth, y, { align: 'right' });
 
       if (sec.subtitle) {
+        const cleanSub = sanitizePdfText(sec.subtitle);
+        const brief =
+          cleanSub.length > (useTwoCols ? 50 : 96)
+            ? `${cleanSub.slice(0, useTwoCols ? 48 : 94)}...`
+            : cleanSub;
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.2);
+        doc.setFontSize(7);
         doc.setTextColor(100, 116, 139);
-        const brief = sec.subtitle.length > 68 ? `${sec.subtitle.slice(0, 67)}…` : sec.subtitle;
         doc.text(brief, x + 20, y + 12, { maxWidth: colWidth - 26 });
       }
 
       doc.setDrawColor(241, 245, 249);
       doc.setLineWidth(0.5);
-      doc.line(x, y + 24, x + colWidth, y + 24);
+      doc.line(x, y + 23, x + colWidth, y + 23);
+
+      // Clickable internal PDF hyperlink jumping straight to targetPage!
+      doc.link(x, y - 11, colWidth, 34, { pageNumber: targetPage });
     });
 
-    // Bottom about-this-export box
+    // Bottom about box
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.75);
-    doc.roundedRect(marginX + 4, pageHeight - 102, contentWidth - 8, 54, 6, 6, 'FD');
+    doc.setLineWidth(0.7);
+    doc.roundedRect(marginX, pageHeight - 98, contentWidth, 48, 7, 7, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text('About this report', marginX + 16, pageHeight - 82);
+    doc.text('About this export', marginX + 12, pageHeight - 80);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(71, 85, 105);
     doc.text(
-      `Generated client-side on ${exportedAt} (${SITE_TIMEZONE_LABEL}). Includes every recorded row without truncation across class-sorted, subject-sorted, route-level, audience, search, campaign, outbound exit, and resource activity tables.`,
-      marginX + 16,
-      pageHeight - 68,
-      { maxWidth: contentWidth - 32 },
+      `Generated client-side by ${BRAND_NAME} on ${cleanExported}. Contains complete class-sorted, subject-sorted, route-level, audience, search, campaign, outbound exit, and resource activity tables with vector charts and clickable navigation.`,
+      marginX + 12,
+      pageHeight - 66,
+      { maxWidth: contentWidth - 24 },
     );
   }
 
-  // Patch accurate "Page X of Y" footers on every single page
+  // Patch footer on EVERY page with exact section number + section name and Page X of Y
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
     doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.5);
+    doc.setLineWidth(0.55);
     doc.line(marginX, pageHeight - 36, pageWidth - marginX, pageHeight - 36);
 
+    const meta = pageSectionMeta.get(p);
+    const leftFooter =
+      p === 1 && includeIndex
+        ? `${BRAND_NAME}  |  ${cleanTitle}  |  Report Index`
+        : meta
+          ? `${String(meta.number).padStart(2, '0')} - ${meta.title}`
+          : `${BRAND_NAME}  |  ${cleanTitle}`;
+
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
-    doc.text(
-      `Lambda Prep  ·  ${title}  ·  ${rangeLabel}  ·  Exported ${exportedAt}`,
-      marginX,
-      pageHeight - 22,
-    );
-    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 22, {
+    doc.text(leftFooter, marginX, pageHeight - 22, { maxWidth: contentWidth - 110 });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(71, 85, 105);
+    doc.text(`${BRAND_NAME}  |  Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 22, {
       align: 'right',
     });
   }
 
-  doc.save(`lambda-prep-${slugifyFile(title)}.pdf`);
+  doc.save(`${BRAND_FILE_PREFIX}-${slugifyFile(title)}.pdf`);
 }
 
 export async function runAnalyticsExport(
@@ -1201,7 +1615,7 @@ export async function runAnalyticsExport(
   if (format === 'md') {
     exportSectionsAsMarkdown(title, rangeLabel, sections);
   } else if (format === 'csv') {
-    exportSectionsAsCsv(title, sections);
+    exportSectionsAsCsv(title, sections, rangeLabel);
   } else {
     await exportSectionsAsPdf(title, rangeLabel, sections, options);
   }

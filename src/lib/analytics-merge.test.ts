@@ -143,6 +143,8 @@ describe("mergeDeepAnalytics", () => {
     });
     expect(merged.summary.pageViews).toBe(300);
     expect(merged.summary.pageViewsSource).toBe("cloudflare");
+    expect(merged.summary.visits).toBe(180);
+    expect(merged.summary.visitsSource).toBe("cloudflare");
     expect(merged.summary.d1Views).toBe(270);
     expect(merged.summary.d1Sessions).toBe(150);
     expect(merged.summary.bounceRatePct).toBeCloseTo(33.3, 1);

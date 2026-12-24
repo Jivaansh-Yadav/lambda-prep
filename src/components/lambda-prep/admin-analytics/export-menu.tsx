@@ -77,7 +77,7 @@ export function AnalyticsExportMenu({
           <FileText size={15} className="text-[var(--rose-ink)]" />
           <div>
             <p className="text-sm font-medium">PDF report (.pdf)</p>
-            <p className="text-[11px] text-muted-foreground">Branded multi-page layout</p>
+            <p className="text-[11px] text-muted-foreground">Charts, rounded tables &amp; links</p>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void handleExport('md')} className="cursor-pointer gap-2.5">

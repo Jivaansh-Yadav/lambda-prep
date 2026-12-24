@@ -95,6 +95,8 @@ describe("engagement-metrics", () => {
       isEntrySession: true,
       isSecondPage: false,
       entryPath: null,
+      entryDay: null,
+      entryHour: null,
       referrerHost: "reddit.com",
       resourceOpens: MAX_COUNT_PER_FLUSH,
       outboundClicks: 0,
@@ -103,6 +105,25 @@ describe("engagement-metrics", () => {
         MAX_SEARCH_TERMS_PER_FLUSH
       ),
     });
+
+    const withEntryBuckets = validateBeaconPayload({
+      path: "/resources",
+      isSecondPage: true,
+      entryPath: "/",
+      entryDay: "2026-12-24",
+      entryHour: "2026-12-24T05:00:00.000Z",
+    });
+    expect(withEntryBuckets?.entryDay).toBe("2026-12-24");
+    expect(withEntryBuckets?.entryHour).toBe("2026-12-24T05:00:00.000Z");
+
+    const withBadEntryBuckets = validateBeaconPayload({
+      path: "/resources",
+      isSecondPage: true,
+      entryDay: "24-12-2026",
+      entryHour: "2026-12-24T05:30:00.000Z",
+    });
+    expect(withBadEntryBuckets?.entryDay).toBeNull();
+    expect(withBadEntryBuckets?.entryHour).toBeNull();
   });
 
   it("formats durations cleanly", () => {

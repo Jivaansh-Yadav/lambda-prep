@@ -5,12 +5,16 @@ import {
   Clock,
   Eye,
   Flag,
+  FolderSync,
   Gauge,
   Globe2,
   Loader2,
+  Mail,
   Smartphone,
   Star,
+  TrendingDown,
   TrendingUp,
+  UploadCloud,
   Users,
 } from 'lucide-react';
 import { memo, type ReactNode, useMemo } from 'react';
@@ -162,6 +166,9 @@ export const AdminOverview = memo(function AdminOverview({
   schemaStatus,
   openIssuesCount = 0,
   recentReports = [],
+  pendingContributionsCount = 0,
+  unreadMessagesCount = 0,
+  lastCrawlSummary = null,
   onNavigate,
 }: {
   rangeLabel: string;
@@ -174,6 +181,14 @@ export const AdminOverview = memo(function AdminOverview({
   schemaStatus?: SchemaStatus | null;
   openIssuesCount?: number;
   recentReports?: ResourceIssueRow[];
+  pendingContributionsCount?: number;
+  unreadMessagesCount?: number;
+  lastCrawlSummary?: {
+    delta: number | null;
+    grandTotal: number | null;
+    runNumber?: number | null;
+    createdAt?: string | null;
+  } | null;
   onNavigate: (section: OverviewDestination) => void;
 }) {
   const merged = useMemo(
@@ -278,16 +293,16 @@ export const AdminOverview = memo(function AdminOverview({
         onAction: () => onNavigate('issues'),
       });
     }
-    if (summary.bounceRatePct !== null && summary.bounceRatePct >= 60) {
+    if (summary.bounceRatePct !== null && summary.d1Sessions >= 5 && summary.bounceRatePct >= 60) {
       list.push({
         id: 'high-bounce',
         severity: summary.bounceRatePct >= 75 ? 'critical' : 'warn',
         title: `Elevated bounce rate (${summary.bounceRatePct.toFixed(1)}%)`,
-        detail: 'A high share of single-page visits may indicate confusing landing paths or slow previews.',
+        detail: `Based on ${summary.d1Sessions.toLocaleString()} tracked sessions. A high share of single-page visits may indicate confusing landing paths or slow previews.`,
         actionLabel: 'Inspect pages',
         onAction: () => onNavigate('analytics'),
       });
-    } else if (deltas.bounceRatePts !== null && deltas.bounceRatePts >= 10) {
+    } else if (deltas.bounceRatePts !== null && summary.d1Sessions >= 5 && deltas.bounceRatePts >= 10) {
       list.push({
         id: 'bounce-spike',
         severity: 'warn',
@@ -316,7 +331,7 @@ export const AdminOverview = memo(function AdminOverview({
       });
     }
     return list;
-  }, [schemaStatus, openIssuesCount, summary.bounceRatePct, summary.todayWritesEstimate, deltas.bounceRatePts, deltas.viewsPct, onNavigate]);
+  }, [schemaStatus, openIssuesCount, summary.bounceRatePct, summary.d1Sessions, summary.todayWritesEstimate, deltas.bounceRatePts, deltas.viewsPct, onNavigate]);
 
   return (
     <div className="space-y-6">
@@ -472,9 +487,11 @@ export const AdminOverview = memo(function AdminOverview({
           label="Sessions"
           value={summary.visits > 0 ? summary.visits.toLocaleString() : '—'}
           sublabel={
-            summary.pageViews > 0 && summary.visits > 0
-              ? `${(summary.pageViews / summary.visits).toFixed(1)} pages / session`
-              : rangeLabel
+            summary.visitsSource === 'cloudflare' && summary.cfPageLoads > 0 && summary.cfVisits > 0
+              ? `${(summary.cfPageLoads / summary.cfVisits).toFixed(1)} pages / session`
+              : summary.visitsSource === 'd1' && summary.d1Views > 0 && summary.d1Sessions > 0
+                ? `${(summary.d1Views / summary.d1Sessions).toFixed(1)} pages / session`
+                : rangeLabel
           }
           icon={<Users size={20} />}
           tone="violet"
@@ -945,6 +962,152 @@ export const AdminOverview = memo(function AdminOverview({
           </ul>
         )}
       </AdminPanel>
+
+      {/* Bottom 4-card Operational Pulse strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('manage')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
+                <FolderSync size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Last resource crawl</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex flex-wrap items-baseline gap-2.5">
+            {lastCrawlSummary?.delta !== null && lastCrawlSummary?.delta !== undefined ? (
+              <span
+                className={`inline-flex items-center gap-1 font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                  lastCrawlSummary.delta > 0
+                    ? 'text-[var(--green-ink)]'
+                    : lastCrawlSummary.delta < 0
+                      ? 'text-destructive'
+                      : 'text-foreground'
+                }`}
+              >
+                {lastCrawlSummary.delta > 0 ? (
+                  <TrendingUp size={18} aria-hidden="true" />
+                ) : lastCrawlSummary.delta < 0 ? (
+                  <TrendingDown size={18} aria-hidden="true" />
+                ) : null}
+                {lastCrawlSummary.delta > 0 ? `+${lastCrawlSummary.delta.toLocaleString()}` : lastCrawlSummary.delta.toLocaleString()}
+              </span>
+            ) : (
+              <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
+                {lastCrawlSummary?.grandTotal !== null && lastCrawlSummary?.grandTotal !== undefined
+                  ? lastCrawlSummary.grandTotal.toLocaleString()
+                  : '—'}
+              </span>
+            )}
+            <span className="text-xs font-medium text-muted-foreground">
+              {lastCrawlSummary?.delta !== null && lastCrawlSummary?.delta !== undefined ? 'files delta' : 'total files'}
+            </span>
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {lastCrawlSummary?.grandTotal !== null && lastCrawlSummary?.grandTotal !== undefined
+              ? `${lastCrawlSummary.grandTotal.toLocaleString()} indexed${lastCrawlSummary.runNumber ? ` · Run #${lastCrawlSummary.runNumber}` : ''}${lastCrawlSummary.createdAt ? ` · ${formatMomentLabel(lastCrawlSummary.createdAt)}` : ''}`
+              : 'Open Manage resources to inspect crawl history'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('contributions')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-[var(--amber-ink)]/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
+                <UploadCloud size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Pending contributions</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                pendingContributionsCount > 0 ? 'text-[var(--amber-ink)]' : 'text-foreground'
+              }`}
+            >
+              {pendingContributionsCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {pendingContributionsCount === 1 ? 'submission awaiting review' : 'submissions awaiting review'}
+            </span>
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {pendingContributionsCount > 0 ? 'Click to review student uploads' : 'All contributions reviewed'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('messages')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.indigo.iconBg}`}>
+                <Mail size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Unread messages</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                unreadMessagesCount > 0 ? 'text-primary' : 'text-foreground'
+              }`}
+            >
+              {unreadMessagesCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {unreadMessagesCount === 1 ? 'message unread' : 'messages unread'}
+            </span>
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {unreadMessagesCount > 0 ? 'Click to open inbox' : 'Inbox caught up'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('issues')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-destructive/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
+                <Flag size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Open reports</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                openIssuesCount > 0 ? 'text-[var(--rose-ink)]' : 'text-foreground'
+              }`}
+            >
+              {openIssuesCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {openIssuesCount === 1 ? 'flagged file open' : 'flagged files open'}
+            </span>
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {openIssuesCount > 0 ? 'Click to inspect file reports' : 'No open file issues'}
+          </p>
+        </button>
+      </div>
     </div>
   );
 });

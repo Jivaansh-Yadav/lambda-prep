@@ -146,10 +146,9 @@ export const ClassSubjectSummaryRow = memo(function ClassSubjectSummaryRow({
                   id: 'subjects',
                   title: 'Subject-Sorted Analytics',
                   subtitle: `All subjects ranked by combined page and resource views (${rangeLabel}).`,
-                  headers: ['Subject', 'Classes', 'Page Views', 'Resource Views', 'Total Time', 'Doxx Exits'],
+                  headers: ['Subject', 'Page Views', 'Resource Views', 'Total Time', 'Doxx Exits'],
                   rows: breakdown.bySubject.map((s) => [
                     s.subjectLabel,
-                    s.classes.join(', ') || '—',
                     s.pageViews,
                     s.resourceViews,
                     formatDurationMs(s.activeMs + s.resourceTimeMs),
@@ -160,7 +159,7 @@ export const ClassSubjectSummaryRow = memo(function ClassSubjectSummaryRow({
             />
             <AdminCardInfo title="Top subjects">
               <AdminInfoNote lead="Ranked by combined page views and resource views.">
-                Switch to Full Detailed to inspect all subjects, reading times, ratings, and the full Class × Subject matrix.
+                Switch to Full Detailed to inspect all subjects, reading times, ratings, and filter subjects by class.
               </AdminInfoNote>
             </AdminCardInfo>
           </div>
@@ -195,7 +194,7 @@ export const ClassSubjectSummaryRow = memo(function ClassSubjectSummaryRow({
   );
 });
 
-/** Complete Class-sorted, Subject-sorted, and Class × Subject matrix analytics panel for Full Detailed mode. */
+/** Complete Class-sorted and Subject-sorted analytics panel for Full Detailed mode. */
 export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel({
   breakdown,
   rangeLabel,
@@ -206,7 +205,14 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
   const [sortKey, setSortKey] = useState<SortKey>('views');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [subjectQuery, setSubjectQuery] = useState('');
-  const [tableTab, setTableTab] = useState<'subjects' | 'matrix'>('subjects');
+
+  const activeClassLabel = useMemo(
+    () =>
+      classFilter === 'all'
+        ? 'All classes'
+        : breakdown.byClass.find((c) => c.classSlug === classFilter)?.shortLabel ?? classFilter,
+    [classFilter, breakdown.byClass],
+  );
 
   const sortedClasses = useMemo(() => {
     const copy = [...breakdown.byClass];
@@ -232,11 +238,50 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
 
   const filteredAndSortedSubjects = useMemo(() => {
     const q = subjectQuery.trim().toLowerCase();
-    const list = breakdown.bySubject.filter((s) => {
-      if (classFilter !== 'all') {
-        const shortMatch = breakdown.byClass.find((c) => c.classSlug === classFilter)?.shortLabel;
-        if (shortMatch && !s.classes.includes(shortMatch)) return false;
-      }
+
+    // When a specific class is selected, derive subject rows strictly from
+    // breakdown.matrix so charts and tables show ONLY that class's metrics
+    // rather than aggregated totals across all classes.
+    const baseList =
+      classFilter === 'all'
+        ? breakdown.bySubject.map((s) => ({
+            subjectSlug: s.subjectSlug,
+            subjectLabel: s.subjectLabel,
+            pageViews: s.pageViews,
+            d1Views: s.d1Views,
+            rumVisits: s.rumVisits,
+            activeMs: s.activeMs,
+            avgScrollPct: s.avgScrollPct,
+            bounceRatePct: s.bounceRatePct,
+            resourceViews: s.resourceViews,
+            resourceTimeMs: s.resourceTimeMs,
+            resourceAvgRating: s.resourceAvgRating,
+            resourceRatingsCount: s.resourceRatingsCount,
+            resourceComments: s.resourceComments,
+            resourceShares: s.resourceShares,
+            doxxClicks: s.doxxClicks,
+          }))
+        : breakdown.matrix
+            .filter((m) => m.classSlug === classFilter)
+            .map((m) => ({
+              subjectSlug: m.subjectSlug,
+              subjectLabel: m.subjectLabel,
+              pageViews: m.pageViews,
+              d1Views: m.d1Views,
+              rumVisits: m.rumVisits,
+              activeMs: m.activeMs,
+              avgScrollPct: m.avgScrollPct,
+              bounceRatePct: m.bounceRatePct,
+              resourceViews: m.resourceViews,
+              resourceTimeMs: m.resourceTimeMs,
+              resourceAvgRating: m.resourceAvgRating,
+              resourceRatingsCount: m.resourceRatingsCount,
+              resourceComments: m.resourceComments,
+              resourceShares: m.resourceShares,
+              doxxClicks: m.doxxClicks,
+            }));
+
+    const list = baseList.filter((s) => {
       if (q && !s.subjectLabel.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -260,30 +305,7 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
       );
     }
     return copy;
-  }, [breakdown.bySubject, breakdown.byClass, classFilter, subjectQuery, sortKey]);
-
-  const filteredMatrix = useMemo(() => {
-    const q = subjectQuery.trim().toLowerCase();
-    const list = breakdown.matrix.filter((row) => {
-      if (classFilter !== 'all' && row.classSlug !== classFilter) return false;
-      if (q && !row.subjectLabel.toLowerCase().includes(q) && !row.classLabel.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-
-    const copy = [...list];
-    if (sortKey === 'name') {
-      copy.sort((a, b) => a.classLabel.localeCompare(b.classLabel) || a.subjectLabel.localeCompare(b.subjectLabel));
-    } else if (sortKey === 'resourceViews') {
-      copy.sort((a, b) => b.resourceViews - a.resourceViews || b.pageViews - a.pageViews);
-    } else if (sortKey === 'readTime') {
-      copy.sort((a, b) => b.activeMs + b.resourceTimeMs - (a.activeMs + a.resourceTimeMs));
-    } else {
-      copy.sort((a, b) => b.pageViews + b.resourceViews - (a.pageViews + a.resourceViews));
-    }
-    return copy;
-  }, [breakdown.matrix, classFilter, subjectQuery, sortKey]);
+  }, [breakdown.bySubject, breakdown.matrix, classFilter, subjectQuery, sortKey]);
 
   const classViewsChart = useMemo(
     () =>
@@ -320,78 +342,43 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
     [filteredAndSortedSubjects],
   );
 
-  function exportCurrentCsv() {
-    if (tableTab === 'subjects') {
-      downloadCsv(
-        `lambda-prep-subject-analytics-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
-        [
-          'Subject',
-          'Classes',
-          'Page Views',
-          'D1 Views',
-          'RUM Visits',
-          'Page Active ms',
-          'Avg Scroll %',
-          'Bounce %',
-          'Resource Views',
-          'Resource Time ms',
-          'Avg Rating',
-          'Ratings Count',
-          'Comments',
-          'Shares',
-          'Doxxmarks Exits',
-        ],
-        filteredAndSortedSubjects.map((s) => [
-          s.subjectLabel,
-          s.classes.join(' / '),
-          s.pageViews,
-          s.d1Views,
-          s.rumVisits,
-          s.activeMs,
-          s.avgScrollPct ?? '',
-          s.bounceRatePct ?? '',
-          s.resourceViews,
-          s.resourceTimeMs,
-          s.resourceAvgRating ?? '',
-          s.resourceRatingsCount,
-          s.resourceComments,
-          s.resourceShares,
-          s.doxxClicks,
-        ]),
-      );
-    } else {
-      downloadCsv(
-        `lambda-prep-class-subject-matrix-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
-        [
-          'Class',
-          'Subject',
-          'Page Views',
-          'D1 Views',
-          'RUM Visits',
-          'Page Active ms',
-          'Resource Views',
-          'Resource Time ms',
-          'Avg Rating',
-          'Comments',
-          'Shares',
-          'Doxxmarks Exits',
-        ],
-        filteredMatrix.map((m) => [
-          m.classLabel,
-          m.subjectLabel,
-          m.pageViews,
-          m.d1Views,
-          m.rumVisits,
-          m.activeMs,
-          m.resourceViews,
-          m.resourceTimeMs,
-          m.resourceAvgRating ?? '',
-          m.resourceComments,
-          m.resourceShares,
-          m.doxxClicks,
-        ]),
-      );
-    }
+  function exportSubjectsCsv() {
+    const scopeSuffix = classFilter === 'all' ? 'all-classes' : classFilter;
+    downloadCsv(
+      `lambda-subject-analytics-${scopeSuffix}-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
+      [
+        'Subject',
+        'Page Views',
+        'D1 Views',
+        'RUM Visits',
+        'Page Active ms',
+        'Avg Scroll %',
+        'Bounce %',
+        'Resource Views',
+        'Resource Time ms',
+        'Avg Rating',
+        'Ratings Count',
+        'Comments',
+        'Shares',
+        'Doxxmarks Exits',
+      ],
+      filteredAndSortedSubjects.map((s) => [
+        s.subjectLabel,
+        s.pageViews,
+        s.d1Views,
+        s.rumVisits,
+        s.activeMs,
+        s.avgScrollPct ?? '',
+        s.bounceRatePct ?? '',
+        s.resourceViews,
+        s.resourceTimeMs,
+        s.resourceAvgRating ?? '',
+        s.resourceRatingsCount,
+        s.resourceComments,
+        s.resourceShares,
+        s.doxxClicks,
+      ]),
+    );
   }
 
   return (
@@ -459,12 +446,11 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
               },
               {
                 id: 'by-subject',
-                title: 'Subject-Sorted Analytics',
-                subtitle: `All subjects (${filteredAndSortedSubjects.length}) sorted by ${sortKey}.`,
-                headers: ['Subject', 'Classes', 'Page Views', 'Page Time', 'Res. Views', 'Res. Time', 'Rating', 'Comments', 'Shares', 'Exits'],
+                title: `Subject-Sorted Analytics (${activeClassLabel})`,
+                subtitle: `All subjects (${filteredAndSortedSubjects.length}) sorted by ${sortKey}${subjectQuery.trim() ? ` matching "${subjectQuery.trim()}"` : ''}.`,
+                headers: ['Subject', 'Page Views', 'Page Time', 'Res. Views', 'Res. Time', 'Rating', 'Comments', 'Shares', 'Exits'],
                 rows: filteredAndSortedSubjects.map((s) => [
                   s.subjectLabel,
-                  s.classes.join(', ') || '—',
                   s.pageViews,
                   formatDurationMs(s.activeMs),
                   s.resourceViews,
@@ -473,22 +459,6 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                   s.resourceComments,
                   s.resourceShares,
                   s.doxxClicks,
-                ]),
-              },
-              {
-                id: 'class-subject-matrix',
-                title: 'Class × Subject Matrix',
-                subtitle: `Every recorded class-subject pair (${filteredMatrix.length}).`,
-                headers: ['Class', 'Subject', 'Page Views', 'Page Time', 'Res. Views', 'Res. Time', 'Rating', 'Exits'],
-                rows: filteredMatrix.map((m) => [
-                  m.shortClassLabel,
-                  m.subjectLabel,
-                  m.pageViews,
-                  formatDurationMs(m.activeMs),
-                  m.resourceViews,
-                  formatDurationMs(m.resourceTimeMs),
-                  m.resourceAvgRating !== null ? m.resourceAvgRating.toFixed(2) : '—',
-                  m.doxxClicks,
                 ]),
               },
             ]}
@@ -628,11 +598,11 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
         </Table>
       </div>
 
-      {/* Row 3: Subject filter toolbar + Horizontal bar chart */}
+      {/* Row 3: Subject filter toolbar + Horizontal bar chart + Subject-only Table */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl border border-border bg-muted p-1" role="group" aria-label="Filter by class">
+            <div className="inline-flex rounded-xl border border-border bg-muted p-1" role="group" aria-label="Filter subjects by class">
               {(
                 [
                   ['all', 'All classes'],
@@ -655,28 +625,13 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                 </button>
               ))}
             </div>
-            <div className="inline-flex rounded-xl border border-border bg-muted p-1" role="group" aria-label="Subject table view">
-              <button
-                type="button"
-                onClick={() => setTableTab('subjects')}
-                aria-pressed={tableTab === 'subjects'}
-                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  tableTab === 'subjects' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                By subject ({filteredAndSortedSubjects.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTableTab('matrix')}
-                aria-pressed={tableTab === 'matrix'}
-                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  tableTab === 'matrix' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Class × Subject ({filteredMatrix.length})
-              </button>
-            </div>
+            {(classFilter !== 'all' || subjectQuery.trim()) && (
+              <span className="text-xs text-muted-foreground">
+                Showing {filteredAndSortedSubjects.length} subject{filteredAndSortedSubjects.length === 1 ? '' : 's'} for{' '}
+                <strong className="font-medium text-foreground">{activeClassLabel}</strong>
+                {subjectQuery.trim() ? ` matching "${subjectQuery.trim()}"` : ''}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -701,8 +656,8 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
               )}
             </div>
             <ExportCsvButton
-              onClick={exportCurrentCsv}
-              disabled={tableTab === 'subjects' ? filteredAndSortedSubjects.length === 0 : filteredMatrix.length === 0}
+              onClick={exportSubjectsCsv}
+              disabled={filteredAndSortedSubjects.length === 0}
             />
           </div>
         </div>
@@ -713,6 +668,7 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
             <div className="mb-3 flex items-baseline justify-between gap-2">
               <p className="text-sm font-semibold text-foreground">
                 {sortKey === 'readTime' ? 'Top subjects by reading time (s)' : 'Top subjects by page & resource views'}
+                {classFilter !== 'all' ? ` — ${activeClassLabel}` : ''}
               </p>
               <span className="text-xs text-muted-foreground">
                 Showing top {subjectChartData.length} of {filteredAndSortedSubjects.length}
@@ -759,78 +715,26 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
           </div>
         )}
 
-        {/* Full Un-truncated Table: By Subject OR Class × Subject Matrix */}
-        {tableTab === 'subjects' ? (
-          filteredAndSortedSubjects.length === 0 ? (
-            <p className="rounded-xl border border-border bg-background py-10 text-center text-sm text-muted-foreground">
-              No subject activity matches this filter.
-            </p>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-background">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted hover:bg-muted">
-                    <TableHead className="px-4 py-2.5 text-xs">Subject</TableHead>
-                    <TableHead className="px-3 py-2.5 text-xs">Classes</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs">Page views</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs">Page time</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs">Scroll / Bounce</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs text-primary">Res. views</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs text-[var(--amber-ink)]">Res. time</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs">Rating</TableHead>
-                    <TableHead className="px-3 py-2.5 text-right text-xs">C / S / Exits</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredAndSortedSubjects.map((s) => (
-                    <TableRow key={s.subjectSlug} className="hover:bg-muted/50">
-                      <TableCell className="px-4 py-2.5 font-medium text-foreground">
-                        {s.subjectLabel}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-xs text-muted-foreground">
-                        {s.classes.join(' · ') || '—'}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-sm font-semibold tabular-nums">
-                        {s.pageViews.toLocaleString()}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                        {s.activeMs > 0 ? formatDurationMs(s.activeMs) : '—'}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                        {s.avgScrollPct !== null ? `${s.avgScrollPct.toFixed(0)}%` : '—'} /{' '}
-                        {s.bounceRatePct !== null ? `${s.bounceRatePct.toFixed(0)}%` : '—'}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-sm font-semibold tabular-nums text-primary">
-                        {s.resourceViews.toLocaleString()}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--amber-ink)]">
-                        {s.resourceTimeMs > 0 ? formatDurationMs(s.resourceTimeMs) : '—'}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                        {s.resourceAvgRating !== null ? `${s.resourceAvgRating.toFixed(2)} (${s.resourceRatingsCount})` : '—'}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                        {s.resourceComments} / {s.resourceShares} / {s.doxxClicks}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        ) : filteredMatrix.length === 0 ? (
+        {/* Subject-Only Table (unmerged) */}
+        {filteredAndSortedSubjects.length === 0 ? (
           <p className="rounded-xl border border-border bg-background py-10 text-center text-sm text-muted-foreground">
-            No class × subject activity matches this filter.
+            No subject activity matches this filter.
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-border bg-background">
+            <div className="flex items-center justify-between border-b border-border bg-muted px-4 py-2.5">
+              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                All subjects breakdown ({filteredAndSortedSubjects.length}){classFilter !== 'all' ? ` · ${activeClassLabel}` : ''}
+              </span>
+              <span className="text-xs text-muted-foreground">Sorted by {sortKey}</span>
+            </div>
             <Table>
               <TableHeader>
-                <TableRow className="bg-muted hover:bg-muted">
-                  <TableHead className="px-4 py-2.5 text-xs">Class</TableHead>
-                  <TableHead className="px-3 py-2.5 text-xs">Subject</TableHead>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="px-4 py-2.5 text-xs">Subject</TableHead>
                   <TableHead className="px-3 py-2.5 text-right text-xs">Page views</TableHead>
                   <TableHead className="px-3 py-2.5 text-right text-xs">Page time</TableHead>
+                  <TableHead className="px-3 py-2.5 text-right text-xs">Scroll / Bounce</TableHead>
                   <TableHead className="px-3 py-2.5 text-right text-xs text-primary">Res. views</TableHead>
                   <TableHead className="px-3 py-2.5 text-right text-xs text-[var(--amber-ink)]">Res. time</TableHead>
                   <TableHead className="px-3 py-2.5 text-right text-xs">Rating</TableHead>
@@ -838,31 +742,32 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredMatrix.map((m) => (
-                  <TableRow key={m.key} className="hover:bg-muted/50">
-                    <TableCell className="px-4 py-2.5 text-xs font-medium text-muted-foreground">
-                      {m.shortClassLabel}
-                    </TableCell>
-                    <TableCell className="px-3 py-2.5 font-medium text-foreground">
-                      {m.subjectLabel}
+                {filteredAndSortedSubjects.map((s) => (
+                  <TableRow key={`${classFilter}:${s.subjectSlug}`} className="hover:bg-muted/50">
+                    <TableCell className="px-4 py-2.5 font-medium text-foreground">
+                      {s.subjectLabel}
                     </TableCell>
                     <TableCell className="px-3 py-2.5 text-right font-mono text-sm font-semibold tabular-nums">
-                      {m.pageViews.toLocaleString()}
+                      {s.pageViews.toLocaleString()}
                     </TableCell>
                     <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                      {m.activeMs > 0 ? formatDurationMs(m.activeMs) : '—'}
+                      {s.activeMs > 0 ? formatDurationMs(s.activeMs) : '—'}
+                    </TableCell>
+                    <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                      {s.avgScrollPct !== null ? `${s.avgScrollPct.toFixed(0)}%` : '—'} /{' '}
+                      {s.bounceRatePct !== null ? `${s.bounceRatePct.toFixed(0)}%` : '—'}
                     </TableCell>
                     <TableCell className="px-3 py-2.5 text-right font-mono text-sm font-semibold tabular-nums text-primary">
-                      {m.resourceViews.toLocaleString()}
+                      {s.resourceViews.toLocaleString()}
                     </TableCell>
                     <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--amber-ink)]">
-                      {m.resourceTimeMs > 0 ? formatDurationMs(m.resourceTimeMs) : '—'}
+                      {s.resourceTimeMs > 0 ? formatDurationMs(s.resourceTimeMs) : '—'}
                     </TableCell>
                     <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                      {m.resourceAvgRating !== null ? `${m.resourceAvgRating.toFixed(2)} (${m.resourceRatingsCount})` : '—'}
+                      {s.resourceAvgRating !== null ? `${s.resourceAvgRating.toFixed(2)} (${s.resourceRatingsCount})` : '—'}
                     </TableCell>
                     <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                      {m.resourceComments} / {m.resourceShares} / {m.doxxClicks}
+                      {s.resourceComments} / {s.resourceShares} / {s.doxxClicks}
                     </TableCell>
                   </TableRow>
                 ))}

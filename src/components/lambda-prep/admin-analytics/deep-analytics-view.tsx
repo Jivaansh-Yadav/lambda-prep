@@ -1004,9 +1004,11 @@ export function DeepAnalyticsView({
             label="Sessions"
             value={summary.visits > 0 ? summary.visits.toLocaleString() : '—'}
             sublabel={
-              summary.pageViews > 0 && summary.visits > 0
-                ? `${(summary.pageViews / summary.visits).toFixed(1)} pages / session`
-                : rangeLabel
+              summary.visitsSource === 'cloudflare' && summary.cfPageLoads > 0 && summary.cfVisits > 0
+                ? `${(summary.cfPageLoads / summary.cfVisits).toFixed(1)} pages / session`
+                : summary.visitsSource === 'd1' && summary.d1Views > 0 && summary.d1Sessions > 0
+                  ? `${(summary.d1Views / summary.d1Sessions).toFixed(1)} pages / session`
+                  : rangeLabel
             }
             icon={<Users size={18} />}
             tone="violet"
@@ -1571,7 +1573,7 @@ export function DeepAnalyticsView({
             <AnalyticsExportMenu
               title="Detailed Analytics"
               rangeLabel={rangeLabel}
-              label="Export complete PDF"
+              label="Export complete analytics"
               includeIndex
               getSections={() =>
                 buildAnalyticsExportSections(merged, 'detailed', {
@@ -1696,9 +1698,9 @@ export function DeepAnalyticsView({
           tone="sky"
         />
         <MiniStatTile
-          label="Catalog vs D1 opens"
+          label="Catalog file views"
           value={`${summary.catalogResourceViews.toLocaleString()}`}
-          hint={`${summary.resourceOpens.toLocaleString()} max opens`}
+          hint={`${summary.resourceOpens.toLocaleString()} combined opens`}
           tone="amber"
         />
         <MiniStatTile

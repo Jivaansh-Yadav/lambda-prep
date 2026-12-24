@@ -356,15 +356,15 @@ export function mergeDeepAnalytics({
 
   let visits = 0;
   let visitsSource: MergedSummary["visitsSource"] = "none";
-  if (hasEngagement && d1Sessions > 0) {
-    visits = d1Sessions;
-    visitsSource = "d1";
-  } else if (hasTraffic && cfVisits > 0) {
+  if (hasTraffic && cfVisits > 0) {
     visits = cfVisits;
     visitsSource = "cloudflare";
   } else if (hasRum && rumVisits > 0) {
     visits = rumVisits;
     visitsSource = "rum";
+  } else if (hasEngagement && d1Sessions > 0) {
+    visits = d1Sessions;
+    visitsSource = "d1";
   } else if (hasTraffic) {
     visitsSource = "cloudflare";
   } else if (hasEngagement) {
