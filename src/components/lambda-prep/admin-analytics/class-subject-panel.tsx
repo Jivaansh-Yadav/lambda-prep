@@ -141,6 +141,11 @@ export const ClassSubjectSummaryRow = memo(function ClassSubjectSummaryRow({
               label="Export subjects"
               iconOnly
               includeIndex={false}
+              exportMeta={{
+                reportType: 'Subjects Summary Breakdown',
+                analyticRange: rangeLabel,
+                dataSources: ['Page Views', 'Resource Stats', 'Doxxmarks Exits'],
+              }}
               getSections={() => [
                 {
                   id: 'subjects',
@@ -422,6 +427,11 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
             rangeLabel={rangeLabel}
             label="Export section"
             includeIndex={false}
+            exportMeta={() => ({
+              reportType: `Class & Subject Analytics (${activeClassLabel})`,
+              analyticRange: rangeLabel,
+              dataSources: ['Class Hubs', 'Subject Pages', 'Resource Stats', 'Doxxmarks Exits'],
+            })}
             getSections={() => [
               {
                 id: 'by-class',

@@ -41,3 +41,8 @@ __pycache__/
 
 # Neon CLI local config (project/branch IDs, not secret but local-only)
 .neon
+
+# AI Studio temporary attachments & workspace artifacts
+public/assets/aistudio/
+.aistudio/
+

@@ -67,7 +67,7 @@ import {
 } from './admin-ui';
 import { ClassSubjectDetailedPanel, ClassSubjectSummaryRow } from './class-subject-panel';
 import { AnalyticsExportMenu } from './export-menu';
-import { buildAnalyticsExportSections } from '@/lib/admin-export';
+import { buildAnalyticsExportSections, type ExportMeta } from '@/lib/admin-export';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
 import type { MergedPageRow } from '@/lib/analytics-merge';
 import { DetailedPagesMatrix, SummaryTopPagesTable } from './pages-matrix';
@@ -833,6 +833,39 @@ export function DeepAnalyticsView({
   const anyConfigured = sources.hasTraffic || sources.hasRum || sources.hasEngagement;
   const isInitialLoading = loading && !traffic && !rum && !engagement;
 
+  const analyticRangeMeta = useMemo(() => {
+    const rollup =
+      merged.range === '24h'
+        ? merged.usesRollingHourlyTotals
+          ? 'Rolling 24h hourly rollup'
+          : 'Rolling 24h hourly resolution'
+        : merged.range === 'today'
+          ? `Since 00:00 ${SITE_TIMEZONE_LABEL}`
+          : merged.bucket === 'hour'
+            ? `Hourly (${SITE_TIMEZONE_LABEL})`
+            : `Daily (${SITE_TIMEZONE_LABEL})`;
+    return `${rangeLabel} (${rollup})`;
+  }, [rangeLabel, merged.range, merged.usesRollingHourlyTotals, merged.bucket]);
+
+  const activeDataSources = useMemo(() => {
+    const list: string[] = [];
+    if (sources.hasTraffic) list.push('Cloudflare Edge');
+    if (sources.hasRum) list.push('Cloudflare RUM');
+    if (sources.hasEngagement) list.push('D1 Engagement');
+    list.push('Class & Subject Breakdown');
+    if (resourceStats?.configured) list.push('Resource Stats');
+    if (sources.hasCampaign) list.push('UTM Campaigns');
+    if (sources.hasDoxx) list.push('Doxxmarks Exits');
+    return list;
+  }, [sources, resourceStats]);
+
+  const makeExportMeta = (reportType: string, customSources?: string[]): ExportMeta => ({
+    reportType,
+    analyticRange: analyticRangeMeta,
+    dataSources: customSources && customSources.length > 0 ? customSources : activeDataSources,
+    trackedHost: merged.trackedHost,
+  });
+
   const summaryTrend = useMemo(
     () =>
       merged.trendSeries.map((pt) => ({
@@ -973,6 +1006,7 @@ export function DeepAnalyticsView({
             rangeLabel={rangeLabel}
             label="Export report"
             includeIndex
+            exportMeta={() => makeExportMeta('Executive Summary Analytics')}
             getSections={() =>
               buildAnalyticsExportSections(merged, 'summary', {
                 breakdown: classSubjectBreakdown,
@@ -1092,6 +1126,15 @@ export function DeepAnalyticsView({
                 label="Export trend section"
                 iconOnly
                 includeIndex={false}
+                exportMeta={() =>
+                  makeExportMeta(
+                    'Traffic & Engagement Trend',
+                    [
+                      ...(sources.hasTraffic ? ['Cloudflare Edge'] : []),
+                      ...(sources.hasEngagement ? ['D1 Engagement'] : []),
+                    ],
+                  )
+                }
                 getSections={() => [
                   {
                     id: 'trend',
@@ -1362,6 +1405,15 @@ export function DeepAnalyticsView({
                 label="Export top pages"
                 iconOnly
                 includeIndex={false}
+                exportMeta={() =>
+                  makeExportMeta(
+                    'Top Pages Breakdown',
+                    [
+                      ...(sources.hasTraffic ? ['Cloudflare Edge'] : []),
+                      ...(sources.hasEngagement ? ['D1 Engagement'] : []),
+                    ],
+                  )
+                }
                 getSections={() => [
                   {
                     id: 'top-pages',
@@ -1575,6 +1627,7 @@ export function DeepAnalyticsView({
               rangeLabel={rangeLabel}
               label="Export complete analytics"
               includeIndex
+              exportMeta={() => makeExportMeta('Complete Detailed Analytics')}
               getSections={() =>
                 buildAnalyticsExportSections(merged, 'detailed', {
                   breakdown: classSubjectBreakdown,
@@ -1775,6 +1828,16 @@ export function DeepAnalyticsView({
               label="Export trend section"
               iconOnly
               includeIndex={false}
+              exportMeta={() =>
+                makeExportMeta(
+                  'Detailed Multi-Source Trend',
+                  [
+                    ...(sources.hasTraffic ? ['Cloudflare Edge'] : []),
+                    ...(sources.hasRum ? ['Cloudflare RUM'] : []),
+                    ...(sources.hasEngagement ? ['D1 Engagement'] : []),
+                  ],
+                )
+              }
               getSections={() => [
                 {
                   id: 'detailed-trend',

@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import {
   runAnalyticsExport,
   type ExportFormat,
+  type ExportMeta,
   type ExportSectionPayload,
 } from '@/lib/admin-export';
 
@@ -19,6 +20,7 @@ export function AnalyticsExportMenu({
   title,
   rangeLabel,
   getSections,
+  exportMeta,
   label = 'Export',
   iconOnly = false,
   includeIndex,
@@ -27,6 +29,7 @@ export function AnalyticsExportMenu({
   title: string;
   rangeLabel: string;
   getSections: () => ExportSectionPayload[];
+  exportMeta?: ExportMeta | (() => ExportMeta);
   label?: string;
   iconOnly?: boolean;
   includeIndex?: boolean;
@@ -38,13 +41,11 @@ export function AnalyticsExportMenu({
     setBusy(true);
     try {
       const sections = getSections();
-      await runAnalyticsExport(
-        format,
-        title,
-        rangeLabel,
-        sections,
-        includeIndex !== undefined ? { includeIndex } : undefined,
-      );
+      const meta = typeof exportMeta === 'function' ? exportMeta() : exportMeta;
+      await runAnalyticsExport(format, title, rangeLabel, sections, {
+        ...(includeIndex !== undefined ? { includeIndex } : {}),
+        ...(meta ? { meta } : {}),
+      });
     } finally {
       setBusy(false);
     }

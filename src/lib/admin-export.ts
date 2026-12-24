@@ -59,6 +59,17 @@ export type ExportAnalyticsExtras = {
   resourceStats?: AdminResourceStatsResult | null;
 };
 
+export type ExportMeta = {
+  /** Report / export type label (e.g. 'Complete Detailed Analytics (PDF)'). */
+  reportType?: string;
+  /** Selected analytic range & rollup window (e.g. 'Last 24 hours (Rolling hourly)'). */
+  analyticRange?: string;
+  /** Active data pipelines & datasets included in this export. */
+  dataSources?: string[];
+  /** Optional tracked host domain for scoped analytics. */
+  trackedHost?: string | null;
+};
+
 const BRAND_NAME = 'lambda.';
 const BRAND_FILE_PREFIX = 'lambda';
 const LOGO_URL = '/lambda-prep-logo.svg';
@@ -122,40 +133,60 @@ function escapeCsvCell(value: unknown): string {
 }
 
 /**
- * Rasterizes `/lambda-prep-logo.svg` into a transparent, aspect-locked 1:1 PNG
- * with generous internal padding so it sits cleanly on white PDF pages with
- * zero dark box and zero width stretching.
+ * Normalizes the raw `lambda-prep-logo.svg` markup so headless/DOM `<canvas>`
+ * rasterization always gets an exact 512x512 square image with transparent
+ * background instead of collapsing to Chromium's asymmetric `300x150` default.
+ */
+export function prepareSvgLogoForRaster(svgText: string): string {
+  const withWidth = /\bwidth\s*=\s*["'][^"']*["']/i.test(svgText)
+    ? svgText.replace(/\bwidth\s*=\s*["'][^"']*["']/i, 'width="512"')
+    : svgText.replace(/<svg\b/i, '<svg width="512"');
+  const withHeight = /\bheight\s*=\s*["'][^"']*["']/i.test(withWidth)
+    ? withWidth.replace(/\bheight\s*=\s*["'][^"']*["']/i, 'height="512"')
+    : withWidth.replace(/<svg\b/i, '<svg height="512"');
+  return withHeight.replace(/<rect[^>]*url\(#bgGlow\)[^>]*\/>/i, '');
+}
+
+/**
+ * Rasterizes `/lambda-prep-logo.svg` into a pixel-exact 1:1 transparent PNG.
+ * Explicitly patches `width="512" height="512"` on the SVG before loading so
+ * Chrome/Safari never report asymmetric default `300x150` intrinsic dimensions.
  */
 async function loadLogoPngDataUrl(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
+  let blobUrl: string | null = null;
   try {
+    const res = await fetch(LOGO_URL);
+    if (!res.ok) throw new Error('Logo fetch failed');
+    const svgText = prepareSvgLogoForRaster(await res.text());
+
+    const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+    blobUrl = URL.createObjectURL(svgBlob);
+
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    img.width = 512;
+    img.height = 512;
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Logo load failed'));
-      img.src = LOGO_URL;
+      img.onerror = () => reject(new Error('SVG blob image load failed'));
+      img.src = blobUrl!;
     });
-    const size = 256;
-    const pad = 20;
+
+    const size = 512;
+    const pad = 16;
+    const drawSide = size - pad * 2;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.clearRect(0, 0, size, size);
-    const natW = img.naturalWidth || size;
-    const natH = img.naturalHeight || size;
-    const maxDraw = size - pad * 2;
-    const scale = Math.min(maxDraw / natW, maxDraw / natH);
-    const drawW = natW * scale;
-    const drawH = natH * scale;
-    const dx = (size - drawW) / 2;
-    const dy = (size - drawH) / 2;
-    ctx.drawImage(img, dx, dy, drawW, drawH);
+    ctx.drawImage(img, pad, pad, drawSide, drawSide);
     return canvas.toDataURL('image/png');
   } catch {
     return null;
+  } finally {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
   }
 }
 
@@ -203,7 +234,7 @@ function shortBucketLabel(rawKey: string, isHourly: boolean): string {
 }
 
 const NUMERIC_HEADER_HINT =
-  /(views?|loads?|visits?|sessions?|count|share|%|delta|rate|time|scroll|bounce|opens?|search(es)?|clicks?|exits?|rating|comments?|shares?|files?|metric|value|writes?)/i;
+  /(views?|loads?|visits?|sessions?|count|share|%|delta|change|rate|time|active|scroll|bounce|opens?|search(es)?|clicks?|exits?|rating|comments?|shares?|files?|metric|value|writes?)/i;
 
 function isNumericColumnHeader(header: string, colIdx: number): boolean {
   if (colIdx === 0) return false;
@@ -214,8 +245,11 @@ function isLikelyNumericValue(raw: string): boolean {
   const s = sanitizePdfText(raw);
   if (!s || s === '-') return true;
   if (s.length > 26) return false;
-  return /^[~+-]?[\d.,]+(?:\s*(?:%|pt|s|m|h|ms|stars|votes|total shares))?(?:\s*\([\d.,\s]+\))?$/i.test(s) ||
-    /^\d+\s*\/\s*\d+(?:\s*\/\s*\d+)?$/.test(s);
+  return (
+    /^[~+-]?[\d.,]+(?:\s*(?:%|pt|s|m|h|ms|stars|votes|total shares))?(?:\s*\([\d.,\s]+\))?$/i.test(s) ||
+    /^\d+(?:\.\d+)?\s*(?:h|m|s|ms)(?:\s+\d+\s*(?:m|s|ms))*$/i.test(s) ||
+    /^\d+\s*\/\s*\d+(?:\s*\/\s*\d+)?$/.test(s)
+  );
 }
 
 /** Builds complete, un-truncated structured sections with vector charts for PDF / MD / CSV exports. */
@@ -852,25 +886,66 @@ export function buildAnalyticsExportSections(
   return sections;
 }
 
+export function resolveExportMetadata(
+  formatLabel: string,
+  title: string,
+  rangeLabel: string,
+  sections: ExportSectionPayload[],
+  meta?: ExportMeta,
+) {
+  const totalRows = sections.reduce((sum, s) => sum + s.rows.length, 0);
+  const baseType = meta?.reportType?.trim()
+    ? meta.reportType.trim()
+    : sections.length > 2
+      ? `${title} - Complete Report`
+      : title;
+  const formatSuffix = `(${formatLabel})`;
+  const reportType = baseType.toLowerCase().includes(formatLabel.toLowerCase())
+    ? baseType
+    : `${baseType} ${formatSuffix}`;
+  const analyticRange = meta?.analyticRange?.trim() ? meta.analyticRange.trim() : rangeLabel;
+  const dataSummary =
+    meta?.dataSources && meta.dataSources.length > 0
+      ? meta.dataSources.join(', ')
+      : `${sections.map((s) => s.title).slice(0, 3).join(', ')}${sections.length > 3 ? ` (+${sections.length - 3} more)` : ''}`;
+  return {
+    reportType: sanitizePdfText(reportType),
+    analyticRange: sanitizePdfText(analyticRange),
+    dataSummary: sanitizePdfText(dataSummary),
+    trackedHost: meta?.trackedHost ? sanitizePdfText(meta.trackedHost) : null,
+    totalSections: sections.length,
+    totalRows,
+  };
+}
+
+function formatExportMoment(iso = new Date().toISOString()): string {
+  const formatted = formatMomentLabel(iso);
+  return formatted.includes(SITE_TIMEZONE_LABEL) ? formatted : `${formatted} (${SITE_TIMEZONE_LABEL})`;
+}
+
 /** Exports one or many analytics sections to well-formatted, aligned Markdown (.md). */
 export function exportSectionsAsMarkdown(
   title: string,
   rangeLabel: string,
   sections: ExportSectionPayload[],
+  meta?: ExportMeta,
 ) {
-  const exportedAt = formatMomentLabel(new Date().toISOString());
+  const exportedAt = formatExportMoment();
+  const resolved = resolveExportMetadata('Markdown', title, rangeLabel, sections, meta);
   const lines: string[] = [
     `# ${BRAND_NAME} - ${title}`,
     '',
-    '> Complete analytics export generated directly from the admin dashboard with zero row truncation.',
+    '> Analytics export generated directly from the admin dashboard with zero row truncation.',
     '',
     '| Property | Value |',
     '| :--- | :--- |',
     `| Brand | ${BRAND_NAME} |`,
-    `| Report | ${title} |`,
-    `| Data window | ${rangeLabel} |`,
-    `| Exported | ${exportedAt} (${SITE_TIMEZONE_LABEL}) |`,
-    `| Total sections | ${sections.length} |`,
+    `| Export Type | ${resolved.reportType} |`,
+    `| Analytic Range | ${resolved.analyticRange} |`,
+    `| Data Included | ${resolved.dataSummary} |`,
+    ...(resolved.trackedHost ? [`| Tracked Host | ${resolved.trackedHost} |`] : []),
+    `| Exported | ${exportedAt} |`,
+    `| Volume | ${resolved.totalSections} sections, ${resolved.totalRows.toLocaleString()} total rows |`,
     '',
     '## Contents',
     '',
@@ -918,7 +993,7 @@ export function exportSectionsAsMarkdown(
     lines.push('---', '');
   });
 
-  lines.push(`*Generated by ${BRAND_NAME} on ${exportedAt} (${SITE_TIMEZONE_LABEL}).*`, '');
+  lines.push(`*Generated by ${BRAND_NAME} on ${exportedAt}.*`, '');
 
   triggerTextDownload(
     `${BRAND_FILE_PREFIX}-${slugifyFile(title)}.md`,
@@ -932,16 +1007,27 @@ export function exportSectionsAsCsv(
   title: string,
   sections: ExportSectionPayload[],
   rangeLabel?: string,
+  meta?: ExportMeta,
 ) {
-  const exportedAt = formatMomentLabel(new Date().toISOString());
+  const exportedAt = formatExportMoment();
+  const resolved = resolveExportMetadata('CSV', title, rangeLabel ?? 'Custom', sections, meta);
   const rows: string[] = [];
+
+  rows.push(['Brand', BRAND_NAME].map(escapeCsvCell).join(','));
+  rows.push(['Export Type', resolved.reportType].map(escapeCsvCell).join(','));
+  if (rangeLabel || meta?.analyticRange) {
+    rows.push(['Analytic Range', resolved.analyticRange].map(escapeCsvCell).join(','));
+  }
+  rows.push(['Data Included', resolved.dataSummary].map(escapeCsvCell).join(','));
+  if (resolved.trackedHost) {
+    rows.push(['Tracked Host', resolved.trackedHost].map(escapeCsvCell).join(','));
+  }
+  rows.push(['Exported', exportedAt].map(escapeCsvCell).join(','));
+  rows.push(['Total Sections / Rows', `${resolved.totalSections} sections / ${resolved.totalRows} rows`].map(escapeCsvCell).join(','));
+  rows.push('');
 
   if (sections.length === 1) {
     const s = sections[0]!;
-    rows.push([BRAND_NAME, title].map(escapeCsvCell).join(','));
-    if (rangeLabel) rows.push(['Data Window', rangeLabel].map(escapeCsvCell).join(','));
-    rows.push(['Exported', `${exportedAt} (${SITE_TIMEZONE_LABEL})`].map(escapeCsvCell).join(','));
-    rows.push('');
     rows.push(s.headers.map(escapeCsvCell).join(','));
     for (const r of s.rows) {
       rows.push(r.map(escapeCsvCell).join(','));
@@ -953,13 +1039,6 @@ export function exportSectionsAsCsv(
     );
     return;
   }
-
-  rows.push(['Brand', BRAND_NAME].map(escapeCsvCell).join(','));
-  rows.push(['Report', title].map(escapeCsvCell).join(','));
-  if (rangeLabel) rows.push(['Data Window', rangeLabel].map(escapeCsvCell).join(','));
-  rows.push(['Exported', `${exportedAt} (${SITE_TIMEZONE_LABEL})`].map(escapeCsvCell).join(','));
-  rows.push(['Total Sections', String(sections.length)].map(escapeCsvCell).join(','));
-  rows.push('');
 
   sections.forEach((section, idx) => {
     const num = String(idx + 1).padStart(2, '0');
@@ -998,7 +1077,7 @@ export async function exportSectionsAsPdf(
   title: string,
   rangeLabel: string,
   sections: ExportSectionPayload[],
-  options: { includeIndex?: boolean } = {},
+  options: { includeIndex?: boolean; meta?: ExportMeta } = {},
 ) {
   const [{ jsPDF }, autoTableMod, logoDataUrl] = await Promise.all([
     import('jspdf'),
@@ -1012,33 +1091,34 @@ export async function exportSectionsAsPdf(
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 36;
   const contentWidth = pageWidth - marginX * 2;
-  const exportedAt = formatMomentLabel(new Date().toISOString());
+  const exportedAt = formatExportMoment();
   const cleanTitle = sanitizePdfText(title);
   const cleanRange = sanitizePdfText(rangeLabel);
-  const cleanExported = sanitizePdfText(`${exportedAt} (${SITE_TIMEZONE_LABEL})`);
+  const cleanExported = sanitizePdfText(exportedAt);
   const includeIndex = options.includeIndex ?? sections.length > 2;
+  const resolvedMeta = resolveExportMetadata('PDF', title, rangeLabel, sections, options.meta);
 
   const pageSectionMeta = new Map<number, { number: number; title: string }>();
   const registerPageMeta = (pageNum: number, sectionNumber: number, sectionTitle: string) => {
     pageSectionMeta.set(pageNum, { number: sectionNumber, title: sanitizePdfText(sectionTitle) });
   };
 
-  /** Clean white running header — NO dark or colored banner strip. */
+  /** Clean white running header with square 1:1 logo emblem and `lambda.` wordmark — NO colored strip. */
   const drawRunningHeader = (accent: [number, number, number]) => {
-    const logoSize = 20;
+    const logoSize = 18;
     if (logoDataUrl) {
-      doc.addImage(logoDataUrl, 'PNG', marginX, 22, logoSize, logoSize);
+      doc.addImage(logoDataUrl, 'PNG', marginX, 23, logoSize, logoSize);
     }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
+    doc.setFontSize(11.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(BRAND_NAME, logoDataUrl ? marginX + logoSize + 8 : marginX, 36);
+    doc.text(BRAND_NAME, logoDataUrl ? marginX + logoSize + 7 : marginX, 36);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
-    doc.text(`${cleanTitle}  |  ${cleanRange}`, pageWidth - marginX, 30, { align: 'right' });
-    doc.setFontSize(7.5);
+    doc.text(`${resolvedMeta.reportType}  |  ${resolvedMeta.analyticRange}`, pageWidth - marginX, 30, { align: 'right' });
+    doc.setFontSize(7.2);
     doc.setTextColor(148, 163, 184);
     doc.text(`Exported ${cleanExported}`, pageWidth - marginX, 41, { align: 'right' });
 
@@ -1086,6 +1166,32 @@ export async function exportSectionsAsPdf(
     doc.setDrawColor(241, 245, 249);
     doc.setLineWidth(0.75);
     doc.line(marginX, nextY, pageWidth - marginX, nextY);
+
+    // On standalone section PDFs (no cover page), include compact Export Metadata ribbon right below header
+    if (!includeIndex && sectionNumber === 1) {
+      const metaY = nextY + 8;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.65);
+      doc.roundedRect(marginX, metaY, contentWidth, 34, 6, 6, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text('TYPE', marginX + 10, metaY + 13);
+      doc.text('ANALYTIC RANGE', marginX + 175, metaY + 13);
+      doc.text('DATA', marginX + 335, metaY + 13);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(15, 23, 42);
+      doc.text(resolvedMeta.reportType, marginX + 10, metaY + 25, { maxWidth: 155 });
+      doc.text(resolvedMeta.analyticRange, marginX + 175, metaY + 25, { maxWidth: 150 });
+      doc.text(resolvedMeta.dataSummary, marginX + 335, metaY + 25, { maxWidth: contentWidth - 345 });
+
+      return metaY + 46;
+    }
+
     return nextY + 14;
   };
 
@@ -1377,7 +1483,7 @@ export async function exportSectionsAsPdf(
         }
       },
       didDrawCell: (hookData) => {
-        const p = hookData.pageNumber;
+        const p = doc.getCurrentPageInfo().pageNumber;
         const prev = pageTableBounds.get(p);
         const cellTop = hookData.cell.y;
         const cellBottom = hookData.cell.y + hookData.cell.height;
@@ -1388,8 +1494,8 @@ export async function exportSectionsAsPdf(
           if (cellBottom > prev.bottom) prev.bottom = cellBottom;
         }
       },
-      didDrawPage: (hookData) => {
-        const p = hookData.pageNumber;
+      didDrawPage: () => {
+        const p = doc.getCurrentPageInfo().pageNumber;
         registerPageMeta(p, idx + 1, sec.title);
         if (p !== startPage) {
           drawRunningHeader(accent);
@@ -1401,96 +1507,142 @@ export async function exportSectionsAsPdf(
     const currentPageAfter = doc.getNumberOfPages();
     for (const [p, bounds] of pageTableBounds.entries()) {
       doc.setPage(p);
-      doc.setDrawColor(216, 224, 236);
-      doc.setLineWidth(0.75);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.85);
       doc.roundedRect(marginX, bounds.top, contentWidth, bounds.bottom - bounds.top, 6, 6, 'S');
     }
     doc.setPage(currentPageAfter);
   });
 
-  // Draw clean white editorial Cover & Clickable Report Index on Page 1
+  // Draw clean white editorial Cover, Export Metadata card, KPI tiles & Clickable Report Index on Page 1
   if (includeIndex) {
     doc.setPage(1);
 
-    // Top row: crisp transparent `lambda.` logo + wordmark + right-aligned metadata (NO colored strip!)
-    const coverLogoSize = 42;
+    // Top row: crisp square 1:1 `lambda.` emblem + balanced wordmark + right-aligned meta
+    const coverLogoSize = 36;
     if (logoDataUrl) {
-      doc.addImage(logoDataUrl, 'PNG', marginX, 42, coverLogoSize, coverLogoSize);
+      doc.addImage(logoDataUrl, 'PNG', marginX, 33, coverLogoSize, coverLogoSize);
     }
-    const brandX = logoDataUrl ? marginX + coverLogoSize + 14 : marginX;
+    const brandX = logoDataUrl ? marginX + coverLogoSize + 11 : marginX;
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(26);
-    doc.text(BRAND_NAME, brandX, 68);
+    doc.setFontSize(21);
+    doc.text(BRAND_NAME, brandX, 50);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
+    doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text('ANALYTICS & INSIGHTS REPORT', brandX, 82);
+    doc.text('ANALYTICS & INSIGHTS REPORT', brandX, 63);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(8.2);
     doc.setTextColor(51, 65, 85);
-    doc.text(cleanRange, pageWidth - marginX, 64, { align: 'right' });
+    doc.text(cleanRange, pageWidth - marginX, 50, { align: 'right' });
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.5);
     doc.setTextColor(148, 163, 184);
-    doc.text(`Exported ${cleanExported}`, pageWidth - marginX, 78, { align: 'right' });
+    doc.text(`Exported ${cleanExported}`, pageWidth - marginX, 63, { align: 'right' });
 
     // Clean thin hairline rule
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.8);
-    doc.line(marginX, 102, pageWidth - marginX, 102);
+    doc.line(marginX, 80, pageWidth - marginX, 80);
 
     // Report title block
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(22);
+    doc.setFontSize(20);
     doc.setTextColor(15, 23, 42);
-    doc.text(cleanTitle, marginX, 134, { maxWidth: contentWidth });
+    doc.text(cleanTitle, marginX, 108, { maxWidth: contentWidth });
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9.5);
+    doc.setFontSize(9);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Complete snapshot covering ${sections.length} sections and ${doc.getNumberOfPages()} pages with clickable section links and zero row truncation.`,
+      `Complete un-truncated analytics report across ${resolvedMeta.totalSections} sections (${resolvedMeta.totalRows.toLocaleString()} rows) and ${doc.getNumberOfPages()} pages.`,
       marginX,
-      154,
+      125,
       { maxWidth: contentWidth },
     );
+
+    // Structured Export Metadata card (Type, Analytic Range, Data Sources, Scope & Timestamp)
+    const metaCardY = 138;
+    const metaCardH = 74;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.75);
+    doc.roundedRect(marginX, metaCardY, contentWidth, metaCardH, 7, 7, 'FD');
+
+    // Subtle accent bar on left edge of metadata card
+    doc.setFillColor(ACCENT_INDIGO[0], ACCENT_INDIGO[1], ACCENT_INDIGO[2]);
+    doc.roundedRect(marginX, metaCardY, 3.5, metaCardH, 2, 2, 'F');
+
+    const halfColW = (contentWidth - 36) / 2;
+    const col1X = marginX + 14;
+    const col2X = marginX + 14 + halfColW + 10;
+
+    // Row 1 inside metadata card: EXPORT TYPE & ANALYTIC RANGE
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('EXPORT TYPE', col1X, metaCardY + 15);
+    doc.text('ANALYTIC RANGE', col2X, metaCardY + 15);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(resolvedMeta.reportType, col1X, metaCardY + 26, { maxWidth: halfColW });
+    doc.text(resolvedMeta.analyticRange, col2X, metaCardY + 26, { maxWidth: halfColW });
+
+    // Row 2 inside metadata card: DATA INCLUDED & SCOPE / EXPORTED
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('DATA INCLUDED', col1X, metaCardY + 42);
+    doc.text('SCOPE & GENERATED', col2X, metaCardY + 42);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(51, 65, 85);
+    const dataLines = (doc.splitTextToSize(resolvedMeta.dataSummary, halfColW) as string[]).slice(0, 2);
+    doc.text(dataLines, col1X, metaCardY + 53);
+    const scopeStr = `${resolvedMeta.totalSections} sections | ${resolvedMeta.totalRows.toLocaleString()} rows${resolvedMeta.trackedHost ? ` | ${resolvedMeta.trackedHost}` : ''} | ${cleanExported}`;
+    const scopeLines = (doc.splitTextToSize(scopeStr, halfColW) as string[]).slice(0, 2);
+    doc.text(scopeLines, col2X, metaCardY + 53);
 
     // Light KPI summary cards on white cover
     const coverNotes = sections[0]?.summaryNotes ?? [];
     if (coverNotes.length > 0) {
       const gap = 10;
       const boxW = (contentWidth - (coverNotes.length - 1) * gap) / coverNotes.length;
+      const kpiY = metaCardY + metaCardH + 12;
       coverNotes.forEach((n, i) => {
         const x = marginX + i * (boxW + gap);
         doc.setFillColor(248, 250, 252);
         doc.setDrawColor(226, 232, 240);
         doc.setLineWidth(0.75);
-        doc.roundedRect(x, 174, boxW, 50, 7, 7, 'FD');
+        doc.roundedRect(x, kpiY, boxW, 44, 7, 7, 'FD');
 
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
+        doc.setFontSize(7.3);
         doc.setTextColor(100, 116, 139);
-        doc.text(sanitizePdfText(n.label), x + 12, 192, { maxWidth: boxW - 24 });
+        doc.text(sanitizePdfText(n.label), x + 11, kpiY + 15, { maxWidth: boxW - 22 });
 
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(14);
+        doc.setFontSize(13);
         doc.setTextColor(15, 23, 42);
-        doc.text(sanitizePdfText(n.value), x + 12, 212, { maxWidth: boxW - 24 });
+        doc.text(sanitizePdfText(n.value), x + 11, kpiY + 33, { maxWidth: boxW - 22 });
       });
     }
 
     // Dynamic clickable Table of Contents (2-column layout for spaciousness)
-    const indexTopY = 262;
+    const indexTopY = 294;
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
+    doc.setFontSize(12.5);
     doc.text('Report Index', marginX, indexTopY);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
     doc.text('Click any row to jump directly to that section', pageWidth - marginX, indexTopY, {
       align: 'right',
@@ -1498,7 +1650,7 @@ export async function exportSectionsAsPdf(
 
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.75);
-    doc.line(marginX, indexTopY + 10, pageWidth - marginX, indexTopY + 10);
+    doc.line(marginX, indexTopY + 9, pageWidth - marginX, indexTopY + 9);
 
     const useTwoCols = sections.length > 9;
     const colGap = 24;
@@ -1509,8 +1661,8 @@ export async function exportSectionsAsPdf(
       const col = useTwoCols && idx >= perCol ? 1 : 0;
       const rowInCol = col === 0 ? idx : idx - perCol;
       const x = marginX + col * (colWidth + colGap);
-      const y = indexTopY + 34 + rowInCol * 42;
-      if (y > pageHeight - 108) return;
+      const y = indexTopY + 30 + rowInCol * 40;
+      if (y > pageHeight - 106) return;
 
       const targetPage = sectionStartPages[idx] ?? idx + 2;
       const accent = sec.accent ?? BAR_PALETTE[idx % BAR_PALETTE.length]!;
@@ -1610,12 +1762,12 @@ export async function runAnalyticsExport(
   title: string,
   rangeLabel: string,
   sections: ExportSectionPayload[],
-  options?: { includeIndex?: boolean },
+  options?: { includeIndex?: boolean; meta?: ExportMeta },
 ) {
   if (format === 'md') {
-    exportSectionsAsMarkdown(title, rangeLabel, sections);
+    exportSectionsAsMarkdown(title, rangeLabel, sections, options?.meta);
   } else if (format === 'csv') {
-    exportSectionsAsCsv(title, sections, rangeLabel);
+    exportSectionsAsCsv(title, sections, rangeLabel, options?.meta);
   } else {
     await exportSectionsAsPdf(title, rangeLabel, sections, options);
   }
