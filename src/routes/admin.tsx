@@ -1658,9 +1658,10 @@ function CampaignSourcesSection({
           <ExportCsvButton
             onClick={() =>
               downloadCsv(
-                'lambda-prep-campaigns',
+                'campaigns',
                 ['Source', 'Medium', 'Campaign', 'Sessions', 'Last seen'],
                 rows.map((r) => [r.source, r.medium ?? '', r.campaign ?? '', r.sessions, r.lastSeenAt]),
+                { rangeLabel: label },
               )
             }
             disabled={rows.length === 0}
@@ -1834,9 +1835,10 @@ function DoxxmarksExitsSection({
           <ExportCsvButton
             onClick={() =>
               downloadCsv(
-                'lambda-prep-doxxmarks-exits',
+                'doxxmarks-exits',
                 ['Entry', 'Board', 'Class', 'Subject', 'Visitors', 'Last click'],
                 rows.map((r) => [r.entry, r.board ?? '', r.classSlug ?? '', r.subject ?? '', r.clicks, r.lastSeenAt]),
+                { rangeLabel: label },
               )
             }
             disabled={rows.length === 0}
@@ -3939,33 +3941,38 @@ function StatsModal({
   const handleExport = () => {
     if (tab === 'ratings') {
       downloadCsv(
-        'lambda-prep-resource-ratings',
+        'resource-ratings',
         ['File', 'Class', 'Average', 'Ratings', 'Last rated', 'Drive URL'],
         ratingRows.map((r) => [r.fileName, r.classLabel, r.average.toFixed(2), r.count, r.lastRatedAt, r.driveUrl]),
+        { rangeLabel },
       );
     } else if (tab === 'comments') {
       downloadCsv(
-        'lambda-prep-resource-comments',
+        'resource-comments',
         ['File', 'Class', 'Comment', 'Submitted', 'Drive URL'],
         commentRows.map((c) => [c.fileName, c.classLabel, c.body, c.createdAt, c.driveUrl]),
+        { rangeLabel },
       );
     } else if (tab === 'views') {
       downloadCsv(
-        'lambda-prep-resource-views',
+        'resource-views',
         ['File', 'Class', 'Views', 'All time', 'Last viewed', 'Drive URL'],
         viewRows.map((v) => [v.fileName, v.classLabel, v.viewCount, v.allTimeViewCount, v.lastViewedAt ?? v.lastViewedOn, v.driveUrl]),
+        { rangeLabel },
       );
     } else if (tab === 'time') {
       downloadCsv(
-        'lambda-prep-resource-reading-time',
+        'resource-reading-time',
         ['File', 'Class', 'Total time', 'Total ms', 'Sessions', 'Avg / session', 'Last active', 'Drive URL'],
         timeRows.map((t) => [t.fileName, t.classLabel, formatDurationMs(t.activeMs), t.activeMs, t.sessions, formatDurationMs(t.avgActiveMs), t.lastActiveAt ?? t.lastActiveOn, t.driveUrl]),
+        { rangeLabel },
       );
     } else {
       downloadCsv(
-        'lambda-prep-resource-shares',
+        'resource-shares',
         ['File', 'Class', 'Shares (all time)', 'Last shared', 'Drive URL'],
         shareRows.map((s) => [s.fileName, s.classLabel, s.shareCount, s.lastSharedAt, s.driveUrl]),
+        { rangeLabel: 'all time' },
       );
     }
   };

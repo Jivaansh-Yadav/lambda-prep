@@ -259,6 +259,51 @@ export function analyticsRangeLabel(range: AnalyticsRange, from?: string, to?: s
   return `${fmt(from)} – ${fmt(to)}`;
 }
 
+/**
+ * Resolves the exact matching prior period `[since, until)` for KPI delta badges:
+ * - `today` compares today (00:00 IST → now) against the same elapsed hours yesterday.
+ * - Fixed/custom windows (`30m`, `1h`, `6h`, `12h`, `24h`, `7d`, `14d`, `30d`, `custom`)
+ *   shift backward by one full span (`prevUntil = window.since`, `prevSince = prevUntil - spanMs`).
+ * - `all` has no prior window and returns `null`.
+ */
+export function resolvePreviousAnalyticsWindow(
+  range: AnalyticsRange,
+  window: AnalyticsWindow
+): { since: Date; until: Date } | null {
+  if (range === "all") return null;
+
+  if (range === "today") {
+    return {
+      since: new Date(window.since.getTime() - DAY_MS),
+      until: new Date(window.until.getTime() - DAY_MS),
+    };
+  }
+
+  const spanMs = window.until.getTime() - window.since.getTime();
+  if (!Number.isFinite(spanMs) || spanMs <= 0) return null;
+
+  const oldestAvailable = window.until.getTime() - ANALYTICS_MAX_AGE_DAYS * DAY_MS;
+  const prevUntilMs = window.since.getTime();
+  if (prevUntilMs <= oldestAvailable) return null;
+
+  const prevSinceMs = Math.max(oldestAvailable, prevUntilMs - spanMs);
+  if (prevUntilMs <= prevSinceMs) return null;
+
+  return {
+    since: new Date(prevSinceMs),
+    until: new Date(prevUntilMs),
+  };
+}
+
+/** Tooltip label explaining which previous timeframe KPI delta badges compare against. */
+export function previousComparisonLabel(range: AnalyticsRange | null | undefined): string | null {
+  if (!range || range === "all") return null;
+  if (range === "today") return "vs same hours yesterday";
+  if (range === "custom") return "vs preceding matching period";
+  if (isSubdayRange(range)) return `vs previous ${SUBDAY_LONG_LABEL[range].replace(/^last /, "")}`;
+  return `vs previous ${ADMIN_RANGE_LABEL[range].replace(/^last /, "")}`;
+}
+
 /** The IST calendar days a resolved window covers, as inclusive
  * `YYYY-MM-DD` bounds. Needed by tables that store a bare DATE rather than an
  * instant (`resource_daily_views`): they can only answer "which days", so the

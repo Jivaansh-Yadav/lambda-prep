@@ -127,12 +127,14 @@ export const SummaryTopPagesTable = memo(function SummaryTopPagesTable({
 /** Full searchable, filterable, sortable, exportable route matrix for Full Detailed mode. */
 export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
   pages,
+  rangeLabel,
   searchQuery,
   onSearchQueryChange,
   sectionFilter,
   onSectionFilterChange,
 }: {
   pages: MergedPageRow[];
+  rangeLabel?: string | undefined;
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
   sectionFilter: string;
@@ -198,7 +200,7 @@ export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
 
   function handleExport() {
     downloadCsv(
-      'lambda-prep-all-pages',
+      'all-pages',
       [
         'Path',
         'Section',
@@ -237,6 +239,7 @@ export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
         r.searches,
         r.outboundClicks,
       ]),
+      { rangeLabel },
     );
   }
 

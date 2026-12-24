@@ -13,6 +13,7 @@ import {
   isAnalyticsRange,
   isSubdayRange,
   resolveAnalyticsWindow,
+  resolvePreviousAnalyticsWindow,
   type AnalyticsRange,
 } from "./admin-ranges";
 import { requirePasscode } from "./admin-server";
@@ -777,19 +778,11 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
 
       // Compute matching previous window rollup for period-over-period KPI deltas.
       let previousSummary: EngagementPreviousSummary | null = null;
-      if (data.range !== "all") {
+      const prevWin = resolvePreviousAnalyticsWindow(data.range, data.window);
+      if (prevWin) {
         try {
-          const spanMs = data.window.until.getTime() - data.window.since.getTime();
-          const prevSince =
-            data.range === "today"
-              ? new Date(data.window.since.getTime() - 86_400_000)
-              : new Date(data.window.since.getTime() - spanMs);
-          const prevUntil =
-            data.range === "today"
-              ? new Date(data.window.until.getTime() - 86_400_000)
-              : new Date(data.window.since.getTime());
-
           if (data.window.bucket === "hour" && hourly.length > 0) {
+            const hourUpperOp = data.range === "today" ? "<=" : "<";
             const prevRow = await db
               .prepare(
                 `SELECT
@@ -801,9 +794,9 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
                    COALESCE(SUM(searches), 0) AS searches,
                    COALESCE(SUM(outbound_clicks), 0) AS outbound_clicks
                  FROM site_hourly_stats
-                 WHERE hour >= ? AND hour < ?`
+                 WHERE hour >= ? AND hour ${hourUpperOp} ?`
               )
-              .bind(hourBucketIso(prevSince), hourBucketIso(prevUntil))
+              .bind(hourBucketIso(prevWin.since), hourBucketIso(prevWin.until))
               .first<Record<string, unknown>>();
             const pv = Number(prevRow?.["page_views"] ?? 0);
             const sess = Number(prevRow?.["sessions"] ?? 0);
@@ -818,7 +811,11 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
                 outboundClicks: Number(prevRow?.["outbound_clicks"] ?? 0),
               };
             }
-          } else {
+          }
+
+          // Daily fallback: runs for all day-bucketed ranges AND for 24h / today
+          // when site_hourly_stats does not yet hold the preceding window.
+          if (!previousSummary && !isSubdayRange(data.range)) {
             const fromMs = Date.parse(`${bounds.from}T00:00:00Z`);
             const toMs = Date.parse(`${bounds.to}T00:00:00Z`);
             const daySpan = Math.max(1, Math.round((toMs - fromMs) / 86_400_000) + 1);

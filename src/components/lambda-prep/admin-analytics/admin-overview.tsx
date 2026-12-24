@@ -77,6 +77,7 @@ const OverviewKpiCard = memo(function OverviewKpiCard({
   delta,
   deltaUnit = '%',
   deltaInvert = false,
+  deltaComparisonLabel,
   infoTitle,
   infoBody,
   onClick,
@@ -89,6 +90,7 @@ const OverviewKpiCard = memo(function OverviewKpiCard({
   delta?: number | null;
   deltaUnit?: '%' | 'pt';
   deltaInvert?: boolean;
+  deltaComparisonLabel?: string | null | undefined;
   infoTitle: string;
   infoBody: ReactNode;
   onClick?: () => void;
@@ -111,7 +113,12 @@ const OverviewKpiCard = memo(function OverviewKpiCard({
         <span className="font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
           {value}
         </span>
-        <PeriodDeltaBadge value={delta} unit={deltaUnit} invertColors={deltaInvert} />
+        <PeriodDeltaBadge
+          value={delta}
+          unit={deltaUnit}
+          invertColors={deltaInvert}
+          comparisonLabel={deltaComparisonLabel}
+        />
       </div>
       <p className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span className="truncate">{sublabel}</span>
@@ -655,6 +662,7 @@ export const AdminOverview = memo(function AdminOverview({
           icon={<TrendingUp size={20} />}
           tone="indigo"
           delta={deltas.viewsPct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           onClick={() => onNavigate('analytics')}
           infoTitle="Total views"
           infoBody={
@@ -676,6 +684,7 @@ export const AdminOverview = memo(function AdminOverview({
           icon={<Users size={20} />}
           tone="violet"
           delta={deltas.sessionsPct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           onClick={() => onNavigate('analytics')}
           infoTitle="Sessions"
           infoBody={
@@ -695,6 +704,7 @@ export const AdminOverview = memo(function AdminOverview({
           icon={<Clock size={20} />}
           tone="amber"
           delta={deltas.avgActivePct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Average reading time"
           infoBody={
             <AdminInfoNote lead="Only counts active, visible time spent reading.">
@@ -735,6 +745,7 @@ export const AdminOverview = memo(function AdminOverview({
           delta={deltas.bounceRatePts}
           deltaUnit="pt"
           deltaInvert
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Bounce rate"
           infoBody={
             <AdminInfoNote lead="Percentage of sessions that left after viewing one page.">

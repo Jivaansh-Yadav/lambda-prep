@@ -13,8 +13,10 @@ import {
   analyticsRangeShortLabel,
   isAdminRange,
   isAnalyticsRange,
+  previousComparisonLabel,
   rangeStart,
   resolveAnalyticsWindow,
+  resolvePreviousAnalyticsWindow,
 } from "./admin-ranges";
 
 const NOW = Date.UTC(2026, 10, 24, 12, 0, 0);
@@ -153,5 +155,47 @@ describe("analytics day bounds", () => {
 
   it("clamps a custom span that ends in the future to today", () => {
     expect(bounds("custom", "2026-11-20", "2026-12-05")).toEqual({ from: "2026-11-20", to: "2026-11-24" });
+  });
+});
+
+describe("previous matching analytics windows", () => {
+  it("shifts 24h, subday, 7d, and custom spans backward by one exact window", () => {
+    const win24 = resolveAnalyticsWindow("24h", undefined, undefined, NOW);
+    const prev24 = resolvePreviousAnalyticsWindow("24h", win24);
+    expect(prev24?.until.getTime()).toBe(win24.since.getTime());
+    expect(prev24?.since.getTime()).toBe(win24.since.getTime() - DAY_MS);
+
+    const win7d = resolveAnalyticsWindow("7d", undefined, undefined, NOW);
+    const prev7d = resolvePreviousAnalyticsWindow("7d", win7d);
+    expect(prev7d?.until.getTime()).toBe(win7d.since.getTime());
+    expect(prev7d?.since.getTime()).toBe(win7d.since.getTime() - 7 * DAY_MS);
+
+    const win30m = resolveAnalyticsWindow("30m", undefined, undefined, NOW);
+    const prev30m = resolvePreviousAnalyticsWindow("30m", win30m);
+    expect(prev30m?.until.getTime()).toBe(win30m.since.getTime());
+    expect(prev30m?.since.getTime()).toBe(win30m.since.getTime() - 30 * 60 * 1000);
+
+    const winCustom = resolveAnalyticsWindow("custom", "2026-11-15", "2026-11-18", NOW);
+    const prevCustom = resolvePreviousAnalyticsWindow("custom", winCustom);
+    expect(prevCustom?.since.toISOString()).toBe("2026-11-11T00:00:00.000Z");
+    expect(prevCustom?.until.toISOString()).toBe("2026-11-15T00:00:00.000Z");
+  });
+
+  it("compares today against the exact same elapsed hours yesterday and returns null for all time", () => {
+    const winToday = resolveAnalyticsWindow("today", undefined, undefined, NOW);
+    const prevToday = resolvePreviousAnalyticsWindow("today", winToday);
+    expect(prevToday?.since.toISOString()).toBe("2026-11-22T18:30:00.000Z");
+    expect(prevToday?.until.toISOString()).toBe(new Date(NOW - DAY_MS).toISOString());
+
+    const winAll = resolveAnalyticsWindow("all", undefined, undefined, NOW);
+    expect(resolvePreviousAnalyticsWindow("all", winAll)).toBeNull();
+  });
+
+  it("formats clear comparison labels for KPI badge tooltips", () => {
+    expect(previousComparisonLabel("24h")).toBe("vs previous 24 hours");
+    expect(previousComparisonLabel("today")).toBe("vs same hours yesterday");
+    expect(previousComparisonLabel("7d")).toBe("vs previous 7 days");
+    expect(previousComparisonLabel("custom")).toBe("vs preceding matching period");
+    expect(previousComparisonLabel("all")).toBeNull();
   });
 });

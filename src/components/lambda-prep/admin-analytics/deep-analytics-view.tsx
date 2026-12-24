@@ -97,6 +97,7 @@ const MetricTile = memo(function MetricTile({
   delta,
   deltaUnit = '%',
   deltaInvert = false,
+  deltaComparisonLabel,
   infoTitle,
   infoBody,
 }: {
@@ -108,6 +109,7 @@ const MetricTile = memo(function MetricTile({
   delta?: number | null;
   deltaUnit?: '%' | 'pt';
   deltaInvert?: boolean;
+  deltaComparisonLabel?: string | null | undefined;
   infoTitle: string;
   infoBody: ReactNode;
 }) {
@@ -131,7 +133,12 @@ const MetricTile = memo(function MetricTile({
         <span className="font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
           {value}
         </span>
-        <PeriodDeltaBadge value={delta} unit={deltaUnit} invertColors={deltaInvert} />
+        <PeriodDeltaBadge
+          value={delta}
+          unit={deltaUnit}
+          invertColors={deltaInvert}
+          comparisonLabel={deltaComparisonLabel}
+        />
       </div>
       <p className="mt-1.5 truncate text-xs text-muted-foreground">{sublabel}</p>
     </div>
@@ -673,6 +680,7 @@ const PagesMatrixPanel = memo(function PagesMatrixPanel({
       </div>
       <DetailedPagesMatrix
         pages={pages}
+        rangeLabel={rangeLabel}
         searchQuery={routeSearch}
         onSearchQueryChange={setRouteSearch}
         sectionFilter={sectionFilter}
@@ -700,9 +708,10 @@ const SearchQueriesPanel = memo(function SearchQueriesPanel({
 
   function exportSearchTermsCsv() {
     downloadCsv(
-      `lambda-prep-search-terms-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
+      'search-terms',
       ['Query', 'Searches', 'Share %', 'Last searched'],
       filteredSearchTerms.map((t) => [t.term, t.searches, t.sharePct, t.lastSearchedAt]),
+      { rangeLabel },
     );
   }
 
@@ -940,7 +949,7 @@ export function DeepAnalyticsView({
 
   function exportTopPagesCsv() {
     downloadCsv(
-      `lambda-prep-top-pages-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
+      'top-pages',
       ['Page', 'Section', 'Views', 'Avg reading ms', 'Avg scroll %', 'Bounce %', 'Actions'],
       merged.pages.slice(0, 20).map((p) => [
         p.path,
@@ -951,6 +960,7 @@ export function DeepAnalyticsView({
         p.bounceRatePct ?? '',
         p.resourceOpens + p.searches + p.outboundClicks,
       ]),
+      { rangeLabel },
     );
   }
 
@@ -1027,6 +1037,7 @@ export function DeepAnalyticsView({
             icon={<Eye size={18} />}
             tone="indigo"
             delta={deltas.viewsPct}
+            deltaComparisonLabel={deltas.comparisonLabel}
             infoTitle="Total views"
             infoBody={
               <AdminInfoNote lead="Total page views during this timeframe.">
@@ -1047,6 +1058,7 @@ export function DeepAnalyticsView({
             icon={<Users size={18} />}
             tone="violet"
             delta={deltas.sessionsPct}
+            deltaComparisonLabel={deltas.comparisonLabel}
             infoTitle="Sessions"
             infoBody={
               <AdminInfoNote lead="Estimated unique browsing sessions.">
@@ -1065,6 +1077,7 @@ export function DeepAnalyticsView({
             icon={<Clock size={18} />}
             tone="amber"
             delta={deltas.avgActivePct}
+            deltaComparisonLabel={deltas.comparisonLabel}
             infoTitle="Average reading time"
             infoBody={
               <AdminInfoNote lead="Time students actively spent reading each page.">
@@ -1085,6 +1098,7 @@ export function DeepAnalyticsView({
             delta={deltas.bounceRatePts}
             deltaUnit="pt"
             deltaInvert
+            deltaComparisonLabel={deltas.comparisonLabel}
             infoTitle="Bounce rate"
             infoBody={
               <AdminInfoNote lead="Share of sessions that exited after a single page.">
@@ -1099,6 +1113,7 @@ export function DeepAnalyticsView({
             icon={<MousePointerClick size={18} />}
             tone="emerald"
             delta={deltas.actionsPct}
+            deltaComparisonLabel={deltas.comparisonLabel}
             infoTitle="Total actions"
             infoBody={
               <AdminInfoNote lead="Combined student interactions across the site.">
@@ -1657,6 +1672,7 @@ export function DeepAnalyticsView({
           icon={<Eye size={18} />}
           tone="indigo"
           delta={deltas.viewsPct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Page views"
           infoBody={
             <AdminInfoNote lead="Prefers Cloudflare edge page loads, with D1 views and RUM visits as fallbacks.">
@@ -1671,6 +1687,7 @@ export function DeepAnalyticsView({
           icon={<Users size={18} />}
           tone="violet"
           delta={deltas.sessionsPct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Visits & sessions"
           infoBody={
             <AdminInfoNote lead="All three session counters shown side by side.">
@@ -1685,6 +1702,7 @@ export function DeepAnalyticsView({
           icon={<Clock size={18} />}
           tone="amber"
           delta={deltas.avgActivePct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Active reading time"
           infoBody={
             <AdminInfoNote lead="Total visible reading time divided by D1 page views.">
@@ -1701,6 +1719,7 @@ export function DeepAnalyticsView({
           delta={deltas.bounceRatePts}
           deltaUnit="pt"
           deltaInvert
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Bounce rate"
           infoBody={
             <AdminInfoNote lead="Single-page sessions divided by total D1 sessions.">
@@ -1715,6 +1734,7 @@ export function DeepAnalyticsView({
           icon={<MousePointerClick size={18} />}
           tone="emerald"
           delta={deltas.actionsPct}
+          deltaComparisonLabel={deltas.comparisonLabel}
           infoTitle="Key actions"
           infoBody={
             <AdminInfoNote lead="Sum of every tracked student action in the selected window.">

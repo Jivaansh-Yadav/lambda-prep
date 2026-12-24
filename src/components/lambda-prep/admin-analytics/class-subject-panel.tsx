@@ -350,7 +350,7 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
   function exportSubjectsCsv() {
     const scopeSuffix = classFilter === 'all' ? 'all-classes' : classFilter;
     downloadCsv(
-      `lambda-subject-analytics-${scopeSuffix}-${rangeLabel.toLowerCase().replace(/\s+/g, '-')}`,
+      `subject-analytics-${scopeSuffix}`,
       [
         'Subject',
         'Page Views',
@@ -383,6 +383,7 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
         s.resourceShares,
         s.doxxClicks,
       ]),
+      { rangeLabel },
     );
   }
 
@@ -694,6 +695,7 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                   <CartesianGrid strokeDasharray="4 4" horizontal={false} className="stroke-border/50" />
                   <XAxis
                     type="number"
+                    domain={[0, (dataMax: number) => Math.max(1, dataMax)]}
                     tick={{ fontSize: 11 }}
                     allowDecimals={false}
                     tickFormatter={(v: number) => (sortKey === 'readTime' ? `${v}s` : String(v))}
@@ -711,13 +713,14 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                     }
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} iconType="circle" />
-                  {sortKey === 'readTime' ? (
-                    <Bar dataKey="totalTimeSec" name="Total time (s)" fill="#7c4dcc" radius={[0, 6, 6, 0]} barSize={16} isAnimationActive={false} />
-                  ) : (
-                    <>
-                      <Bar dataKey="pageViews" name="Page views" stackId="s" fill="#3b66f5" barSize={16} isAnimationActive={false} />
-                      <Bar dataKey="resourceViews" name="Resource views" stackId="s" fill="#228b5d" radius={[0, 6, 6, 0]} barSize={16} isAnimationActive={false} />
-                    </>
+                  {sortKey === 'readTime' && (
+                    <Bar key="totalTimeSec" dataKey="totalTimeSec" name="Total time (s)" fill="#7c4dcc" radius={[0, 6, 6, 0]} barSize={16} isAnimationActive={false} />
+                  )}
+                  {sortKey !== 'readTime' && (
+                    <Bar key="pageViews" dataKey="pageViews" name="Page views" stackId="s" fill="#3b66f5" barSize={16} isAnimationActive={false} />
+                  )}
+                  {sortKey !== 'readTime' && (
+                    <Bar key="resourceViews" dataKey="resourceViews" name="Resource views" stackId="s" fill="#228b5d" radius={[0, 6, 6, 0]} barSize={16} isAnimationActive={false} />
                   )}
                 </BarChart>
               </ResponsiveContainer>

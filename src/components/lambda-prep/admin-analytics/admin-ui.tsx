@@ -7,6 +7,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { buildExportFilename } from '@/lib/admin-export';
 import { cn } from '@/lib/utils';
 
 export type AdminTone =
@@ -295,6 +296,7 @@ export function downloadCsv(
   filename: string,
   headers: readonly string[],
   rows: ReadonlyArray<ReadonlyArray<unknown>>,
+  options?: { rangeLabel?: string | undefined },
 ) {
   const lines = [
     headers.map(escapeCsvCell).join(','),
@@ -304,7 +306,8 @@ export function downloadCsv(
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+  const stem = filename.replace(/\.csv$/i, '');
+  link.download = buildExportFilename(stem, { rangeLabel: options?.rangeLabel, ext: 'csv' });
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -343,11 +346,13 @@ export function PeriodDeltaBadge({
   value,
   unit = '%',
   invertColors = false,
+  comparisonLabel,
   className,
 }: {
   value: number | null | undefined;
   unit?: '%' | 'pt';
   invertColors?: boolean;
+  comparisonLabel?: string | null | undefined;
   className?: string;
 }) {
   if (value === null || value === undefined || !Number.isFinite(value)) return null;
@@ -366,6 +371,10 @@ export function PeriodDeltaBadge({
     ? `0${unit}`
     : `${isPositive ? '+' : '−'}${Math.abs(rounded).toFixed(Math.abs(rounded) >= 10 || unit === '%' ? 0 : 1)}${unit}`;
 
+  const tooltip = comparisonLabel
+    ? `Change ${comparisonLabel}`
+    : 'Compared to the previous matching window';
+
   return (
     <span
       className={cn(
@@ -373,7 +382,8 @@ export function PeriodDeltaBadge({
         toneClass,
         className,
       )}
-      title="Compared to the previous matching window"
+      title={tooltip}
+      aria-label={`${label} ${tooltip}`}
     >
       {isZero ? (
         <Minus size={11} aria-hidden="true" />

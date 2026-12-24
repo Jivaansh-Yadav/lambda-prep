@@ -293,4 +293,71 @@ describe("mergeDeepAnalytics", () => {
     expect(todayMerged.summary.d1Sessions).toBe(25);
     expect(todayMerged.summary.totalActiveMs).toBe(100_000);
   });
+
+  it("computes views & sessions KPI % deltas from Cloudflare previousTotals and D1 engagement metrics", () => {
+    const merged = mergeDeepAnalytics({
+      traffic: {
+        ...sampleTraffic,
+        range: "24h",
+        previousTotals: {
+          pageLoads: 200,
+          visits: 150,
+        },
+      },
+      rum: sampleRum,
+      engagement: {
+        ...sampleEngagement,
+        range: "24h",
+        previousSummary: {
+          pageViews: 180,
+          sessions: 120,
+          bounceSessions: 48, // 40% bounce previously vs 33.3% now -> -6.7pt
+          activeMs: 7_200_000, // 40s avg previously vs 60s now -> +50%
+          resourceOpens: 50,
+          searches: 20,
+          outboundClicks: 5, // 75 previous actions vs 150 now -> +100%
+        },
+      },
+      campaign: null,
+      doxx: null,
+    });
+
+    // CF total views: 300 vs 200 -> +50%
+    expect(merged.deltas.viewsPct).toBe(50);
+    // CF visits: 180 vs 150 -> +20%
+    expect(merged.deltas.sessionsPct).toBe(20);
+    // Avg active: 60s vs 40s -> +50%
+    expect(merged.deltas.avgActivePct).toBe(50);
+    // Bounce rate: 33.3% vs 40.0% -> -6.7pt
+    expect(merged.deltas.bounceRatePts).toBeCloseTo(-6.7, 1);
+    // Actions: 150 vs 75 -> +100%
+    expect(merged.deltas.actionsPct).toBe(100);
+    expect(merged.deltas.comparisonLabel).toBe("vs previous 24 hours");
+  });
+
+  it("still computes Cloudflare views/sessions % deltas even when D1 previousSummary is absent", () => {
+    const merged = mergeDeepAnalytics({
+      traffic: {
+        ...sampleTraffic,
+        range: "today",
+        previousTotals: {
+          pageLoads: 400,
+          visits: 200,
+        },
+      },
+      rum: null,
+      engagement: {
+        ...sampleEngagement,
+        range: "today",
+        previousSummary: null,
+      },
+      campaign: null,
+      doxx: null,
+    });
+
+    expect(merged.deltas.viewsPct).toBe(-25);
+    expect(merged.deltas.sessionsPct).toBe(-10);
+    expect(merged.deltas.avgActivePct).toBeNull();
+    expect(merged.deltas.comparisonLabel).toBe("vs same hours yesterday");
+  });
 });

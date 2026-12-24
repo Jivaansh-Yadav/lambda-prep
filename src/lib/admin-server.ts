@@ -17,6 +17,7 @@ import {
   isSubdayRange,
   rangeStart,
   resolveAnalyticsWindow,
+  resolvePreviousAnalyticsWindow,
   type AdminRange,
   type AnalyticsRange,
   type AnalyticsWindow,
@@ -252,14 +253,22 @@ function trafficBucketLimit(bucket: "hour" | "day", window: RumWindow): number {
 // testable and cannot drift apart.
 export type { SectionBreakdownItem } from "./section-breakdown";
 
+export type TrafficPreviousTotals = {
+  pageLoads: number;
+  visits: number;
+};
+
 export type AdminTrafficResult =
   | {
       configured: true;
+      range?: AnalyticsRange;
       days: TrafficDay[];
       sections: SectionBreakdownItem[];
       /** Granularity of `days`, so the chart formats its x-axis from what was
        * actually queried — a custom span of a few days is read by hour. */
       bucket: "hour" | "day";
+      /** Previous matching period totals (for period-over-period KPI delta badges). */
+      previousTotals?: TrafficPreviousTotals | null;
       /** The hostname `days` and `sections` are filtered to — the only host
        * this panel reports on. */
       trackedHost: string;
@@ -393,6 +402,39 @@ const TRAFFIC_QUERY_BY_HOUR = `
   }
 `;
 
+const TRAFFIC_TOTAL_QUERY = `
+  query GetTrafficTotal($accountTag: String!, $host: String!, $since: Time!, $until: Time!) {
+    viewer {
+      accounts(filter: { accountTag: $accountTag }) {
+        totals: rumPageloadEventsAdaptiveGroups(
+          limit: 1,
+          filter: { bot: 0, requestHost: $host, datetime_geq: $since, datetime_lt: $until }
+        ) {
+          count
+          sum { visits }
+        }
+      }
+    }
+  }
+`;
+
+const VISIT_FILTER = `bot: 0, requestHost: $host, refererHost_neq: $host, datetime_geq: $since, datetime_lt: $until`;
+
+const TRAFFIC_TOTAL_VISIT_FALLBACK_QUERY = `
+  query GetTrafficTotalVisitFallback($accountTag: String!, $host: String!, $since: Time!, $until: Time!) {
+    viewer {
+      accounts(filter: { accountTag: $accountTag }) {
+        totals: rumPageloadEventsAdaptiveGroups(
+          limit: 1,
+          filter: { ${VISIT_FILTER} }
+        ) {
+          count
+        }
+      }
+    }
+  }
+`;
+
 /**
  * Reads a Cloudflare GraphQL response body defensively. A stale token,
  * wrong account ID or a Cloudflare outage makes the API answer with an
@@ -459,12 +501,14 @@ export const checkAdminPasscode = createServerFn({ method: "POST" })
   });
 
 type CachedPayload = {
+  range?: AnalyticsRange;
   days: TrafficDay[];
   sections: SectionBreakdownItem[];
   /** Granularity of `days`, so the chart can format its x-axis without
    * re-deriving it from the range (which has no single answer for a custom
    * span: a 2-day span buckets by hour, a 20-day one by day). */
   bucket: "hour" | "day";
+  previousTotals?: TrafficPreviousTotals | null;
   /** Stored so a cache hit can still label which host it reports on, and so
    * a row written before the panel was host-scoped is treated as a miss. */
   trackedHost: string;
@@ -503,6 +547,8 @@ function isCurrentPayload(payload: CachedPayload | null | undefined): payload is
   // A row written before the chart carried its bucket granularity would be
   // formatted with the wrong axis, so it is treated as a miss.
   if (payload.bucket !== "hour" && payload.bucket !== "day") return false;
+  // Refresh cache once so existing cached rows pick up previousTotals for KPI deltas.
+  if (!("previousTotals" in payload)) return false;
   return payload.sections.every(
     (section) => typeof section?.pageViews === "number" && typeof section?.visits === "number"
   );
@@ -555,7 +601,7 @@ async function deleteCache(range: string): Promise<void> {
 // not this site (verified to match `sum { visits }` exactly on this site's
 // data), so a window that reports no visits at all is re-read that way
 // before the panel settles on a zero.
-const VISIT_FILTER = `bot: 0, requestHost: $host, refererHost_neq: $host, datetime_geq: $since, datetime_lt: $until`;
+// `VISIT_FILTER` is defined above `TRAFFIC_TOTAL_VISIT_FALLBACK_QUERY`.
 
 function visitFallbackQuery(bucket: "hour" | "day"): string {
   const dimension = bucket === "hour" ? "datetimeHour" : "date";
@@ -655,6 +701,101 @@ async function fetchVisitFallback(
   return { byBucket, byPath };
 }
 
+type TrafficTotalGraphQLResponse = {
+  data?: {
+    viewer?: {
+      accounts?: Array<{
+        totals?: Array<{ count?: number; sum?: { visits?: number } }>;
+      }>;
+    };
+  };
+  errors?: Array<{ message: string }>;
+};
+
+async function fetchPreviousTrafficTotals(
+  range: AnalyticsRange,
+  window: AnalyticsWindow,
+  host: string,
+  apiToken: string,
+  accountId: string
+): Promise<TrafficPreviousTotals | null> {
+  const prevWin = resolvePreviousAnalyticsWindow(range, window);
+  if (!prevWin) return null;
+
+  const slices = chunkWindows(prevWin.since.getTime(), prevWin.until.getTime());
+  if (slices.length === 0) return null;
+
+  let pageLoads = 0;
+  let visits = 0;
+
+  try {
+    const responses = await Promise.all(
+      slices.map((slice) =>
+        fetch(CLOUDFLARE_GRAPHQL_ENDPOINT, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query: TRAFFIC_TOTAL_QUERY,
+            variables: {
+              accountTag: accountId,
+              host,
+              since: slice.since.toISOString(),
+              until: slice.until.toISOString(),
+            },
+          }),
+        }).then((r) => readGraphqlResponse<TrafficTotalGraphQLResponse>(r))
+      )
+    );
+
+    for (const parsed of responses) {
+      if (!parsed.ok || parsed.json.errors?.length) return null;
+      const row = parsed.json.data?.viewer?.accounts?.[0]?.totals?.[0];
+      pageLoads += Number(row?.count ?? 0);
+      visits += Number(row?.sum?.visits ?? 0);
+    }
+
+    if (visits === 0 && pageLoads > 0) {
+      const fbResponses = await Promise.all(
+        slices.map((slice) =>
+          fetch(CLOUDFLARE_GRAPHQL_ENDPOINT, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              query: TRAFFIC_TOTAL_VISIT_FALLBACK_QUERY,
+              variables: {
+                accountTag: accountId,
+                host,
+                since: slice.since.toISOString(),
+                until: slice.until.toISOString(),
+              },
+            }),
+          }).then((r) => readGraphqlResponse<TrafficTotalGraphQLResponse>(r))
+        )
+      );
+      let fallbackVisits = 0;
+      let ok = true;
+      for (const parsed of fbResponses) {
+        if (!parsed.ok || parsed.json.errors?.length) {
+          ok = false;
+          break;
+        }
+        fallbackVisits += Number(parsed.json.data?.viewer?.accounts?.[0]?.totals?.[0]?.count ?? 0);
+      }
+      if (ok && fallbackVisits > 0) visits = fallbackVisits;
+    }
+
+    return { pageLoads, visits };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Calls Cloudflare's GraphQL Analytics API for Web Analytics (RUM)
  * traffic plus the doxxmarks/resources section breakdown, over the given
@@ -662,7 +803,11 @@ async function fetchVisitFallback(
  * credentials are missing or the request/response fails, so the admin UI
  * can show a clear setup state instead of a generic error.
  */
-async function fetchFromCloudflare(window: AnalyticsWindow, host: string): Promise<AdminTrafficResult> {
+async function fetchFromCloudflare(
+  window: AnalyticsWindow,
+  host: string,
+  range: AnalyticsRange
+): Promise<AdminTrafficResult> {
   let config: Awaited<ReturnType<typeof getCloudflareIntegrationConfig>>;
   try {
     config = await getCloudflareIntegrationConfig();
@@ -781,14 +926,18 @@ async function fetchFromCloudflare(window: AnalyticsWindow, host: string): Promi
   // removed) has no rows at all. Rather than show an empty panel, report the
   // canonical host's numbers instead.
   if (days.length === 0 && host !== TRACKED_HOST) {
-    return fetchFromCloudflare(window, TRACKED_HOST);
+    return fetchFromCloudflare(window, TRACKED_HOST, range);
   }
+
+  const previousTotals = await fetchPreviousTrafficTotals(range, window, host, apiToken, accountId);
 
   return {
     configured: true,
+    range,
     days,
     sections,
     bucket: window.bucket,
+    previousTotals,
     trackedHost: host,
     cache: { hit: false, fetchedAt: new Date().toISOString() },
   };
@@ -815,6 +964,7 @@ export const getAdminTraffic = createServerFn({ method: "POST" })
     // Resolved here, in the validator, so a backwards or too-old custom span
     // is rejected with a readable message before any Cloudflare call.
     return {
+      range,
       window: resolveAnalyticsWindow(range, d.from as string | undefined, d.to as string | undefined),
       // Refresh sets this: drop the cached row and read Cloudflare live.
       force: d.force === true,
@@ -847,9 +997,11 @@ export const getAdminTraffic = createServerFn({ method: "POST" })
         ) {
           return {
             configured: true,
+            range: cached.payload.range ?? data.range,
             days: cached.payload.days,
             sections: cached.payload.sections,
             bucket: cached.payload.bucket,
+            previousTotals: cached.payload.previousTotals ?? null,
             trackedHost: cached.payload.trackedHost,
             cache: { hit: true, fetchedAt: cached.fetchedAt.toISOString() },
           };
@@ -861,14 +1013,16 @@ export const getAdminTraffic = createServerFn({ method: "POST" })
       }
     }
 
-    const result = await fetchFromCloudflare(data.window, host);
+    const result = await fetchFromCloudflare(data.window, host, data.range);
 
     if (result.configured) {
       try {
         await writeCache(range, {
+          range: data.range,
           days: result.days,
           sections: result.sections,
           bucket: result.bucket,
+          previousTotals: result.previousTotals ?? null,
           trackedHost: result.trackedHost,
         });
       } catch (error) {

@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { prepareSvgLogoForRaster, resolveExportMetadata } from './admin-export';
+import {
+  buildExportFilename,
+  formatExportFileTimestamp,
+  formatExportRangeSlug,
+  prepareSvgLogoForRaster,
+  resolveExportMetadata,
+} from './admin-export';
 
 describe('admin-export branding & metadata', () => {
   it('patches lambda-prep-logo.svg to explicit 512x512 square dimensions without empty bgGlow rect', () => {
@@ -63,5 +69,55 @@ describe('admin-export branding & metadata', () => {
     expect(csvMeta.reportType).toBe('Top Pages Breakdown (CSV)');
     expect(csvMeta.analyticRange).toBe('Last 7 days');
     expect(csvMeta.dataSummary).toBe('Overview, Pages');
+  });
+
+  it('builds export filenames containing the normalized analytic range and IST export date & time', () => {
+    const sampleDate = new Date('2026-12-24T16:46:30.000Z'); // 22:16:30 IST
+    expect(formatExportFileTimestamp(sampleDate)).toBe('2026-12-24_22-16-30-ist');
+
+    expect(formatExportRangeSlug('last 24 hours')).toBe('last-24h');
+    expect(formatExportRangeSlug('Last 24 hours (Rolling 24h hourly rollup)')).toBe('last-24h');
+    expect(formatExportRangeSlug('today')).toBe('today');
+    expect(formatExportRangeSlug('Last 7 days')).toBe('last-7d');
+    expect(formatExportRangeSlug('all time')).toBe('all-time');
+
+    expect(
+      buildExportFilename('Detailed Analytics', {
+        rangeLabel: 'Last 24 hours (Rolling 24h hourly rollup)',
+        ext: 'pdf',
+        date: sampleDate,
+      }),
+    ).toBe('lambda-detailed-analytics-last-24h-2026-12-24_22-16-30-ist.pdf');
+
+    expect(
+      buildExportFilename('lambda-prep-search-terms', {
+        rangeLabel: 'today',
+        ext: 'csv',
+        date: sampleDate,
+      }),
+    ).toBe('lambda-search-terms-today-2026-12-24_22-16-30-ist.csv');
+
+    expect(
+      buildExportFilename('lambda-subject-analytics-icse-10-last-7-days', {
+        rangeLabel: 'last 7 days',
+        ext: 'csv',
+        date: sampleDate,
+      }),
+    ).toBe('lambda-subject-analytics-icse-10-last-7d-2026-12-24_22-16-30-ist.csv');
+
+    expect(
+      buildExportFilename('Summary Analytics', {
+        rangeLabel: 'all time',
+        ext: 'md',
+        date: sampleDate,
+      }),
+    ).toBe('lambda-summary-analytics-all-time-2026-12-24_22-16-30-ist.md');
+
+    expect(
+      buildExportFilename('pending-contributions', {
+        ext: 'csv',
+        date: sampleDate,
+      }),
+    ).toBe('lambda-pending-contributions-2026-12-24_22-16-30-ist.csv');
   });
 });

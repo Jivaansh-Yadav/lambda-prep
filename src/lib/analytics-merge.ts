@@ -17,7 +17,7 @@ import {
   normalizeAnalyticsPath,
   normalizeReferrerHost,
 } from "./engagement-metrics";
-import { isSubdayRange, type AnalyticsRange } from "./admin-ranges";
+import { isSubdayRange, previousComparisonLabel, type AnalyticsRange } from "./admin-ranges";
 
 export type AnalyticsSourceStatus = {
   hasTraffic: boolean;
@@ -131,6 +131,7 @@ export type MergedKpiDeltas = {
   avgActivePct: number | null;
   bounceRatePts: number | null;
   actionsPct: number | null;
+  comparisonLabel: string | null;
 };
 
 export type MergedDeepAnalytics = {
@@ -684,45 +685,61 @@ export function mergeDeepAnalytics({
   }));
 
   // --- Period-over-period KPI deltas ---
+  const resolvedRange = d1Range ?? cfTraffic?.range ?? null;
   const deltaPct = (curr: number, prev: number | undefined | null): number | null => {
     if (!prev || prev <= 0 || !Number.isFinite(curr)) return null;
     return Math.round(((curr - prev) / prev) * 1000) / 10;
   };
+  const cfPrev = cfTraffic?.previousTotals ?? null;
   const prev = d1?.previousSummary ?? null;
   const prevAvgActiveMs = prev && prev.pageViews > 0 ? Math.round(prev.activeMs / prev.pageViews) : null;
   const prevBouncePct =
     prev && prev.sessions > 0 ? Math.min(100, safePct(prev.bounceSessions, prev.sessions) ?? 0) : null;
   const prevActions = prev ? prev.resourceOpens + prev.searches + prev.outboundClicks : null;
 
-  // Fallback for multi-day views when no D1 previousSummary exists: compare first half vs second half of trend.
-  const trendViewsDelta = (() => {
-    if (prev) return deltaPct(d1Views, prev.pageViews);
-    if (trendSeries.length >= 6 && bucket === "day") {
-      const mid = Math.floor(trendSeries.length / 2);
-      const firstHalf = trendSeries.slice(0, mid).reduce((s, p) => s + (p.cfPageLoads ?? p.d1PageViews ?? 0), 0);
-      const secondHalf = trendSeries.slice(mid).reduce((s, p) => s + (p.cfPageLoads ?? p.d1PageViews ?? 0), 0);
-      return deltaPct(secondHalf, firstHalf);
+  const halfSplitDelta = (pick: (pt: MergedTrendPoint) => number): number | null => {
+    if (trendSeries.length < 6 || bucket !== "day") return null;
+    const mid = Math.floor(trendSeries.length / 2);
+    const firstHalf = trendSeries.slice(0, mid).reduce((s, p) => s + pick(p), 0);
+    const secondHalf = trendSeries.slice(mid).reduce((s, p) => s + pick(p), 0);
+    return deltaPct(secondHalf, firstHalf);
+  };
+
+  const viewsPct = (() => {
+    if (summary.pageViewsSource === "cloudflare" && cfPrev) {
+      return deltaPct(cfPageLoads, cfPrev.pageLoads);
     }
-    return null;
+    if (prev) return deltaPct(d1Views, prev.pageViews);
+    return halfSplitDelta((p) => p.cfPageLoads ?? p.d1PageViews ?? 0);
+  })();
+
+  const sessionsPct = (() => {
+    if (summary.visitsSource === "cloudflare" && cfPrev) {
+      return deltaPct(cfVisits, cfPrev.visits);
+    }
+    if (prev) return deltaPct(d1Sessions, prev.sessions);
+    return halfSplitDelta((p) => p.d1Sessions ?? p.cfVisits ?? 0);
   })();
 
   const deltas: MergedKpiDeltas = {
-    viewsPct: trendViewsDelta,
-    sessionsPct: prev ? deltaPct(d1Sessions, prev.sessions) : null,
+    viewsPct,
+    sessionsPct,
     avgActivePct: prevAvgActiveMs ? deltaPct(summary.avgActiveMs, prevAvgActiveMs) : null,
     bounceRatePts:
       prevBouncePct !== null && summary.bounceRatePct !== null
         ? Math.round((summary.bounceRatePct - prevBouncePct) * 10) / 10
         : null,
-    actionsPct: prevActions !== null && prevActions > 0
-      ? deltaPct(d1ResourceOpens + d1Searches + d1OutboundClicks, prevActions)
-      : null,
+    actionsPct:
+      prevActions !== null && prevActions > 0
+        ? deltaPct(d1ResourceOpens + d1Searches + d1OutboundClicks, prevActions)
+        : null,
+    comparisonLabel: previousComparisonLabel(resolvedRange),
   };
 
   return {
     sources: { hasTraffic, hasRum, hasEngagement, hasCampaign, hasDoxx },
     bucket,
-    range: d1Range,
+    range: resolvedRange,
     usesRollingHourlyTotals,
     trackedHost: cfTraffic?.trackedHost ?? cfRum?.trackedHost ?? null,
     summary,
