@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { MergedPageRow } from '@/lib/analytics-merge';
 import { formatDurationMs } from '@/lib/engagement-metrics';
-import { CopyButton, ExportCsvButton, downloadCsv } from './admin-ui';
+import { ExportCsvButton, downloadCsv } from './admin-ui';
 
 type SortKey =
   | 'mergedViews'
@@ -84,22 +84,19 @@ export const SummaryTopPagesTable = memo(function SummaryTopPagesTable({
                   className="transition-colors hover:bg-muted/60"
                 >
                   <TableCell className="max-w-[320px] px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-mono text-sm font-medium text-foreground" title={row.path}>
-                          {row.path}
-                        </div>
-                        <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-                          <span>{row.sectionLabel}</span>
-                          <span className="h-1 w-16 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
-                            <span
-                              className="block h-full rounded-full bg-primary/70"
-                              style={{ width: `${viewPct}%` }}
-                            />
-                          </span>
-                        </div>
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-sm font-medium text-foreground" title={row.path}>
+                        {row.path}
                       </div>
-                      <CopyButton value={row.path} label={`Copy ${row.path}`} iconOnly />
+                      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                        <span>{row.sectionLabel}</span>
+                        <span className="h-1 w-16 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
+                          <span
+                            className="block h-full rounded-full bg-primary/70"
+                            style={{ width: `${viewPct}%` }}
+                          />
+                        </span>
+                      </div>
                     </div>
                   </TableCell>
                   <TableCell className="px-4 py-3 text-right font-mono text-sm font-semibold tabular-nums text-foreground">
@@ -281,9 +278,10 @@ export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
               className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <Input
+              data-admin-search="true"
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder="Filter routes (e.g. /classes, /resources)"
+              placeholder="Filter routes… (/)"
               className="h-10 rounded-xl border-border pl-10 pr-9 text-sm"
             />
             {searchQuery && (
@@ -373,19 +371,16 @@ export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
                     className="transition-colors hover:bg-muted/60"
                   >
                     <TableCell className="max-w-[310px] px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono text-sm font-medium text-foreground" title={row.path}>
-                            {row.path}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {row.sectionLabel}
-                            {row.inBothSources && (
-                              <span className="ml-2 text-[var(--green-ink)]">· both</span>
-                            )}
-                          </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-sm font-medium text-foreground" title={row.path}>
+                          {row.path}
                         </div>
-                        <CopyButton value={row.path} label={`Copy ${row.path}`} iconOnly />
+                        <div className="text-xs text-muted-foreground">
+                          {row.sectionLabel}
+                          {row.inBothSources && (
+                            <span className="ml-2 text-[var(--green-ink)]">· both</span>
+                          )}
+                        </div>
                       </div>
                     </TableCell>
                     <TableCell className="px-3 py-3 text-right font-mono text-sm font-semibold tabular-nums text-foreground">

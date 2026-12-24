@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { Menu, X, Home, BookOpen, CalendarDays, ChevronDown, FileStack, MonitorPlay, Search, Sun, Moon, HeartHandshake, Mail, CheckCircle2, Loader2, ArrowUpRight, Clock, CornerDownLeft, ShieldCheck, Sparkles, UsersRound } from 'lucide-react';
+import { Menu, X, Home, BookOpen, Bookmark, CalendarDays, ChevronDown, FileStack, MonitorPlay, Search, Sun, Moon, HeartHandshake, Mail, CheckCircle2, Loader2, ArrowUpRight, Clock, CornerDownLeft, ShieldCheck, Sparkles, UsersRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,6 +27,12 @@ import {
 } from '@/lib/recent-searches';
 import { trackEngagementSearch } from '@/lib/engagement-tracker';
 import {
+  getUniqueBookmarkCount,
+  hydrateStudyStorage,
+  loadStudyLists,
+  subscribeStudyStorage,
+} from '@/lib/study-storage';
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -51,6 +57,31 @@ function ThemeToggle() {
     >
       {isDark ? <Sun size={17} /> : <Moon size={17} />}
     </button>
+  );
+}
+
+function HeaderBookmarksButton() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const isActive = pathname === '/bookmarks';
+  const [count, setCount] = useState(0);
+
+  useEffect(() => {
+    const sync = () => setCount(getUniqueBookmarkCount(loadStudyLists()));
+    sync();
+    void hydrateStudyStorage().then(sync);
+    return subscribeStudyStorage(sync);
+  }, []);
+
+  return (
+    <Link
+      to="/bookmarks"
+      className={`header-bookmarks ${isActive ? 'is-active' : ''}`}
+      aria-label={count > 0 ? `My bookmarks (${count})` : 'My bookmarks'}
+      title={count > 0 ? `My bookmarks (${count})` : 'My bookmarks'}
+    >
+      <Bookmark size={16} fill={isActive || count > 0 ? 'currentColor' : 'none'} />
+      {count > 0 && <span className="header-bookmarks-count" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
+    </Link>
   );
 }
 /** Seed queries shown until the reader has recent searches of their own. */
@@ -93,6 +124,7 @@ function QuickSearch() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (pathname === '/admin' || pathname.startsWith('/admin/')) return;
       const target = e.target as HTMLElement | null;
       const typing = target?.isContentEditable
         || target?.tagName === 'INPUT'
@@ -112,7 +144,7 @@ function QuickSearch() {
     }
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [pathname]);
 
   function runSearch(term: string) {
     const trimmed = term.trim();
@@ -369,7 +401,7 @@ export function Header() {
     <DoxxmarksLink entry="lp" board="ICSE" onClick={() => setOpen(false)} className="nav-link"><MonitorPlay size={16} />{t('nav.doxxmarks')}</DoxxmarksLink>
     <Link to="/resources" onClick={() => setOpen(false)} className="nav-link" activeProps={{ className: 'nav-link nav-active' }}><FileStack size={16} />{t('nav.resources')}</Link>
     <ThemeToggle />
-  </nav><QuickSearch /><Button ref={menuButtonRef} variant="ghost" size="icon" className="mobile-menu" aria-label={open ? t('nav.close') : t('nav.open')} aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</Button></div></header>;
+  </nav><HeaderBookmarksButton /><QuickSearch /><Button ref={menuButtonRef} variant="ghost" size="icon" className="mobile-menu" aria-label={open ? t('nav.close') : t('nav.open')} aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</Button></div></header>;
 }
 
 export function Footer() {

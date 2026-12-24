@@ -1,12 +1,12 @@
 import {
-  Check,
-  Copy,
+  AlertTriangle,
+  CheckCircle2,
   Download,
   Minus,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 export type AdminTone =
@@ -280,52 +280,6 @@ export function ResourceDeltaBadge({
   );
 }
 
-/** One-click copy button with instant check confirmation. */
-export function CopyButton({
-  value,
-  label = 'Copy',
-  copiedLabel = 'Copied',
-  className,
-  iconOnly = false,
-}: {
-  value: string;
-  label?: string;
-  copiedLabel?: string;
-  className?: string;
-  iconOnly?: boolean;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Clipboard API can fail in restricted frames; fail quietly.
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={(e) => void handleCopy(e)}
-      title={copied ? copiedLabel : label}
-      aria-label={copied ? copiedLabel : label}
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-[var(--blue-soft)] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35',
-        iconOnly ? 'h-8 w-8' : 'h-9 px-3',
-        copied && 'border-[var(--green-ink)]/30 bg-[var(--green-soft)] text-[var(--green-ink)]',
-        className,
-      )}
-    >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
-      {!iconOnly && <span>{copied ? copiedLabel : label}</span>}
-    </button>
-  );
-}
-
 /** Escapes a CSV cell safely (prevents formula injection on Excel opens). */
 function escapeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
@@ -383,3 +337,114 @@ export function ExportCsvButton({
     </button>
   );
 }
+
+/** Compact period-over-period delta badge (+12% / −4% / +2.1pt). */
+export function PeriodDeltaBadge({
+  value,
+  unit = '%',
+  invertColors = false,
+  className,
+}: {
+  value: number | null | undefined;
+  unit?: '%' | 'pt';
+  invertColors?: boolean;
+  className?: string;
+}) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value * 10) / 10;
+  const isZero = Math.abs(rounded) < 0.05;
+  const isPositive = rounded > 0;
+  const isGood = invertColors ? !isPositive : isPositive;
+
+  const toneClass = isZero
+    ? 'border-border bg-secondary text-muted-foreground'
+    : isGood
+      ? 'border-[var(--green-ink)]/25 bg-[var(--green-soft)] text-[var(--green-ink)]'
+      : 'border-[var(--rose-ink)]/25 bg-[var(--rose-soft)] text-[var(--rose-ink)]';
+
+  const label = isZero
+    ? `0${unit}`
+    : `${isPositive ? '+' : '−'}${Math.abs(rounded).toFixed(Math.abs(rounded) >= 10 || unit === '%' ? 0 : 1)}${unit}`;
+
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums',
+        toneClass,
+        className,
+      )}
+      title="Compared to the previous matching window"
+    >
+      {isZero ? (
+        <Minus size={11} aria-hidden="true" />
+      ) : isPositive ? (
+        <TrendingUp size={11} aria-hidden="true" />
+      ) : (
+        <TrendingDown size={11} aria-hidden="true" />
+      )}
+      {label}
+    </span>
+  );
+}
+
+export type AnomalyAlert = {
+  id: string;
+  severity: 'warn' | 'critical' | 'info';
+  title: string;
+  detail: string;
+  actionLabel?: string;
+  onAction?: () => void;
+};
+
+/** Clean highlight strip flagging bounce spikes, traffic drops, broken links, schema drift, or D1 headroom. */
+export function AnomalyAlertsStrip({ alerts }: { alerts: AnomalyAlert[] }) {
+  if (alerts.length === 0) {
+    return (
+      <div className="flex items-center gap-2.5 rounded-xl border border-[var(--green-ink)]/20 bg-[var(--green-soft)]/60 px-4 py-2.5 text-xs text-[var(--green-ink)]">
+        <CheckCircle2 size={15} className="shrink-0" aria-hidden="true" />
+        <span className="font-medium">All health checks look normal for this timeframe.</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2" role="region" aria-label="Anomalies and alerts">
+      {alerts.map((alert) => {
+        const cls =
+          alert.severity === 'critical'
+            ? 'border-[var(--rose-ink)]/35 bg-[var(--rose-soft)]/70 text-[var(--rose-ink)]'
+            : alert.severity === 'warn'
+              ? 'border-[var(--amber-ink)]/35 bg-[var(--amber-soft)]/70 text-[var(--amber-ink)]'
+              : 'border-primary/25 bg-[var(--blue-soft)]/70 text-primary';
+
+        return (
+          <div
+            key={alert.id}
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm',
+              cls,
+            )}
+          >
+            <div className="flex min-w-0 items-start gap-2.5">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="font-semibold leading-snug">{alert.title}</p>
+                <p className="mt-0.5 text-xs opacity-90">{alert.detail}</p>
+              </div>
+            </div>
+            {alert.actionLabel && alert.onAction && (
+              <button
+                type="button"
+                onClick={alert.onAction}
+                className="shrink-0 rounded-lg border border-current/25 bg-background/70 px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-background"
+              >
+                {alert.actionLabel}
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+

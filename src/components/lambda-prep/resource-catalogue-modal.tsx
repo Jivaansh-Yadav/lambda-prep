@@ -2,6 +2,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  GitCompareArrows,
   Loader2,
   RefreshCw,
   X,
@@ -35,7 +36,7 @@ import {
   type ResourceCountsSummary,
 } from '@/lib/resource-catalogue';
 
-type TableViewMode = 'types' | 'sums';
+type TableViewMode = 'types' | 'sums' | 'diff';
 
 const INT_FORMATTER = new Intl.NumberFormat('en-IN');
 
@@ -271,6 +272,217 @@ function RunSubjectDrawer({
   );
 }
 
+function RunDiffViewer({
+  runs,
+  baseRunId,
+  targetRunId,
+  onBaseChange,
+  onTargetChange,
+}: {
+  runs: CatalogueWorkflowRunRow[];
+  baseRunId: number | null;
+  targetRunId: number | null;
+  onBaseChange: (id: number) => void;
+  onTargetChange: (id: number) => void;
+}) {
+  const [selectedClass, setSelectedClass] = useState<ResourceClassSlug>('icse-10');
+  const completedRuns = useMemo(() => runs.filter((r) => r.counts !== null), [runs]);
+
+  const baseRun = useMemo(
+    () => completedRuns.find((r) => r.runId === baseRunId) ?? completedRuns[1] ?? completedRuns[0] ?? null,
+    [completedRuns, baseRunId],
+  );
+  const targetRun = useMemo(
+    () => completedRuns.find((r) => r.runId === targetRunId) ?? completedRuns[0] ?? null,
+    [completedRuns, targetRunId],
+  );
+
+  const breakdown = useMemo(() => {
+    if (!targetRun?.counts) return null;
+    return getClassSubjectBreakdown(targetRun.counts, baseRun?.counts ?? null, selectedClass);
+  }, [targetRun, baseRun, selectedClass]);
+
+  const changedRows = useMemo(
+    () => (breakdown ? breakdown.rows.filter((r) => r.delta !== 0 && r.delta !== null) : []),
+    [breakdown],
+  );
+
+  if (completedRuns.length < 2 || !baseRun?.counts || !targetRun?.counts) {
+    return (
+      <div className="rounded-2xl border border-dashed border-border bg-muted/25 px-5 py-10 text-center text-sm text-muted-foreground">
+        At least two completed workflow runs with captured counts are needed to compare differences.
+      </div>
+    );
+  }
+
+  const grandDelta = targetRun.counts.grandTotal - baseRun.counts.grandTotal;
+  const cisceDelta = targetRun.counts.sourceSums.cisce - baseRun.counts.sourceSums.cisce;
+  const commDelta = targetRun.counts.sourceSums.community - baseRun.counts.sourceSums.community;
+  const miscDelta = targetRun.counts.miscTotal - baseRun.counts.miscTotal;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-4 rounded-2xl border border-border bg-muted/30 p-4">
+        <label className="flex min-w-[210px] flex-1 flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+          Baseline run (Before / Rollback target)
+          <select
+            value={baseRun.runId}
+            onChange={(e) => onBaseChange(Number(e.target.value))}
+            className="h-9 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground"
+          >
+            {completedRuns.map((r) => (
+              <option key={r.runId} value={r.runId}>
+                #{r.runNumber || r.runId} · {formatRunDate(r.createdAt)} ({formatNum(r.counts!.grandTotal)} files)
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <span className="hidden pb-2 text-muted-foreground sm:inline">→</span>
+
+        <label className="flex min-w-[210px] flex-1 flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+          Compare run (After)
+          <select
+            value={targetRun.runId}
+            onChange={(e) => onTargetChange(Number(e.target.value))}
+            className="h-9 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground"
+          >
+            {completedRuns.map((r) => (
+              <option key={r.runId} value={r.runId}>
+                #{r.runNumber || r.runId} · {formatRunDate(r.createdAt)} ({formatNum(r.counts!.grandTotal)} files)
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {/* High-level net delta strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          { label: 'Net change (Grand total)', val: grandDelta, base: baseRun.counts.grandTotal, next: targetRun.counts.grandTotal },
+          { label: 'Official CISCE', val: cisceDelta, base: baseRun.counts.sourceSums.cisce, next: targetRun.counts.sourceSums.cisce },
+          { label: 'Community', val: commDelta, base: baseRun.counts.sourceSums.community, next: targetRun.counts.sourceSums.community },
+          { label: 'Misc / uncategorised', val: miscDelta, base: baseRun.counts.miscTotal, next: targetRun.counts.miscTotal },
+        ].map((item) => (
+          <div key={item.label} className="rounded-xl border border-border bg-card p-3.5">
+            <p className="text-[11px] font-medium text-muted-foreground">{item.label}</p>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                {formatNum(item.base)} → {formatNum(item.next)}
+              </span>
+              <ResourceDeltaBadge delta={item.val} size="xs" />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Rollback reference */}
+      {baseRun.snapshotSha && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--amber-ink)]/30 bg-[var(--amber-soft)]/50 px-4 py-3 text-xs text-foreground">
+          <div>
+            <p className="font-semibold">Rollback reference · Run #{baseRun.runNumber || baseRun.runId}</p>
+            <p className="mt-0.5 text-muted-foreground">
+              Restore the dataset snapshot with <span className="font-mono text-foreground">git revert {baseRun.snapshotSha.slice(0, 7)}..HEAD</span> or open the commit in GitHub.
+            </p>
+          </div>
+          {isSafeGithubUrl(baseRun.commitUrl) && (
+            <a
+              href={baseRun.commitUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 font-mono font-semibold text-primary hover:underline"
+            >
+              Inspect {baseRun.snapshotSha.slice(0, 7)} <ExternalLink size={12} />
+            </a>
+          )}
+        </div>
+      )}
+
+      {/* Per-class subject diff table */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 rounded-md border bg-background p-0.5" role="tablist">
+            {RESOURCE_CLASSES.map((cls) => {
+              const active = selectedClass === cls;
+              return (
+                <button
+                  key={cls}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedClass(cls)}
+                  className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {RESOURCE_CLASS_LABELS[cls]}
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {changedRows.length === 0
+              ? 'No subject count changes in this class'
+              : `${changedRows.length} subject${changedRows.length === 1 ? '' : 's'} changed`}
+          </span>
+        </div>
+
+        {breakdown && (
+          <div className="overflow-x-auto rounded-2xl border border-border bg-card">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+                  <th className="px-4 py-2 font-medium">Subject</th>
+                  <th className="px-3 py-2 text-right font-medium">CISCE (after)</th>
+                  <th className="px-3 py-2 text-right font-medium">Community (after)</th>
+                  <th className="px-3 py-2 text-right font-medium">Total (after)</th>
+                  <th className="px-4 py-2 text-right font-medium">Diff vs #{baseRun.runNumber || baseRun.runId}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {breakdown.rows.map((row) => {
+                  const hasChange = row.delta !== null && row.delta !== 0;
+                  return (
+                    <tr
+                      key={row.subject}
+                      className={
+                        row.delta && row.delta > 0
+                          ? 'bg-[var(--green-soft)]/35'
+                          : row.delta && row.delta < 0
+                            ? 'bg-[var(--rose-soft)]/35'
+                            : 'hover:bg-muted/20'
+                      }
+                    >
+                      <td className={`px-4 py-2 ${hasChange ? 'font-semibold text-foreground' : 'font-medium text-foreground'}`}>
+                        {row.subject}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground">{formatNum(row.cisce)}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground">{formatNum(row.community)}</td>
+                      <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-foreground">{formatNum(row.total)}</td>
+                      <td className="px-4 py-2 text-right">
+                        <DeltaLabel delta={row.delta} />
+                      </td>
+                    </tr>
+                  );
+                })}
+                <tr className="bg-muted/15 text-muted-foreground">
+                  <td className="px-4 py-2 italic">Misc / uncategorised</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatNum(breakdown.misc.cisce)}</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatNum(breakdown.misc.community)}</td>
+                  <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-foreground">{formatNum(breakdown.misc.total)}</td>
+                  <td className="px-4 py-2 text-right">
+                    <DeltaLabel delta={breakdown.misc.delta} />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function runStatusText(run: CatalogueWorkflowRunRow): string {
   if (run.status !== 'completed') {
     return run.status === 'queued' ? 'Queued' : 'In progress';
@@ -294,6 +506,8 @@ export function ResourceCatalogueModal({
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<TableViewMode>('types');
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
+  const [diffBaseRunId, setDiffBaseRunId] = useState<number | null>(null);
+  const [diffTargetRunId, setDiffTargetRunId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -518,13 +732,38 @@ export function ResourceCatalogueModal({
                   >
                     Class &amp; board sums
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === 'diff'}
+                    onClick={() => setViewMode('diff')}
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+                      viewMode === 'diff'
+                        ? 'bg-card text-primary shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <GitCompareArrows size={13} aria-hidden="true" />
+                    Compare / Diff
+                  </button>
                 </div>
 
                 <p className="text-xs text-muted-foreground sm:text-sm">
-                  Click any completed run to inspect its per-subject and misc breakdown.
+                  {viewMode === 'diff'
+                    ? 'Compare any two workflow runs side by side with rollback commit reference.'
+                    : 'Click any completed run to inspect its per-subject and misc breakdown.'}
                 </p>
               </div>
 
+              {viewMode === 'diff' ? (
+                <RunDiffViewer
+                  runs={runs}
+                  baseRunId={diffBaseRunId}
+                  targetRunId={diffTargetRunId}
+                  onBaseChange={setDiffBaseRunId}
+                  onTargetChange={setDiffTargetRunId}
+                />
+              ) : (
               <div className="overflow-x-auto rounded-2xl border border-border/70">
                 {viewMode === 'types' ? (
                   <table className="w-full min-w-[920px] border-collapse text-sm">
@@ -838,6 +1077,7 @@ export function ResourceCatalogueModal({
                   </table>
                 )}
               </div>
+              )}
             </div>
           )}
 

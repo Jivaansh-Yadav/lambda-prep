@@ -55,7 +55,7 @@ If they ever drift again:
 
 ### Campaign sources card is empty
 
-That card reads `campaign_visits` in Neon — the app's own table — not Cloudflare. Nothing appears until somebody arrives on a URL carrying a tag:
+That card reads `campaign_visits` in Cloudflare D1 — the app's own table — not Cloudflare RUM. Nothing appears until somebody arrives on a URL carrying a tag:
 
 ```
 https://lambda-prep.pages.dev/?utm_source=reddit&utm_medium=post&utm_campaign=class10
@@ -63,7 +63,7 @@ https://lambda-prep.pages.dev/?utm_source=reddit&utm_medium=post&utm_campaign=cl
 
 1. Confirm the link people are clicking actually has `utm_source` (or the `?ref=` shorthand) on it — the tag has to be on the *landing* URL, since that is read once on first load.
 2. One row is written per session per distinct set of tags, so the same visitor reloading is not counted twice; a second person on the same link is.
-3. If the row is missing entirely, check `DATABASE_URL` — the write no-ops when it is unset, and the panel prints "could not read campaign_visits".
+3. If the row is missing entirely, check the `DB` D1 binding (`lambda-prep-db`) and confirm `schema.sql` has been applied — writes no-op when D1 is unbound, and the panel prints "could not read campaign_visits".
 4. Test data can be deleted with `DELETE FROM campaign_visits WHERE campaign = 'verify'`.
 
 ### “Could not load analytics” after unlocking
@@ -74,7 +74,7 @@ The panel now prints the underlying reason. The common ones:
 | --- | --- | --- |
 | `Passcode rejected` | the passcode changed (or the IP is throttled) between unlocking and the request | unlock again |
 | `Cloudflare's API answered HTTP 401/403 with a non-JSON body` | RUM API token revoked, expired, or missing `Account → Analytics → Read` | mint a new token, update `rum_api_token` |
-| `Could not read the cloudflare_integration row from Neon` | `DATABASE_URL` wrong/missing on this deployment, or Neon unreachable | check the Pages env var, then redeploy (env vars are baked per deployment) |
+| `Could not read the cloudflare_integration row from D1` | `DB` D1 binding missing/misconfigured on this deployment, or schema not applied | Check the Pages D1 binding (`DB` → `lambda-prep-db`), run `npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql`, then redeploy |
 | `Web Analytics isn't configured yet` | no `cloudflare_integration` row | seed it (account id + `rum_api_token`) |
 
 ### Visits reads 0 while page loads are not
@@ -123,7 +123,7 @@ Never put the platform's own GitHub credential in this row. The Eazo-managed `GH
 
 ### Crawl fails with 403
 
-The service account lost access to the Drive root (`1Dref01UoCLaP6DrQHRxqY1Nrj-f5illc`). Re-share the root with the service-account email, then re-run. The key itself is the `drive_integration.service_account_json` row in Neon, which `[Setup] Fetch Google Drive credentials` reads through the `DATABASE_URL` secret; if neither reaches the runner, the run fails earlier with `❌ No credentials`.
+The service account lost access to the Drive root (`1Dref01UoCLaP6DrQHRxqY1Nrj-f5illc`). Re-share the root with the service-account email, then re-run. The key itself is the `drive_integration.service_account_json` row in Cloudflare D1, which `[Setup] Fetch Google Drive credentials` reads through `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_D1_API_TOKEN`; if neither reaches the runner, the run fails earlier with `❌ No credentials`.
 
 ### Dataset commit looks wrong (files disappeared)
 
@@ -146,9 +146,9 @@ The old Vercel deployment used a takedown redirect in both `public/_redirects` a
 
 | Secret | Where | Rotation effect |
 | --- | --- | --- |
-| `drive_integration.service_account_json` (Neon) | DB row | Next run picks it up automatically — no secret to update |
-| `DATABASE_URL` | GitHub Actions secret | None until next run — the Drive service-account key is read with it |
-| `DATABASE_URL` | Pages env | Requires a redeploy |
+| `drive_integration.service_account_json` (D1) | DB row | Next run picks it up automatically — no secret to update |
+| `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_API_TOKEN` | GitHub Actions secrets | None until next run — the Drive service-account key is read from D1 with them |
+| `DB` D1 binding (`lambda-prep-db`) | `wrangler.toml` / Pages | Requires a redeploy if changed |
 | GitHub PAT (Actions) | `github_integration` row, via `/admin` | Immediate |
 | Cloudflare RUM token | `cloudflare_integration` row | Immediate, cache may serve stale numbers until it expires |
 

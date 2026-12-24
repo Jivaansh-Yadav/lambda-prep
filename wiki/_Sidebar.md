@@ -2,6 +2,7 @@
 
 - [Home](Home)
 - [Architecture](Architecture)
+- [Bookmarks & Student QoL](Bookmarks-and-Student-QoL)
 - [Resource Search](Resource-Search)
 - [Resource Pipeline](Resource-Pipeline)
 - [Doxxmarks hand-off](Doxxmarks-and-Revision-Notes)

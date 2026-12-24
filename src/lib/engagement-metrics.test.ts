@@ -91,6 +91,7 @@ describe("engagement-metrics", () => {
       activeMs: MAX_ACTIVE_MS_PER_FLUSH,
       scrollPct: 100,
       isPageView: true,
+      isCheckpoint: false,
       isEntrySession: true,
       isSecondPage: false,
       entryPath: null,

@@ -178,7 +178,7 @@ export function parseJsonColumn<T>(value: unknown): T | null {
 }
 
 const CACHE_RANGE_PATTERN =
-  /^(24h|today|7d|14d|30d|90d|365d|all|custom:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}(:(hour|day))?)$/;
+  /^(30m|1h|6h|12h|24h|today|7d|14d|30d|90d|365d|all|custom:\d{4}-\d{2}-\d{2}:\d{4}-\d{2}-\d{2}(:(hour|day))?)$/;
 
 /**
  * Validates cache keys for `cloudflare_analytics_cache` and

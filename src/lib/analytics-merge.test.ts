@@ -44,6 +44,8 @@ const sampleRum: AdminRumResult = {
 
 const sampleEngagement: AdminSiteEngagementResult = {
   configured: true,
+  hourly: [],
+  previousSummary: null,
   days: [
     {
       day: "2026-12-21",
@@ -207,5 +209,86 @@ describe("mergeDeepAnalytics", () => {
     expect(empty.pages).toEqual([]);
     expect(empty.trendSeries).toEqual([]);
     expect(empty.funnel[0]?.rateFromTopPct).toBeNull();
+  });
+
+  it("uses rolling hourly D1 totals for 24h and keeps IST daily totals for today", () => {
+    const hourlyTraffic: AdminTrafficResult = {
+      configured: true,
+      bucket: "hour",
+      trackedHost: "example.com",
+      cache: { hit: false, fetchedAt: "2026-12-24T04:00:00.000Z" },
+      days: [
+        { date: "2026-12-23T22:00:00.000Z", pageLoads: 40, visits: 20 },
+        { date: "2026-12-24T03:00:00.000Z", pageLoads: 60, visits: 30 },
+      ],
+      sections: [],
+    };
+
+    const baseEng: Extract<AdminSiteEngagementResult, { configured: true }> = {
+      ...sampleEngagement,
+      days: [
+        {
+          day: "2026-12-24",
+          pageViews: 50,
+          sessions: 25,
+          bounceSessions: 5,
+          activeMs: 100_000,
+          scrollPctSum: 3_000,
+          scrolled50Views: 25,
+          resourceOpens: 10,
+          searches: 4,
+          outboundClicks: 2,
+        },
+      ],
+      hourly: [
+        {
+          hour: "2026-12-23T22:00:00.000Z",
+          pageViews: 35,
+          sessions: 15,
+          bounceSessions: 3,
+          activeMs: 70_000,
+          resourceOpens: 8,
+          searches: 2,
+          outboundClicks: 1,
+        },
+        {
+          hour: "2026-12-24T03:00:00.000Z",
+          pageViews: 50,
+          sessions: 25,
+          bounceSessions: 5,
+          activeMs: 100_000,
+          resourceOpens: 10,
+          searches: 4,
+          outboundClicks: 2,
+        },
+      ],
+    };
+
+    const rolling24h = mergeDeepAnalytics({
+      traffic: hourlyTraffic,
+      rum: null,
+      engagement: { ...baseEng, range: "24h" },
+      campaign: null,
+      doxx: null,
+    });
+    expect(rolling24h.usesRollingHourlyTotals).toBe(true);
+    expect(rolling24h.summary.d1Views).toBe(85);
+    expect(rolling24h.summary.d1Sessions).toBe(40);
+    expect(rolling24h.summary.bounceSessions).toBe(8);
+    expect(rolling24h.summary.totalActiveMs).toBe(170_000);
+    // Scroll depth denominator stays aligned with d1.days (3000 / 50 = 60%)
+    expect(rolling24h.summary.avgScrollPct).toBe(60);
+
+    const todayMerged = mergeDeepAnalytics({
+      traffic: hourlyTraffic,
+      rum: null,
+      engagement: { ...baseEng, range: "today" },
+      campaign: null,
+      doxx: null,
+    });
+    expect(todayMerged.usesRollingHourlyTotals).toBe(false);
+    expect(todayMerged.summary.d1Views).toBe(50);
+    expect(todayMerged.summary.d1Sessions).toBe(25);
+    expect(todayMerged.summary.totalActiveMs).toBe(100_000);
   });
 });

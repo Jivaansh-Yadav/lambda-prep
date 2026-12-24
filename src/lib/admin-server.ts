@@ -14,6 +14,7 @@ import {
   analyticsRangeShortLabel,
   isAdminRange,
   isAnalyticsRange,
+  isSubdayRange,
   rangeStart,
   resolveAnalyticsWindow,
   type AdminRange,
@@ -37,7 +38,7 @@ import {
   getWorkflowRunStatus,
   listWorkflowRuns,
   getActiveWorkflowRun,
-  getLatestCommit,
+  getLatestCommits,
   getWorkflowResourceCatalogue,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
@@ -1818,6 +1819,8 @@ export type AdminRatingRow = {
   fileId: string;
   fileName: string;
   classLabel: string;
+  classSlug?: string | null;
+  subject?: string | null;
   driveUrl: string;
   average: number;
   count: number;
@@ -1829,6 +1832,8 @@ export type AdminCommentRow = {
   fileId: string;
   fileName: string;
   classLabel: string;
+  classSlug?: string | null;
+  subject?: string | null;
   driveUrl: string;
   body: string;
   createdAt: string;
@@ -1838,8 +1843,10 @@ export type AdminViewRow = {
   fileId: string;
   fileName: string;
   classLabel: string;
+  classSlug?: string | null;
+  subject?: string | null;
   driveUrl: string;
-  /** Views inside the selected window, from the daily buckets. */
+  /** Views inside the selected window, from the daily or hourly buckets. */
   viewCount: number;
   /** Every view ever recorded for the file — the counter it is compared to. */
   allTimeViewCount: number;
@@ -1855,6 +1862,8 @@ export type AdminShareRow = {
   fileId: string;
   fileName: string;
   classLabel: string;
+  classSlug?: string | null;
+  subject?: string | null;
   driveUrl: string;
   shareCount: number;
   lastSharedAt: string;
@@ -1864,6 +1873,8 @@ export type AdminResourceTimeRow = {
   fileId: string;
   fileName: string;
   classLabel: string;
+  classSlug?: string | null;
+  subject?: string | null;
   driveUrl: string;
   activeMs: number;
   sessions: number;
@@ -1962,8 +1973,9 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       // Rolling 24h uses hourly UTC buckets so it matches ratings/comments/shares
       // instead of resetting at midnight IST. "today" and multi-day ranges use
       // `resource_daily_views` IST day buckets.
+      const useHourlyBuckets = data.range === "24h" || isSubdayRange(data.range);
       let viewRows: Array<{ file_id: string; view_count: number; last_day: string }>;
-      if (data.range === "24h") {
+      if (useHourlyBuckets) {
         const sinceHour = hourBucketIso(data.window.since);
         const untilHour = hourBucketIso(data.window.until);
         try {
@@ -2042,7 +2054,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       }> = [];
       let allTimeTimeFiles = 0;
       try {
-        if (data.range === "24h") {
+        if (useHourlyBuckets) {
           const sinceHour = hourBucketIso(data.window.since);
           const untilHour = hourBucketIso(data.window.until);
           const hourlyTime = await db
@@ -2150,59 +2162,91 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       for (const r of shareResult.results) allFileIds.add(r.file_id);
       for (const r of timeRowsRaw) allFileIds.add(r.file_id);
       const locations = await resolveFileLocations([...allFileIds]);
-      const locate = (fileId: string) => locations.get(fileId) ?? { name: "Unknown file", classLabel: "Unknown class" };
+      const locate = (fileId: string) =>
+        locations.get(fileId) ?? {
+          name: "Unknown file",
+          classLabel: "Unknown class",
+          classSlug: null,
+          subject: null,
+          source: null,
+        };
 
-      const ratings: AdminRatingRow[] = ratingResult.results.map((r) => ({
-        fileId: r.file_id,
-        fileName: locate(r.file_id).name,
-        classLabel: locate(r.file_id).classLabel,
-        driveUrl: driveFileUrl(r.file_id),
-        average: Number(r.average),
-        count: Number(r.count),
-        lastRatedAt: r.last_rated_at,
-      }));
+      const ratings: AdminRatingRow[] = ratingResult.results.map((r) => {
+        const loc = locate(r.file_id);
+        return {
+          fileId: r.file_id,
+          fileName: loc.name,
+          classLabel: loc.classLabel,
+          classSlug: loc.classSlug,
+          subject: loc.subject,
+          driveUrl: driveFileUrl(r.file_id),
+          average: Number(r.average),
+          count: Number(r.count),
+          lastRatedAt: r.last_rated_at,
+        };
+      });
 
-      const comments: AdminCommentRow[] = commentResult.results.map((r) => ({
-        id: Number(r.id),
-        fileId: r.file_id,
-        fileName: locate(r.file_id).name,
-        classLabel: locate(r.file_id).classLabel,
-        driveUrl: driveFileUrl(r.file_id),
-        body: r.body,
-        createdAt: r.created_at,
-      }));
+      const comments: AdminCommentRow[] = commentResult.results.map((r) => {
+        const loc = locate(r.file_id);
+        return {
+          id: Number(r.id),
+          fileId: r.file_id,
+          fileName: loc.name,
+          classLabel: loc.classLabel,
+          classSlug: loc.classSlug,
+          subject: loc.subject,
+          driveUrl: driveFileUrl(r.file_id),
+          body: r.body,
+          createdAt: r.created_at,
+        };
+      });
 
-      const views: AdminViewRow[] = viewRows.map((r) => ({
-        fileId: r.file_id,
-        fileName: locate(r.file_id).name,
-        classLabel: locate(r.file_id).classLabel,
-        driveUrl: driveFileUrl(r.file_id),
-        viewCount: Number(r.view_count),
-        allTimeViewCount: allTimeViews.get(r.file_id)?.count ?? Number(r.view_count),
-        lastViewedOn: r.last_day,
-        lastViewedAt: allTimeViews.get(r.file_id)?.lastViewedAt ?? null,
-      }));
+      const views: AdminViewRow[] = viewRows.map((r) => {
+        const loc = locate(r.file_id);
+        return {
+          fileId: r.file_id,
+          fileName: loc.name,
+          classLabel: loc.classLabel,
+          classSlug: loc.classSlug,
+          subject: loc.subject,
+          driveUrl: driveFileUrl(r.file_id),
+          viewCount: Number(r.view_count),
+          allTimeViewCount: allTimeViews.get(r.file_id)?.count ?? Number(r.view_count),
+          lastViewedOn: r.last_day,
+          lastViewedAt: allTimeViews.get(r.file_id)?.lastViewedAt ?? null,
+        };
+      });
 
-      const shares: AdminShareRow[] = shareResult.results.map((r) => ({
-        fileId: r.file_id,
-        fileName: locate(r.file_id).name,
-        classLabel: locate(r.file_id).classLabel,
-        driveUrl: driveFileUrl(r.file_id),
-        shareCount: Number(r.share_count),
-        lastSharedAt: r.last_shared_at,
-      }));
+      const shares: AdminShareRow[] = shareResult.results.map((r) => {
+        const loc = locate(r.file_id);
+        return {
+          fileId: r.file_id,
+          fileName: loc.name,
+          classLabel: loc.classLabel,
+          classSlug: loc.classSlug,
+          subject: loc.subject,
+          driveUrl: driveFileUrl(r.file_id),
+          shareCount: Number(r.share_count),
+          lastSharedAt: r.last_shared_at,
+        };
+      });
 
-      const time: AdminResourceTimeRow[] = timeRowsRaw.map((r) => ({
-        fileId: r.file_id,
-        fileName: locate(r.file_id).name,
-        classLabel: locate(r.file_id).classLabel,
-        driveUrl: driveFileUrl(r.file_id),
-        activeMs: r.active_ms,
-        sessions: r.sessions,
-        avgActiveMs: r.sessions > 0 ? Math.round(r.active_ms / r.sessions) : r.active_ms,
-        lastActiveOn: r.last_active_on,
-        lastActiveAt: r.last_active_at,
-      }));
+      const time: AdminResourceTimeRow[] = timeRowsRaw.map((r) => {
+        const loc = locate(r.file_id);
+        return {
+          fileId: r.file_id,
+          fileName: loc.name,
+          classLabel: loc.classLabel,
+          classSlug: loc.classSlug,
+          subject: loc.subject,
+          driveUrl: driveFileUrl(r.file_id),
+          activeMs: r.active_ms,
+          sessions: r.sessions,
+          avgActiveMs: r.sessions > 0 ? Math.round(r.active_ms / r.sessions) : r.active_ms,
+          lastActiveOn: r.last_active_on,
+          lastActiveAt: r.last_active_at,
+        };
+      });
 
       // All-time file counts for the five tiles: a 24h window is usually
       // quiet, and "0" alone cannot distinguish "nothing today" from "this
@@ -2342,7 +2386,7 @@ export const getDatasetUpdateStatus = createServerFn({ method: "POST" })
 // ---------------------------------------------------------------------
 
 export type AdminLatestCommitResult =
-  | { ok: true; commit: LatestCommit }
+  | { ok: true; commit: LatestCommit; commits: LatestCommit[] }
   | { ok: false; reason: string };
 
 export const getAdminLatestCommit = createServerFn({ method: "POST" })
@@ -2359,8 +2403,12 @@ export const getAdminLatestCommit = createServerFn({ method: "POST" })
     }
 
     try {
-      const commit = await getLatestCommit(config);
-      return { ok: true, commit };
+      const commits = await getLatestCommits(config, 3);
+      const [latest] = commits;
+      if (!latest) {
+        return { ok: false, reason: "No commits found on the configured branch." };
+      }
+      return { ok: true, commit: latest, commits };
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }

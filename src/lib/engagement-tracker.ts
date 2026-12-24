@@ -26,6 +26,9 @@ import {
 // ---------------------------------------------------------------------
 
 const IDLE_TIMEOUT_MS = 45_000;
+// Backoff checkpoint schedule (ms): fast first checkpoint catches quick/mobile kills,
+// then backs off cleanly so long study sessions stay light inside D1's free tier.
+const CHECKPOINT_BACKOFF_MS = [15_000, 45_000, 60_000, 120_000] as const;
 const SESSION_PAGE_COUNT_KEY = "lp.eng.pages";
 const SESSION_ENTRY_PATH_KEY = "lp.eng.entry";
 const SESSION_REFERRER_KEY = "lp.eng.ref";
@@ -51,11 +54,14 @@ type PageState = {
   resourceOpens: number;
   outboundClicks: number;
   searchTerms: string[];
+  /** Number of periodic checkpoints already sent on this page view. */
+  checkpointCount: number;
 };
 
 let currentPage: PageState | null = null;
 let listenersInstalled = false;
 let idleTimer: number | null = null;
+let checkpointTimer: number | null = null;
 let scrollTickPending = false;
 
 function readSessionStorage(key: string): string | null {
@@ -86,6 +92,37 @@ function computeScrollPct(): number {
   return Math.min(100, Math.max(0, Math.round((scrolled / scrollable) * 100)));
 }
 
+function clearCheckpointTimer(): void {
+  if (checkpointTimer !== null) {
+    window.clearTimeout(checkpointTimer);
+    checkpointTimer = null;
+  }
+}
+
+function scheduleCheckpoint(): void {
+  clearCheckpointTimer();
+  if (!currentPage || document.visibilityState !== "visible") return;
+  const idx = Math.min(currentPage.checkpointCount, CHECKPOINT_BACKOFF_MS.length - 1);
+  const delayMs = CHECKPOINT_BACKOFF_MS[idx]!;
+  checkpointTimer = window.setTimeout(() => {
+    checkpointTimer = null;
+    if (!currentPage || document.visibilityState !== "visible") return;
+    const now = Date.now();
+    // Only send a checkpoint when the visitor has been active recently.
+    if (now - currentPage.lastActivityAt > IDLE_TIMEOUT_MS) return;
+    flushCurrentPage("checkpoint");
+    if (currentPage) {
+      currentPage.checkpointCount += 1;
+      // Keep the clock ticking smoothly across checkpoints while active.
+      if (document.visibilityState === "visible" && now - currentPage.lastActivityAt <= IDLE_TIMEOUT_MS) {
+        currentPage.segmentStartedAt = now;
+        scheduleIdlePause();
+        scheduleCheckpoint();
+      }
+    }
+  }, delayMs);
+}
+
 function pauseActiveClock(now: number = Date.now()): void {
   if (!currentPage || currentPage.segmentStartedAt === null) return;
   const elapsed = Math.max(0, now - currentPage.segmentStartedAt);
@@ -101,6 +138,9 @@ function resumeActiveClock(now: number = Date.now()): void {
     currentPage.segmentStartedAt = now;
   }
   scheduleIdlePause();
+  if (checkpointTimer === null) {
+    scheduleCheckpoint();
+  }
 }
 
 function scheduleIdlePause(): void {
@@ -115,6 +155,7 @@ function scheduleIdlePause(): void {
     const now = Date.now();
     if (now - currentPage.lastActivityAt >= IDLE_TIMEOUT_MS) {
       pauseActiveClock(currentPage.lastActivityAt + IDLE_TIMEOUT_MS);
+      clearCheckpointTimer();
     } else {
       scheduleIdlePause();
     }
@@ -165,10 +206,13 @@ function sendBeaconPayload(payload: EngagementBeaconPayload): void {
   }
 }
 
-function flushCurrentPage(reason: "route" | "hide" | "unload"): void {
+function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): void {
   if (!currentPage) return;
   const now = Date.now();
   pauseActiveClock(now);
+  if (reason !== "checkpoint") {
+    clearCheckpointTimer();
+  }
 
   // Update peak scroll depth one last time right before flushing.
   const finalScroll = computeScrollPct();
@@ -177,12 +221,16 @@ function flushCurrentPage(reason: "route" | "hide" | "unload"): void {
   }
 
   const shouldSendView = !currentPage.viewFlushed;
-  const hasDelta =
-    shouldSendView ||
-    currentPage.activeMs >= 500 ||
+  const hasActions =
     currentPage.resourceOpens > 0 ||
     currentPage.outboundClicks > 0 ||
     currentPage.searchTerms.length > 0;
+  const isLightweightCheckpoint =
+    reason === "checkpoint" && !shouldSendView && !hasActions;
+  const hasDelta =
+    shouldSendView ||
+    currentPage.activeMs >= (reason === "checkpoint" ? 1000 : 500) ||
+    hasActions;
 
   if (!hasDelta) {
     if (reason === "route") currentPage = null;
@@ -202,9 +250,10 @@ function flushCurrentPage(reason: "route" | "hide" | "unload"): void {
     resourceOpens: currentPage.resourceOpens,
     outboundClicks: currentPage.outboundClicks,
     searchTerms: [...currentPage.searchTerms],
+    isCheckpoint: isLightweightCheckpoint,
   };
 
-  // Reset delta counters so a subsequent hide/resume/unload never double-counts.
+  // Reset delta counters so a subsequent checkpoint/hide/unload never double-counts.
   currentPage.viewFlushed = true;
   currentPage.isEntrySession = false;
   currentPage.isSecondPage = false;
@@ -301,8 +350,10 @@ export function trackEngagementRoute(pathname: string): void {
     resourceOpens: 0,
     outboundClicks: 0,
     searchTerms: [],
+    checkpointCount: 0,
   };
   scheduleIdlePause();
+  scheduleCheckpoint();
 }
 
 /** Increments resource preview opens on the active page (flushed on leave). */
@@ -367,6 +418,15 @@ export function startResourceTimeSession(fileId: string): () => void {
   let segmentStartedAt: number | null = document.visibilityState === "visible" ? Date.now() : null;
   let sessionCounted = false;
   let disposed = false;
+  let checkpointStep = 0;
+  let timer: number | null = null;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+  };
 
   const pause = (now = Date.now()) => {
     if (segmentStartedAt === null) return;
@@ -374,9 +434,24 @@ export function startResourceTimeSession(fileId: string): () => void {
     segmentStartedAt = null;
   };
 
+  const scheduleNext = () => {
+    clearTimer();
+    if (disposed || document.visibilityState !== "visible") return;
+    const delayMs = CHECKPOINT_BACKOFF_MS[Math.min(checkpointStep, CHECKPOINT_BACKOFF_MS.length - 1)]!;
+    timer = window.setTimeout(() => {
+      timer = null;
+      if (disposed || document.visibilityState !== "visible") return;
+      flush();
+      checkpointStep += 1;
+      segmentStartedAt = Date.now();
+      scheduleNext();
+    }, delayMs);
+  };
+
   const resume = (now = Date.now()) => {
     if (disposed || document.visibilityState !== "visible") return;
     if (segmentStartedAt === null) segmentStartedAt = now;
+    scheduleNext();
   };
 
   const flush = () => {
@@ -390,20 +465,27 @@ export function startResourceTimeSession(fileId: string): () => void {
   };
 
   const onVisibility = () => {
-    if (document.visibilityState === "hidden") flush();
-    else resume();
+    if (document.visibilityState === "hidden") {
+      clearTimer();
+      flush();
+    } else {
+      resume();
+    }
   };
 
   const onPageHide = () => {
+    clearTimer();
     flush();
   };
 
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide);
+  scheduleNext();
 
   return () => {
     if (disposed) return;
     disposed = true;
+    clearTimer();
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
     flush();

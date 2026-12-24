@@ -17,6 +17,7 @@ import {
   normalizeAnalyticsPath,
   normalizeReferrerHost,
 } from "./engagement-metrics";
+import { isSubdayRange, type AnalyticsRange } from "./admin-ranges";
 
 export type AnalyticsSourceStatus = {
   hasTraffic: boolean;
@@ -124,11 +125,23 @@ export type MergedSearchTermRow = {
   lastSearchedAt: string;
 };
 
+export type MergedKpiDeltas = {
+  viewsPct: number | null;
+  sessionsPct: number | null;
+  avgActivePct: number | null;
+  bounceRatePts: number | null;
+  actionsPct: number | null;
+};
+
 export type MergedDeepAnalytics = {
   sources: AnalyticsSourceStatus;
   bucket: "hour" | "day";
+  range: AnalyticsRange | null;
+  usesRollingHourlyTotals: boolean;
   trackedHost: string | null;
   summary: MergedSummary;
+  deltas: MergedKpiDeltas;
+  hasHourlyEngagement: boolean;
   trendSeries: MergedTrendPoint[];
   pages: MergedPageRow[];
   countries: MergedDimensionRow[];
@@ -268,6 +281,7 @@ export function mergeDeepAnalytics({
   const rumVisits = cfRum ? cfRum.totalVisits : 0;
 
   let d1Views = 0;
+  let d1DailyViews = 0;
   let d1Sessions = 0;
   let bounceSessions = 0;
   let totalActiveMs = 0;
@@ -277,17 +291,37 @@ export function mergeDeepAnalytics({
   let d1Searches = 0;
   let d1OutboundClicks = 0;
 
+  const d1Range = d1?.range ?? null;
+  const isRollingHourlyRange = d1Range === "24h" || (d1Range !== null && isSubdayRange(d1Range));
+  const usesRollingHourlyTotals = Boolean(d1 && isRollingHourlyRange && (d1.hourly?.length ?? 0) > 0);
+
   if (d1) {
     for (const day of d1.days) {
-      d1Views += day.pageViews;
-      d1Sessions += day.sessions;
-      bounceSessions += day.bounceSessions;
-      totalActiveMs += day.activeMs;
+      d1DailyViews += day.pageViews;
       scrollPctSum += day.scrollPctSum;
       scrolled50Views += day.scrolled50Views;
-      d1ResourceOpens += day.resourceOpens;
-      d1Searches += day.searches;
-      d1OutboundClicks += day.outboundClicks;
+    }
+
+    if (usesRollingHourlyTotals) {
+      for (const hr of d1.hourly) {
+        d1Views += hr.pageViews;
+        d1Sessions += hr.sessions;
+        bounceSessions += hr.bounceSessions;
+        totalActiveMs += hr.activeMs;
+        d1ResourceOpens += hr.resourceOpens;
+        d1Searches += hr.searches;
+        d1OutboundClicks += hr.outboundClicks;
+      }
+    } else {
+      for (const day of d1.days) {
+        d1Views += day.pageViews;
+        d1Sessions += day.sessions;
+        bounceSessions += day.bounceSessions;
+        totalActiveMs += day.activeMs;
+        d1ResourceOpens += day.resourceOpens;
+        d1Searches += day.searches;
+        d1OutboundClicks += day.outboundClicks;
+      }
     }
   }
 
@@ -352,9 +386,11 @@ export function mergeDeepAnalytics({
     totalActiveMs,
     avgActiveMs: d1Views > 0 ? Math.round(totalActiveMs / d1Views) : 0,
     avgSessionMs: d1Sessions > 0 ? Math.round(totalActiveMs / d1Sessions) : 0,
-    avgScrollPct: d1Views > 0 ? Math.min(100, Math.round((scrollPctSum / d1Views) * 10) / 10) : null,
+    avgScrollPct:
+      d1DailyViews > 0 ? Math.min(100, Math.round((scrollPctSum / d1DailyViews) * 10) / 10) : null,
     scrolled50Views,
-    scrolled50Pct: d1Views > 0 ? Math.min(100, safePct(scrolled50Views, d1Views) ?? 0) : null,
+    scrolled50Pct:
+      d1DailyViews > 0 ? Math.min(100, safePct(scrolled50Views, d1DailyViews) ?? 0) : null,
     resourceOpens,
     catalogResourceViews,
     searches: d1Searches,
@@ -372,29 +408,41 @@ export function mergeDeepAnalytics({
   // --- Merged trend series ---
   const bucket: "hour" | "day" = cfTraffic?.bucket ?? "day";
   const d1ByDay = new Map((d1?.days ?? []).map((row) => [row.day, row]));
+  const d1HourlyRows = d1?.hourly ?? [];
+  const hasHourlyEngagement = d1HourlyRows.length > 0;
+  const d1ByHour = new Map(
+    d1HourlyRows.map((row) => [row.hour.slice(0, 13), row]),
+  );
   const trendSeries: MergedTrendPoint[] = [];
 
   if (bucket === "hour" && cfTraffic) {
     for (const pt of cfTraffic.days) {
       const dayKey = pt.date.slice(0, 10);
-      const d1Row = d1ByDay.get(dayKey);
+      const hourKey = pt.date.slice(0, 13);
+      // Use real hourly D1 rollups when available — never stamp a whole day's
+      // total across every hour (which caused flat horizontal lines at 5:30 AM IST).
+      const hRow = hasHourlyEngagement ? d1ByHour.get(hourKey) : undefined;
       trendSeries.push({
         key: pt.date,
         day: dayKey,
         cfPageLoads: pt.pageLoads,
         cfVisits: pt.visits,
-        d1PageViews: d1Row ? d1Row.pageViews : null,
-        d1Sessions: d1Row ? d1Row.sessions : null,
+        d1PageViews: hasHourlyEngagement ? (hRow ? hRow.pageViews : 0) : null,
+        d1Sessions: hasHourlyEngagement ? (hRow ? hRow.sessions : 0) : null,
         d1AvgActiveSec:
-          d1Row && d1Row.pageViews > 0 ? Math.round(d1Row.activeMs / d1Row.pageViews / 1000) : null,
-        d1ActiveMs: d1Row ? d1Row.activeMs : null,
-        d1BounceRatePct:
-          d1Row && d1Row.sessions > 0
-            ? Math.min(100, safePct(d1Row.bounceSessions, d1Row.sessions) ?? 0)
+          hasHourlyEngagement
+            ? hRow && hRow.pageViews > 0
+              ? Math.round(hRow.activeMs / hRow.pageViews / 1000)
+              : 0
             : null,
-        d1ResourceOpens: d1Row ? d1Row.resourceOpens : null,
-        d1Searches: d1Row ? d1Row.searches : null,
-        d1OutboundClicks: d1Row ? d1Row.outboundClicks : null,
+        d1ActiveMs: hasHourlyEngagement ? (hRow ? hRow.activeMs : 0) : null,
+        d1BounceRatePct:
+          hasHourlyEngagement && hRow && hRow.sessions > 0
+            ? Math.min(100, safePct(hRow.bounceSessions, hRow.sessions) ?? 0)
+            : null,
+        d1ResourceOpens: hasHourlyEngagement ? (hRow ? hRow.resourceOpens : 0) : null,
+        d1Searches: hasHourlyEngagement ? (hRow ? hRow.searches : 0) : null,
+        d1OutboundClicks: hasHourlyEngagement ? (hRow ? hRow.outboundClicks : 0) : null,
       });
     }
   } else {
@@ -635,11 +683,51 @@ export function mergeDeepAnalytics({
     lastSearchedAt: t.lastSearchedAt,
   }));
 
+  // --- Period-over-period KPI deltas ---
+  const deltaPct = (curr: number, prev: number | undefined | null): number | null => {
+    if (!prev || prev <= 0 || !Number.isFinite(curr)) return null;
+    return Math.round(((curr - prev) / prev) * 1000) / 10;
+  };
+  const prev = d1?.previousSummary ?? null;
+  const prevAvgActiveMs = prev && prev.pageViews > 0 ? Math.round(prev.activeMs / prev.pageViews) : null;
+  const prevBouncePct =
+    prev && prev.sessions > 0 ? Math.min(100, safePct(prev.bounceSessions, prev.sessions) ?? 0) : null;
+  const prevActions = prev ? prev.resourceOpens + prev.searches + prev.outboundClicks : null;
+
+  // Fallback for multi-day views when no D1 previousSummary exists: compare first half vs second half of trend.
+  const trendViewsDelta = (() => {
+    if (prev) return deltaPct(d1Views, prev.pageViews);
+    if (trendSeries.length >= 6 && bucket === "day") {
+      const mid = Math.floor(trendSeries.length / 2);
+      const firstHalf = trendSeries.slice(0, mid).reduce((s, p) => s + (p.cfPageLoads ?? p.d1PageViews ?? 0), 0);
+      const secondHalf = trendSeries.slice(mid).reduce((s, p) => s + (p.cfPageLoads ?? p.d1PageViews ?? 0), 0);
+      return deltaPct(secondHalf, firstHalf);
+    }
+    return null;
+  })();
+
+  const deltas: MergedKpiDeltas = {
+    viewsPct: trendViewsDelta,
+    sessionsPct: prev ? deltaPct(d1Sessions, prev.sessions) : null,
+    avgActivePct: prevAvgActiveMs ? deltaPct(summary.avgActiveMs, prevAvgActiveMs) : null,
+    bounceRatePts:
+      prevBouncePct !== null && summary.bounceRatePct !== null
+        ? Math.round((summary.bounceRatePct - prevBouncePct) * 10) / 10
+        : null,
+    actionsPct: prevActions !== null && prevActions > 0
+      ? deltaPct(d1ResourceOpens + d1Searches + d1OutboundClicks, prevActions)
+      : null,
+  };
+
   return {
     sources: { hasTraffic, hasRum, hasEngagement, hasCampaign, hasDoxx },
     bucket,
+    range: d1Range,
+    usesRollingHourlyTotals,
     trackedHost: cfTraffic?.trackedHost ?? cfRum?.trackedHost ?? null,
     summary,
+    deltas,
+    hasHourlyEngagement,
     trendSeries,
     pages,
     countries,

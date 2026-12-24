@@ -1,172 +1,229 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:04070f,55:101c33,100:3b82f6&height=235&section=header&text=%CE%9B%20Lambda%20Prep&fontSize=44&fontColor=eaf2ff&fontAlignY=40&desc=Four%20classes.%20One%20catalogue.%20A%20pipeline%20that%20refreshes%20itself.&descSize=17&descAlignY=62&animation=twinkling" alt="Lambda Prep" width="100%">
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:04070f,52:101c33,100:3b82f6&height=230&section=header&text=%CE%9B%20Lambda%20Prep&fontSize=46&fontColor=eaf2ff&fontAlignY=40&desc=ICSE%20%26%20ISC%20study%20hub%20%E2%80%A2%206%2C900%2B%20curated%20files%20%E2%80%A2%20Edge-native%20on%20Cloudflare&descSize=16&descAlignY=63&animation=twinkling" alt="Lambda Prep" width="100%">
 
-<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=19&duration=3200&pause=900&color=60a5fa&center=true&vCenter=true&width=760&lines=ICSE%209%2C%20ICSE%2010%2C%20ISC%2011%2C%20ISC%2012%20%E2%80%94%20CISCE%20and%20community;Ratings%2C%20views%2C%20downloads%20and%20shares%20in%20Postgres;A%20GitHub%20Actions%20refresh%20you%20can%20watch%20step%20by%20step" alt="Typing animation" />
-
-<br />
-
-<a href="https://lambda-prep.pages.dev"><img src="https://img.shields.io/badge/Live-lambda--prep.pages.dev-3b82f6?style=flat-square&labelColor=04070f" alt="Live site" /></a>
-<img src="https://img.shields.io/badge/License-proprietary-64748b?style=flat-square&labelColor=04070f" alt="Proprietary" />
-<img src="https://img.shields.io/badge/Stack-TanStack%20Start%20%2B%20React%2019-60a5fa?style=flat-square&labelColor=04070f" alt="TanStack Start and React 19" />
-<img src="https://img.shields.io/badge/Data-Neon%20Postgres-38bdf8?style=flat-square&labelColor=04070f" alt="Neon Postgres" />
-<img src="https://img.shields.io/badge/Host-Cloudflare%20Pages-f6821f?style=flat-square&labelColor=04070f" alt="Cloudflare Pages" />
-
-</div>
+<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=18&duration=3100&pause=900&color=60a5fa&center=true&vCenter=true&width=780&lines=ICSE+9%2C+ICSE+10%2C+ISC+11+%26+ISC+12+%E2%80%94+CISCE+%26+Community;Cloudflare+D1+analytics%2C+bookmarks%2C+reports+%26+live+sync;Zero-account+bookmarks+with+IndexedDB+backup+%26+share+links;Automated+Google+Drive+pipeline+via+GitHub+Actions" alt="Lambda Prep highlights" />
 
 <br />
 
-<div align="center">
+<a href="https://lambda-prep.pages.dev"><img src="https://img.shields.io/badge/Live-lambda--prep.pages.dev-3b82f6?style=flat-square&logo=cloudflare&logoColor=white&labelColor=04070f" alt="Live site" /></a>
+<img src="https://img.shields.io/badge/Resources-6%2C921%2B-22c55e?style=flat-square&labelColor=04070f" alt="6,921+ resources" />
+<img src="https://img.shields.io/badge/TanStack%20Start-React%2019-60a5fa?style=flat-square&logo=react&logoColor=61dafb&labelColor=04070f" alt="TanStack Start and React 19" />
+<img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white&labelColor=04070f" alt="TypeScript" />
+<img src="https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?style=flat-square&logo=tailwindcss&logoColor=white&labelColor=04070f" alt="Tailwind CSS 4" />
+<img src="https://img.shields.io/badge/Database-Cloudflare%20D1-f6821f?style=flat-square&logo=cloudflare&logoColor=white&labelColor=04070f" alt="Cloudflare D1" />
+<img src="https://img.shields.io/badge/Tests-259%20passing-10b981?style=flat-square&logo=vitest&logoColor=white&labelColor=04070f" alt="259 tests passing" />
+<img src="https://img.shields.io/badge/Schema-v3-8b5cf6?style=flat-square&labelColor=04070f" alt="Schema version 3" />
+<img src="https://img.shields.io/badge/License-Proprietary-64748b?style=flat-square&labelColor=04070f" alt="Proprietary license" />
 
-<sub><b>Public site, proprietary source.</b> <a href="https://lambda-prep.pages.dev">lambda-prep.pages.dev</a> is the product; this repository is the code behind it. The README is the summary — every subsystem has a page in the <a href="https://github.com/Jivaansh-Yadav/lambda-prep/wiki">wiki</a>, and the wiki source is versioned in <code>wiki/</code>.</sub>
+<br />
+
+<p>
+  <a href="#features">Features</a> &middot;
+  <a href="#routes">Routes</a> &middot;
+  <a href="#catalogue-snapshot">Catalogue</a> &middot;
+  <a href="#data-pipeline">Pipeline</a> &middot;
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#deployment">Deployment</a> &middot;
+  <a href="#documentation">Wiki</a>
+</p>
+
+<sub><b>Public site, proprietary source.</b> Every subsystem has an in-depth reference inside the <a href="https://github.com/Jivaansh-Yadav/lambda-prep/wiki">wiki</a> (versioned in <code>wiki/</code>).</sub>
 
 </div>
 
 ---
 
-## What it is
+## Overview
 
-Lambda Prep is a study-resource portal for **ICSE 9, ICSE 10, ISC 11 and ISC 12**. Each class carries two separate catalogues — **CISCE** (what the board publishes) and **Community** (what students contribute) — on one shared Drive root. Chapter video lessons live on the separate **Doxxmarks** site, which every "Open Doxxmarks" link opens with `utm_source=lambda-prep` and `utm_medium=lp` (site chrome) or `utm_medium=class-hub` (class pages) so its traffic can be traced back to the exact entry point.
+**Lambda Prep** is an edge-rendered study-resource portal built for **ICSE 9, ICSE 10, ISC 11, and ISC 12** students. Each class organizes two independent catalogues — **CISCE** (official board papers & circulars) and **Community** (student-contributed notes, worksheets & past papers) — crawled automatically from a single Google Drive root and served cleanly through **Cloudflare Pages** and **Cloudflare D1**.
 
-Every file has a rating, a view count, a download count and a share action that persist across sessions. The landing page ranks **Editor's Choice** from those ratings rather than a hand-written list, so the top of the homepage follows what students actually open.
-
-Content is not uploaded by hand. A **GitHub Actions run** (dispatched from the admin panel) re-crawls Google Drive, rebuilds every JSON dataset, and commits the result. The admin panel can trigger the same run and shows it progressing **category by category** while it happens.
+Chapter video lessons live on the companion **Doxxmarks** site; every hand-off link carries tagged UTMs (`utm_source=lambda-prep`, `utm_medium=lp|class-hub`) and logs session exits in D1 so traffic attribution remains auditable end to end.
 
 ---
 
-## The routes
+## Catalogue Snapshot
 
-| Route | What it does |
-| --- | --- |
-| `/` | Landing page: four class cards, Editor's Choice, per-class counts |
-| `/classes/$classId` | One class, its two catalogues, subjects in Featured-first then A–Z order |
-| `/resources` | Browse surface; `/resources/cisce` and `/resources/community` scope it |
-| `/contribute` | Student submission form, plus contact and comment server functions |
-| `/admin` | Passcode-gated dashboard: analytics, dataset pipeline, moderation |
-| `/sitemap.xml` | Real route; a hand-kept entry table (path, priority, `lastmod`), `<loc>` built from `SITE_URL` |
-| `/drive` | 302 → the public Google Drive root |
-| `/github` | 302 → this repository |
+> Auto-generated from `src/data/resource-counts.json` by `scripts/count-resources.py` (**6,921 files** total):
 
----
-
-## What is inside
-
-- **Editor's Choice** — computed from per-file ratings; no curation list to rot.
-- **Four engagement counters** — ratings, views, downloads, shares, each with its own server function so a noisy counter cannot slow a rating down.
-- **Virtualised grids** — `@tanstack/react-virtual`; a group can hold hundreds of files.
-- **Fuzzy search** — Fuse.js, indexed per class rather than platform-wide.
-- **Real media playback** — `@videojs/react` with an HLS source; lectures play in place.
-- **Doxxmarks hand-off** — every lesson link leaves the app for `doxxmarks.pages.dev` with the active board, class and subject in the query string, tagged with UTMs; each click is logged to `outbound_clicks` and summarised in the admin panel.
-- **Trending strip** — the five most-opened files in a subject, above its grid, filled by widening the window from today out to a week.
-- **Passcode admin** — analytics on a 24h/7d/14d/30d/all-time/custom-date selector (24h by default) with sortable tables, resource activity on the same selector, a live pipeline tracker, Drive folder attachment, contribution and message moderation. Every section card's caveats sit behind its own ⓘ button, so the panels show data rather than prose.
-- **Sortable activity lists** — ratings, views, shares and comments open on their timestamp, newest first, and every header toggles direction; a row with no timestamp sinks instead of pretending to be the epoch.
-- **One clock** — chart axes, tooltips, table cells and the Drive file list all print IST from a single module (`time-labels.ts`), so two admins reading the same row see the same minute.
-- **Scan codes** — the share popup draws a QR for the exact link it copies: rounded modules, the brand gradient, the λ mark knocked out of the centre, and a bundled encoder (`qr-code.ts`) rather than a QR dependency.
-- **Bilingual UI** — one i18n module (`en-US`, `zh-CN`); no hardcoded strings in components.
-- **Short links** — `/drive` and `/github`, handled both at the edge (`_redirects`) and in the SSR entry.
-- **Docked footer** — pinned to the viewport bottom and out of the document flow, revealed on the last screen; the page never loses a strip of the viewport and the footer never jumps between a short page and a long one.
+| Class | Board | CISCE | Community | Total |
+| :--- | :---: | ---: | ---: | ---: |
+| **Class 9** (`icse-9`) | ICSE | 27 | 10 | **37** |
+| **Class 10** (`icse-10`) | ICSE | 370 | 5,245 | **5,615** |
+| **Class 11** (`isc-11`) | ISC | 42 | 43 | **85** |
+| **Class 12** (`isc-12`) | ISC | 390 | 794 | **1,184** |
+| **Grand Total** | | **829** | **6,092** | **6,921** |
 
 ---
 
-## The pipeline
+## Features
 
-`.github/workflows/update-resources.yml` runs every Monday on a cron and on demand from the admin panel. Every step name carries a `[Category]` tag, which is what turns a flat Actions log into the grouped progress view inside the dashboard.
+### For Students
 
+- **Dedicated Bookmarks Hub (`/bookmarks`)** — Zero-account bookmarks manager accessible from the header icon button (with live count badge) and the **My bookmarks** button in *Continue studying*. Organize files under custom labels, search across everything, edit labels inline with multi-select checkmarks, rename/delete labels, and import/export via URL hash links or JSON backups.
+- **Persistent Dual-Layer Storage** — Bookmarks mirror between versioned `localStorage` and **IndexedDB** (`lambda-prep-study-db`), automatically re-verify `navigator.storage.persisted()` and `permissions` on load/focus/visibility change, display live `localStorage` / `IndexedDB` health with a manual sync button, and offer one-click persistent-storage requests.
+- **Zero-Backend Share Links** — Share one label (`#study-list=...`) or every label (`#bookmarks=...`) with a built-in **Copy** button. Payloads are URL-safe base64 JSON in the URL hash — nothing touches the server, and recipients merge a copy directly into their own browser.
+- **Streamlined Resource Bookmark Picker** — Clicking the bookmark button inside any resource viewer opens a focused multi-select label checklist with checkmarks and an inline **Add label** input.
+- **Continue Studying Strip** — Keeps a local, zero-account strip of recently viewed PDFs (with last page tracking) on Home and Class Hubs.
+- **Exam Timetables & Countdown Planner (`/timetables`)** — Live days-left countdown tied into ICSE 2027 & ISC 2027 exam schedules with quick links to subject resources.
+- **Inline “Report an issue”** — Flag broken links, wrong papers, typos, or missing pages right from the resource viewer with the Drive file ID pre-attached; reports land straight in the Admin **Reports** inbox.
+- **Fast Search & Virtualised Viewing** — Global Fuse.js filename search (`/resources`), virtualised grids (`@tanstack/react-virtual`), dark-mode PDF invert toggle, fullscreen reader, ratings, views, shares, comments, trending strips, brand-styled QR codes, and bilingual UI (`en-US`, `zh-CN`).
+
+### For Admin (`/admin`)
+
+- **Passcode-Gated Workspace** — Verified server-side via `requirePasscode()` and HttpOnly session cookie (`noindex, nofollow`).
+- **Executive Overview + Reports Card** — Hero trend curve, 5 KPI tiles with **period-over-period deltas**, live **anomaly & alert highlights** (bounce spikes, traffic dips, open reports, D1 write usage, schema drift), most-studied files, audience snapshot, latest commit card, and a dedicated **Reports** card showing recent file reports.
+- **Deep Analytics (`Summary` & `Detailed`)** — Combines Cloudflare Edge GraphQL, Cloudflare Web Analytics (RUM), D1 engagement rollups, campaign attribution, Doxxmarks exits, and **Class × Subject** breakdown charts/tables/matrix.
+- **Granular Time Ranges** — `24h` (default), `today`, `7d`, `14d`, `30d`, `90d`, `365d`, `all`, plus a **More** submenu with `30m`, `1h`, `6h`, `12h`, and **Custom range…**. Rolling `24h`/sub-day windows read true hourly D1 buckets while `today` stays strictly pinned to `00:00 IST`.
+- **Smart Backoff Engagement Tracker** — Delta flushes + send-on-leave beacon paired with adaptive active checkpoints (`15s → 45s → 60s → 120s`, only while visible and active) for accurate reading time inside Cloudflare D1's free write tier.
+- **Complete Client-Side Exports (PDF / Markdown / CSV)** — Branded PDF reports with the Lambda Prep SVG logo, cover KPI summary, dynamic 2-column index with real page numbers, native vector bar charts, every sorting expanded in full, export timestamp, and `Page X of Y` footers.
+- **Command Palette (`Cmd/Ctrl + K`) & Keyboard Shortcuts** — Jump straight to tabs, timeframes, folders, or search; use `/`, `Esc`, and arrow keys inside tables and review queues.
+- **Pipeline Tracker, Diff Viewer & Schema Guard** — Trigger and monitor GitHub Actions step-by-step by `[Category]`, inspect added/renamed/removed files between runs, and get automatic alerts when D1 lags behind expected schema version (`v3`).
+- **Single Clock (IST)** — Every axis tick, tooltip, table cell, and timestamp runs through `src/lib/time-labels.ts` (`Asia/Kolkata`).
+
+---
+
+## Routes
+
+| Route | Purpose |
+| :--- | :--- |
+| `/` | Landing page — hero, metrics strip, Continue studying, class cards, FAQ |
+| `/classes/$classId` | Class hub (`icse-9`, `icse-10`, `isc-11`, `isc-12`), stream tabs, exam countdown badge |
+| `/classes/$classId/$subjectSlug` | Subject hub — folder grid, trending strip, ratings, deep-linked previews |
+| `/resources` | Global Fuse.js filename search with facets and mobile filter sheet |
+| `/resources/cisce` · `/resources/community` | Source-scoped browsers sharing one viewer & bookmarking UI |
+| `/bookmarks` | Dedicated bookmarks & labels hub (manage, search, share, copy, backup, import) |
+| `/timetables` · `/timetables/$examSlug` | Exam schedules & countdown planners (`icse-2027`, `isc-2027`) |
+| `/contribute` | Student submission form (Drive link or direct upload) |
+| `/admin` | Passcode-gated dashboard (`overview`, `analytics`, `stats`, `manage`, `contributions`, `messages`, `issues`/Reports) |
+| `/sitemap.xml` | Dynamic XML sitemap built from `SITE_URL` |
+| `/drive` · `/github` | `302` short redirects handled at both edge (`_redirects`) and SSR |
+
+---
+
+## Data Pipeline
+
+`.github/workflows/update-resources.yml` runs every **Monday at 03:23 UTC** and on demand from `/admin`. Every step name carries a `[Category]` tag so the Admin Panel renders live per-category progress.
+
+```text
+[Setup]     checkout · Node 20 · Python 3.11 · fetch Drive creds from D1 (drive_integration)
+[Crawl]     generate-drive-json.js       → output/<class>/{cisce,community}.json
+[Datasets]  transform-resources.py       → src/data/resources-*.json
+            split-resources-dataset.py   → per-subject shards
+            sort-manifest-subjects.py    → Featured first, then A–Z
+            count-resources.py           → src/data/resource-counts.json
+[Commit]    remove creds · diff summary · commit + push (triggers Cloudflare Pages deploy)
 ```
-[Setup]         checkout · node · python · Drive credentials · crawl deps
-[Crawl]         generate-drive-json.js        → output/<class>/{cisce,community}.json
-[Datasets]      transform-resources.py        → src/data/resources-*.json
-                split-resources-dataset.py    → sharded datasets per subject
-                sort-manifest-subjects.py     → Featured first, then A–Z
-                count-resources.py            → resource-counts.json
-[Commit]        drop credentials · diff summary · commit + push
-```
 
-Fail-fast by design: a failed crawl aborts before anything is transformed, so a dataset is never half-updated. A `concurrency` group stops two runs racing the same files, and a 30-minute job timeout stops a hung crawl burning the default six hours.
-
-The dataset is entirely Drive-derived: `scripts/drive-crawl/generate-drive-json.js` walks the Drive root, `transform-resources.py` turns that into the shipped JSON. Nothing outside Drive feeds it.
+Fail-fast by design, protected by a `concurrency` group (`update-resource-datasets`) and a 30-minute timeout.
 
 ---
 
-## Stack
+## Tech Stack
 
-TanStack Start · React 19 · Vite 8 · Tailwind CSS 4 · `@neondatabase/serverless` over Neon Postgres · Nitro (Cloudflare target) · Vitest · Node + Python for the pipeline.
+| Layer | Technology |
+| :--- | :--- |
+| **Framework** | TanStack Start · TanStack Router · React 19 · TypeScript 5.8 |
+| **Build & Edge** | Vite 8 · Nitro (`cloudflare-pages` / `cloudflare-module`) · Cloudflare Pages |
+| **Database** | Cloudflare D1 (SQLite) via request-scoped `AsyncLocalStorage` (`env.DB`) |
+| **Styling & UI** | Tailwind CSS 4 · Radix UI primitives · Lucide icons · Recharts |
+| **Search & Lists** | Fuse.js · `@tanstack/react-virtual` · `cmdk` |
+| **Exports & Media** | `jspdf` + `jspdf-autotable` · `@videojs/react` (HLS) · bundled QR encoder |
+| **Quality** | Vitest (38 suites, 259 tests) · ESLint · Prettier |
 
 ---
 
-## Project structure
+## Project Structure
 
-```
+```text
 lambda-prep/
-├── src/routes/                 # index · classes.$classId · resources[.cisce|.community]
-│                               # contribute · admin · sitemap[.]xml
-├── src/lib/                    # db · brand · i18n · redirects · workflow-progress
-│                               # time-labels (IST formatters) · table-sort
-│                               # qr-code + qr-art (share popup scan codes)
-│                               # *-server.ts: admin, drive, github, ratings, views…
-├── src/data/                   # resources-*.json · manifests · resource-counts.json
-├── scripts/
-│   ├── generate-all-resources.js     # local 5-step orchestrator
-│   ├── drive-crawl/                  # Drive crawler
-│   ├── transform-resources.py
-│   ├── split-resources-dataset.py
-│   ├── sort-manifest-subjects.py
-│   └── count-resources.py
-├── public/                     # _headers · _redirects · og · robots.txt
-└── .github/workflows/          # update-resources.yml
+├── schema.sql                       # Complete Cloudflare D1 DDL (schema v3, 26 tables)
+├── wrangler.toml                    # Cloudflare Pages + D1 binding (lambda-prep-db)
+├── src/
+│   ├── server.ts                    # SSR entry, short links, CSP & security headers
+│   ├── routes/                      # index · bookmarks · classes.* · resources.*
+│   │                                # timetables.* · contribute · admin · sitemap[.]xml
+│   ├── components/lambda-prep/      # Shell, resource viewer, label picker, report modal
+│   │   └── admin-analytics/         # Overview, Deep Analytics, Class×Subject, Command Palette
+│   ├── lib/                         # db (D1) · study-storage (LS + IDB) · bookmarks-server
+│   │                                # admin-export (PDF/MD/CSV) · engagement-* · schema-version
+│   │                                # analytics-merge · analytics-breakdown · time-labels (IST)
+│   └── data/                        # Generated JSON catalogues, manifests & resource-counts.json
+├── scripts/                         # Drive crawler, transforms, shard splitter, count generator
+├── public/                          # _headers · _redirects · robots.txt · OG assets
+├── wiki/                            # Versioned source of the GitHub wiki
+└── .github/workflows/               # update-resources.yml
 ```
 
 ---
 
-## Run it
+## Quick Start
 
 ```bash
 git clone https://github.com/Jivaansh-Yadav/lambda-prep.git
 cd lambda-prep
-bun install
-bun run dev      # vite dev on :3000
-bun run test     # vitest
-bun run lint     # eslint (correctness)
-bun run format   # prettier (layout, opt-in)
+npm install            # or: bun install
+npm run dev            # Vite dev server on http://localhost:3000
+npm run test           # Vitest (38 test files, 259 tests)
+npm run lint           # ESLint correctness check
+npm run format         # Prettier formatting (opt-in)
 ```
 
-Needs `DATABASE_URL` (Neon) for counters, ratings and admin, plus `ADMIN_PASSCODE` to open `/admin` at all. Without them the catalogue still renders — counters and admin actions report "not configured" instead of crashing.
+### Database & Environment Setup
 
-Cloudflare Web Analytics is on in production builds: `__root.tsx` injects the beacon with a built-in public site tag (`src/lib/cf-beacon.ts`). `VITE_CF_BEACON_TOKEN` overrides that tag, and `VITE_CF_BEACON_TOKEN=off` opts a build out — the setting a fork should use to stay out of this dataset. Development builds skip the beacon regardless, so local page views never land in the real site's numbers.
-
-Lint and format are deliberately separate tools. ESLint is for correctness (hook dependencies, unused directives, server-only imports) and is what CI can gate on; Prettier owns layout and is run by hand, so a reflowed line can never fail the lint step.
-
-## Deploy it
+Apply the full D1 schema (safe to re-run — uses `IF NOT EXISTS` and `ON CONFLICT`):
 
 ```bash
-bun run build:pages    # cloudflare-pages preset → dist/ (_worker.js + static assets)
+npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
 ```
 
-Cloudflare Pages: build command `bun run build:pages`, output directory `dist`, compatibility flag `nodejs_compat`. The plain `bun run build` stays on the `cloudflare-module` Workers target for other hosts.
+| Variable | Where | Purpose |
+| :--- | :--- | :--- |
+| `DB` (binding) | `wrangler.toml` / Pages | Cloudflare D1 binding (`lambda-prep-db`) |
+| `ADMIN_PASSCODE` | Pages secret | Gates `/admin` and all admin server functions |
+| `VITE_CF_BEACON_TOKEN` | Build env (optional) | Overrides Web Analytics tag (`off` disables in forks) |
+| `CLOUDFLARE_ACCOUNT_ID` | GitHub Actions secret | Used by pipeline to read `drive_integration` from D1 |
+| `CLOUDFLARE_D1_API_TOKEN` | GitHub Actions secret | Scoped D1 read token for `fetch-credentials.mjs` |
+| `CLOUDFLARE_D1_DATABASE_ID` | GitHub Actions secret (optional) | Auto-read from `wrangler.toml` when omitted |
+| `SERVICE_ACCOUNT` | GitHub Actions secret (optional) | Raw Google service-account fallback |
 
-Add `VITE_CF_BEACON_TOKEN` to the host's build environment only if the deployment should report to a *different* Web Analytics site than the default tag — a missing variable no longer means no beacon, because a silent beacon is invisible in the panel. Vite inlines `VITE_*` values at build time.
+Without a D1 binding, the public catalogue, search, bookmarks, and timetables continue to work smoothly; server counters and `/admin` degrade gracefully to a `"not configured"` state.
 
 ---
 
-<div align="center">
+## Deployment
+
+```bash
+npm run build:pages    # Outputs dist/ with _worker.js, static assets, _headers & _redirects
+```
+
+Cloudflare Pages settings:
+- **Build command:** `npm install && npm run build:pages`
+- **Output directory:** `dist`
+- **Node version:** `22` (pinned via `.nvmrc`)
+- **Compatibility flag:** `nodejs_compat`
+- **D1 binding:** `DB` → `lambda-prep-db`
+
+---
 
 ## Documentation
 
-<b>This README is the map. The wiki is the territory.</b> Pages live in the wiki and are versioned in <code>wiki/</code>; <code>scripts/push-wiki.sh</code> publishes them.
+The full subsystem documentation lives in the **[GitHub Wiki](https://github.com/Jivaansh-Yadav/lambda-prep/wiki)** and is versioned in `wiki/` (`scripts/push-wiki.sh` publishes updates).
 
-</div>
-
-| Wiki page | Covers |
-| --- | --- |
-| [Architecture](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Architecture) | Request path, SSR entry, routing, data loading, error handling |
-| [Resource-Pipeline](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Pipeline) | Every crawl/transform step, sharding rules, failure modes |
-| [Doxxmarks-and-Revision-Notes](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Doxxmarks-and-Revision-Notes) | Why the lesson catalogue lives on a separate site, and the UTM contract on every link |
-| [Admin-and-Analytics](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Admin-and-Analytics) | Passcode gate, KPIs, category-grouped run tracker |
-| [Database](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Database) | Tables, counter semantics, cache tables, degraded mode |
-| [Deployment](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Deployment) | Cloudflare Pages build, headers, env vars, DNS |
-| [SEO-and-Short-Links](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/SEO-and-Short-Links) | Canonical URL, sitemap route, OG images, `/drive` + `/github` |
-| [Operations-Runbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Operations-Runbook) | The weekly and on-demand refresh, what breaks and how to fix it |
-| [Contributing](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Contributing) | Local setup, conventions, test expectations |
+| Wiki Page | Covers |
+| :--- | :--- |
+| [Home](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Home) | System overview and how every subsystem fits together |
+| [Architecture](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Architecture) | SSR entry, routes, security headers, CSP, code-splitting |
+| [Bookmarks & Student QoL](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Bookmarks-and-Student-QoL) | `/bookmarks`, IndexedDB mirror, share links, Report an issue, Timetables |
+| [Resource Search](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Search) | `/resources` Fuse.js search syntax, facets, and mobile sheet |
+| [Resource Pipeline](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Pipeline) | Crawl/transform/shard workflow and CI guardrails |
+| [Doxxmarks & Revision Notes](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Doxxmarks-and-Revision-Notes) | Outbound hand-off, class translation, and UTM attribution |
+| [Admin & Analytics](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Admin-and-Analytics) | Overview, Reports card, Deep Analytics, PDF export, workflow tracker |
+| [Database](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Database) | Cloudflare D1 schema v3 (all 26 tables), rollups, migrations |
+| [Deployment](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Deployment) | Cloudflare Pages preset, D1 bindings, env vars, wrangler |
+| [SEO & Short Links](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/SEO-and-Short-Links) | Canonical URL, sitemap route, OG assets, `/drive` & `/github` |
+| [Operations Runbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Operations-Runbook) | Weekly/on-demand refresh, troubleshooting, D1 schema checks |
+| [Contributing](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Contributing) | Local setup, code style, testing conventions |
 
 ---
 
@@ -176,4 +233,4 @@ Add `VITE_CF_BEACON_TOKEN` to the host's build environment only if the deploymen
 
 </div>
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:04070f,55:101c33,100:3b82f6&height=110&section=footer&reversal=true" alt="" width="100%">
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:04070f,52:101c33,100:3b82f6&height=105&section=footer&reversal=true" alt="" width="100%">

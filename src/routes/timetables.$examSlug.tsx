@@ -254,6 +254,69 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
         </section>
       )}
 
+      {now && (
+        <section className="my-5 rounded-2xl border border-border bg-card p-5" aria-label="Exam countdown and study planner">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-foreground">Exam countdown &amp; study planner</h2>
+              <p className="text-xs text-muted-foreground">
+                Days remaining per upcoming subject — tap any linked subject to open top-rated past papers &amp; notes.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {timetable.entries
+              .map((entry) => {
+                const examMs = Date.parse(`${entry.isoDate}T00:00:00+05:30`);
+                const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                const daysLeft = Math.ceil((examMs - todayMs) / 86_400_000);
+                return { entry, daysLeft };
+              })
+              .filter((x) => x.daysLeft >= 0)
+              .slice(0, 6)
+              .map(({ entry, daysLeft }) => {
+                const allSubjects = entry.slots.flatMap((slot) => slot.subjects);
+                const primaryLinked = allSubjects.find((s) => Boolean(s.catalogueSubject)) ?? allSubjects[0];
+                const urgency =
+                  daysLeft <= 3
+                    ? 'border-[var(--rose-ink)]/35 bg-[var(--rose-soft)] text-[var(--rose-ink)]'
+                    : daysLeft <= 14
+                      ? 'border-[var(--amber-ink)]/35 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
+                      : 'border-primary/25 bg-[var(--blue-soft)] text-primary';
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-3.5 py-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-medium text-muted-foreground">
+                        {entry.dayLabel}, {entry.dateLabel}
+                      </p>
+                      {primaryLinked?.catalogueSubject ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSubject(primaryLinked.catalogueSubject!)}
+                          className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-left text-sm font-semibold text-foreground hover:text-primary"
+                        >
+                          <span className="truncate">{primaryLinked.label}</span>
+                          <ArrowUpRight size={13} className="shrink-0 text-primary" />
+                        </button>
+                      ) : (
+                        <p className="mt-0.5 truncate text-sm font-semibold text-foreground">
+                          {primaryLinked?.label ?? 'Exam'}
+                        </p>
+                      )}
+                    </div>
+                    <span className={`shrink-0 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${urgency}`}>
+                      {daysLeft === 0 ? 'Today' : daysLeft === 1 ? '1 day' : `${daysLeft}d`}
+                    </span>
+                  </div>
+                );
+              })}
+          </div>
+        </section>
+      )}
+
       <section className="timetable-schedule-section" aria-label="Examination schedule">
         <div className="timetable-toolbar">
           <div className="timetable-filter-tabs" role="group" aria-label="Filter schedule">

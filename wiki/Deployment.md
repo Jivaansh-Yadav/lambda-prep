@@ -37,31 +37,36 @@ The Pages build also emits `dist/_worker.js/wrangler.json`:
 | Root directory | *(repository root)* |
 | Node version | pinned in the repo by `.nvmrc` (`22`) — this is what the build image reads |
 | Build environment variable | `LAMBDA_PREP_BUILD_TARGET = pages` is *not needed* — the script sets it. Set it anyway if you switch the build command to a bare `vite build`. |
-| Compatibility flag | `nodejs_compat` (required: SSR + Neon driver) |
-| Environment variable (secret) | `DATABASE_URL` — Neon connection string, encrypted |
+| Compatibility flag | `nodejs_compat` (required for SSR + `AsyncLocalStorage` D1 request scoping) |
+| D1 binding | `DB` → `lambda-prep-db` (also declared in `wrangler.toml`) |
 
 Notes that have bitten before:
 
 - **Node ≥ 22.12.** Vite 8 declares `^20.19.0 || >=22.12.0`; `.nvmrc` pins `22` so the build never depends on whatever the image happens to default to.
 - **`nodejs_compat` is not optional.** Without it the worker fails at import time with a node-builtin error and Pages shows a 500 on every route with no useful log line.
 - **Output directory is `dist`, not `.output`.** The Pages preset writes to `dist`; pointing the project at `.output` produces a “no `_worker.js`” error.
+- **Apply `schema.sql` to D1 after schema bumps.** The Admin Panel checks `schema_version` (`v3` currently) and displays an alert if tables are missing:
+  ```bash
+  npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
+  ```
 - **`public/_headers` and `public/_redirects` are copied into `dist` by Nitro**, then Pages applies them at the edge. Nitro also appends a fallback rule to `_headers` for unmatched routes.
-- **Do not add Netlify's `!` force syntax to `_redirects`.** Cloudflare Pages does not understand a trailing `!`; it ends up parsed as part of the path or as a malformed status and the rule silently never matches. Plain `302` is correct here.
+- **Do not add Netlify's `!` force syntax to `_redirects`.** Cloudflare Pages does not understand a trailing `!`; plain `302` is correct here.
 - **Bun is not available in the Pages build image.** Install with `npm`; `bun.lock` is for local development, and npm resolves the same versions from `package.json`.
 
-## Environment variables
+## Environment variables & bindings
 
 | Name | Where | Required | Purpose |
-| --- | --- | --- | --- |
-| `DATABASE_URL` | Pages env (secret) | for counters/admin | Neon Postgres |
+| :--- | :--- | :--- | :--- |
+| `DB` | Pages D1 binding (`wrangler.toml`) | for counters/admin/reports | Cloudflare D1 database (`lambda-prep-db`) |
 | `ADMIN_PASSCODE` | Pages env (secret) | for `/admin` | The gate's passcode — unset means every admin server function rejects every attempt |
-| `DATABASE_URL` | GitHub Actions secret | next manual run | The only credential the workflow holds: the Drive service-account key is read from Neon with it |
-| `SERVICE_ACCOUNT` | GitHub Actions secret | optional | Raw key JSON, only a fallback when the runner has no database access |
-| `NODE_VERSION` | Pages env | no | overrides `.nvmrc` when you need a different Node for one build |
+| `CLOUDFLARE_ACCOUNT_ID` | GitHub Actions secret | for dataset pipeline | Used by `fetch-credentials.mjs` to read `drive_integration` from D1 |
+| `CLOUDFLARE_D1_API_TOKEN` | GitHub Actions secret | for dataset pipeline | Scoped D1 read token |
+| `CLOUDFLARE_D1_DATABASE_ID` | GitHub Actions secret | optional | Auto-read from `wrangler.toml` if omitted |
+| `SERVICE_ACCOUNT` | GitHub Actions secret | optional | Raw key JSON fallback when runner has no D1 access |
+| `VITE_CF_BEACON_TOKEN` | Build env | optional | Overrides the built-in Web Analytics tag (`off` disables in forks) |
+| `NODE_VERSION` | Pages env | no | Overrides `.nvmrc` when you need a different Node for one build |
 
-The dashboard wizard that creates a Git-connected project only accepts **plaintext** pairs; encrypted values are added afterwards in **Settings → Environment variables** (choose **Encrypt**), and the deployment has to be retried because variables are baked in at deploy time. The REST API does accept secrets at creation — `deployment_configs.production.env_vars: { DATABASE_URL: { type: "secret_text", value: "…" } }` — if the project is ever recreated from a script.
-
-No other secret is read from `process.env`. Drive, GitHub and Cloudflare credentials (including the Cloudflare RUM API token) are rows in the database, seeded by hand in the Neon SQL editor and only ever read by `/admin` — deliberate: rotating them is a SQL update, not a redeploy.
+No other secret is read from `process.env`. Drive, GitHub, and Cloudflare credentials are stored as single rows (`id = 1`) in D1 so rotating them is a SQL update rather than a redeploy.
 
 **Never** put a credential in a `VITE_*` variable. Those are compiled into the client bundle.
 

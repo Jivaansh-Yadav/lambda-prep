@@ -1,16 +1,13 @@
 import {
-  Activity,
   ArrowRight,
   ArrowUpRight,
   BookOpen,
   Clock,
   Eye,
-  FolderOpen,
+  Flag,
   Gauge,
   Globe2,
-  HeartHandshake,
   Loader2,
-  Mail,
   Smartphone,
   Star,
   TrendingUp,
@@ -42,11 +39,24 @@ import type {
 import { mergeDeepAnalytics } from '@/lib/analytics-merge';
 import { formatDurationMs } from '@/lib/engagement-metrics';
 import type { AdminSiteEngagementResult } from '@/lib/engagement-server';
-import { formatBucketTooltip, formatDayLabel, formatHourLabel } from '@/lib/time-labels';
-import { ADMIN_TONE_STYLES, AdminChartTooltip, AdminPanel, type AdminTone } from './admin-ui';
+import type { SchemaStatus } from '@/lib/schema-version';
+import {
+  RESOURCE_ISSUE_TYPE_LABELS,
+  type ResourceIssueRow,
+} from '@/lib/resource-issues-server';
+import { formatBucketTooltip, formatDayLabel, formatHourLabel, formatMomentLabel } from '@/lib/time-labels';
+import {
+  ADMIN_TONE_STYLES,
+  AdminChartTooltip,
+  AdminPanel,
+  type AdminTone,
+  type AnomalyAlert,
+  AnomalyAlertsStrip,
+  PeriodDeltaBadge,
+} from './admin-ui';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
 
-type OverviewDestination = 'analytics' | 'stats' | 'manage' | 'contributions' | 'messages';
+type OverviewDestination = 'analytics' | 'stats' | 'manage' | 'contributions' | 'messages' | 'issues';
 
 const DEVICE_COLORS: Record<string, string> = {
   mobile: '#3b66f5',
@@ -62,6 +72,9 @@ const OverviewKpiCard = memo(function OverviewKpiCard({
   sublabel,
   icon,
   tone,
+  delta,
+  deltaUnit = '%',
+  deltaInvert = false,
   infoTitle,
   infoBody,
   onClick,
@@ -71,6 +84,9 @@ const OverviewKpiCard = memo(function OverviewKpiCard({
   sublabel: string;
   icon: ReactNode;
   tone: AdminTone;
+  delta?: number | null;
+  deltaUnit?: '%' | 'pt';
+  deltaInvert?: boolean;
   infoTitle: string;
   infoBody: ReactNode;
   onClick?: () => void;
@@ -89,8 +105,11 @@ const OverviewKpiCard = memo(function OverviewKpiCard({
         </div>
         <AdminCardInfo title={infoTitle}>{infoBody}</AdminCardInfo>
       </div>
-      <div className="mt-4 font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
-        {value}
+      <div className="mt-4 flex flex-wrap items-baseline gap-2">
+        <span className="font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
+          {value}
+        </span>
+        <PeriodDeltaBadge value={delta} unit={deltaUnit} invertColors={deltaInvert} />
       </div>
       <p className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span className="truncate">{sublabel}</span>
@@ -140,6 +159,9 @@ export const AdminOverview = memo(function AdminOverview({
   resourceStats,
   loading,
   latestCommitSlot,
+  schemaStatus,
+  openIssuesCount = 0,
+  recentReports = [],
   onNavigate,
 }: {
   rangeLabel: string;
@@ -149,6 +171,9 @@ export const AdminOverview = memo(function AdminOverview({
   resourceStats: AdminResourceStatsResult | null;
   loading: boolean;
   latestCommitSlot: ReactNode;
+  schemaStatus?: SchemaStatus | null;
+  openIssuesCount?: number;
+  recentReports?: ResourceIssueRow[];
   onNavigate: (section: OverviewDestination) => void;
 }) {
   const merged = useMemo(
@@ -227,63 +252,71 @@ export const AdminOverview = memo(function AdminOverview({
   const topCountries = useMemo(() => merged.countries.slice(0, 5), [merged.countries]);
   const maxCountry = Math.max(1, ...topCountries.map((c) => c.primaryCount));
 
-  const { summary } = merged;
+  const { summary, deltas } = merged;
 
-  const quickLinks: Array<{
-    key: OverviewDestination;
-    title: string;
-    desc: string;
-    stat: string;
-    icon: ReactNode;
-    tone: AdminTone;
-    shortcut: string;
-  }> = [
-    {
-      key: 'analytics',
-      title: 'Deep analytics',
-      desc: 'Traffic flow, audience mix, top pages & searches',
-      stat: summary.pageViews > 0 ? `${summary.pageViews.toLocaleString()} views` : 'Open reports',
-      icon: <Activity size={20} />,
-      tone: 'violet',
-      shortcut: '2',
-    },
-    {
-      key: 'stats',
-      title: 'Resource stats',
-      desc: 'Study time, views, ratings, comments & shares',
-      stat: totalResourceViews > 0 ? `${totalResourceViews.toLocaleString()} opens` : 'Open stats',
-      icon: <Star size={20} />,
-      tone: 'amber',
-      shortcut: '3',
-    },
-    {
-      key: 'manage',
-      title: 'Manage resources',
-      desc: 'Drive files, uploads & dataset sync workflow',
-      stat: 'Library & sync',
-      icon: <FolderOpen size={20} />,
-      tone: 'emerald',
-      shortcut: '4',
-    },
-    {
-      key: 'contributions',
-      title: 'Contributions',
-      desc: 'Review and approve student submissions',
-      stat: 'Review queue',
-      icon: <HeartHandshake size={20} />,
-      tone: 'rose',
-      shortcut: '5',
-    },
-    {
-      key: 'messages',
-      title: 'Contact messages',
-      desc: 'Read and respond to incoming feedback',
-      stat: 'Inbox',
-      icon: <Mail size={20} />,
-      tone: 'sky',
-      shortcut: '6',
-    },
-  ];
+  const anomalyAlerts = useMemo<AnomalyAlert[]>(() => {
+    const list: AnomalyAlert[] = [];
+    if (schemaStatus && !schemaStatus.upToDate) {
+      const missingText =
+        schemaStatus.missingTables.length > 0
+          ? ` Missing tables: ${schemaStatus.missingTables.join(', ')}.`
+          : '';
+      list.push({
+        id: 'schema-drift',
+        severity: 'critical',
+        title: `D1 schema out of date (v${schemaStatus.currentVersion ?? 1} vs expected v${schemaStatus.expectedVersion})`,
+        detail: `Apply the latest schema.sql to enable hourly engagement rollups and issue reports.${missingText}`,
+      });
+    }
+    if (openIssuesCount > 0) {
+      list.push({
+        id: 'open-issues',
+        severity: 'warn',
+        title: `${openIssuesCount} open file ${openIssuesCount === 1 ? 'report' : 'reports'}`,
+        detail: 'Students flagged broken links, typos, or wrong papers waiting for review.',
+        actionLabel: 'Open Reports',
+        onAction: () => onNavigate('issues'),
+      });
+    }
+    if (summary.bounceRatePct !== null && summary.bounceRatePct >= 60) {
+      list.push({
+        id: 'high-bounce',
+        severity: summary.bounceRatePct >= 75 ? 'critical' : 'warn',
+        title: `Elevated bounce rate (${summary.bounceRatePct.toFixed(1)}%)`,
+        detail: 'A high share of single-page visits may indicate confusing landing paths or slow previews.',
+        actionLabel: 'Inspect pages',
+        onAction: () => onNavigate('analytics'),
+      });
+    } else if (deltas.bounceRatePts !== null && deltas.bounceRatePts >= 10) {
+      list.push({
+        id: 'bounce-spike',
+        severity: 'warn',
+        title: `Bounce rate jumped +${deltas.bounceRatePts.toFixed(1)}pt vs prior window`,
+        detail: 'Check top entry pages to see which route saw more immediate exits.',
+        actionLabel: 'Open analytics',
+        onAction: () => onNavigate('analytics'),
+      });
+    }
+    if (deltas.viewsPct !== null && deltas.viewsPct <= -25) {
+      list.push({
+        id: 'traffic-drop',
+        severity: deltas.viewsPct <= -45 ? 'critical' : 'warn',
+        title: `Traffic dipped ${deltas.viewsPct.toFixed(0)}% vs previous period`,
+        detail: 'Compare D1, RUM, and Edge side by side to confirm whether it is seasonal or tracking-related.',
+        actionLabel: 'Compare sources',
+        onAction: () => onNavigate('analytics'),
+      });
+    }
+    if (summary.todayWritesEstimate >= 60_000) {
+      list.push({
+        id: 'd1-writes',
+        severity: summary.todayWritesEstimate >= 80_000 ? 'critical' : 'warn',
+        title: `D1 write usage high (~${summary.todayWritesEstimate.toLocaleString()} / 100,000 today)`,
+        detail: 'Checkpoint backoff protects your free tier, but keep an eye on peak traffic days.',
+      });
+    }
+    return list;
+  }, [schemaStatus, openIssuesCount, summary.bounceRatePct, summary.todayWritesEstimate, deltas.bounceRatePts, deltas.viewsPct, onNavigate]);
 
   return (
     <div className="space-y-6">
@@ -366,6 +399,7 @@ export const AdminOverview = memo(function AdminOverview({
                       <stop offset="100%" stopColor="#228b5d" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
+                  <XAxis dataKey="key" hide />
                   <Tooltip
                     content={
                       <AdminChartTooltip
@@ -410,6 +444,9 @@ export const AdminOverview = memo(function AdminOverview({
         </div>
       </section>
 
+      {/* Live anomalies & alert highlights */}
+      <AnomalyAlertsStrip alerts={anomalyAlerts} />
+
       {/* Vibrant 5-KPI Strip — clean, jargon-free executive metrics */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <OverviewKpiCard
@@ -422,6 +459,7 @@ export const AdminOverview = memo(function AdminOverview({
           }
           icon={<TrendingUp size={20} />}
           tone="indigo"
+          delta={deltas.viewsPct}
           onClick={() => onNavigate('analytics')}
           infoTitle="Total views"
           infoBody={
@@ -440,6 +478,7 @@ export const AdminOverview = memo(function AdminOverview({
           }
           icon={<Users size={20} />}
           tone="violet"
+          delta={deltas.sessionsPct}
           onClick={() => onNavigate('analytics')}
           infoTitle="Sessions"
           infoBody={
@@ -458,6 +497,7 @@ export const AdminOverview = memo(function AdminOverview({
           }
           icon={<Clock size={20} />}
           tone="amber"
+          delta={deltas.avgActivePct}
           infoTitle="Average reading time"
           infoBody={
             <AdminInfoNote lead="Only counts active, visible time spent reading.">
@@ -495,6 +535,9 @@ export const AdminOverview = memo(function AdminOverview({
           }
           icon={<Gauge size={20} />}
           tone="rose"
+          delta={deltas.bounceRatePts}
+          deltaUnit="pt"
+          deltaInvert
           infoTitle="Bounce rate"
           infoBody={
             <AdminInfoNote lead="Percentage of sessions that left after viewing one page.">
@@ -515,6 +558,11 @@ export const AdminOverview = memo(function AdminOverview({
               <p className="mt-1 text-sm text-muted-foreground">
                 Smooth view volume paired with sessions and average reading pace — {rangeLabel}
               </p>
+              {merged.bucket === 'hour' && !merged.hasHourlyEngagement && (
+                <p className="mt-1 text-xs text-[var(--amber-ink)]">
+                  Hourly D1 sessions &amp; read-time curves populate once schema.sql v2 (site_hourly_stats) is applied.
+                </p>
+              )}
             </div>
             <AdminCardInfo title="Traffic & reading rhythm">
               <AdminInfoNote lead="Unified view of visitor momentum and depth.">
@@ -824,56 +872,79 @@ export const AdminOverview = memo(function AdminOverview({
         <div className="flex flex-col">{latestCommitSlot}</div>
       </div>
 
-      {/* Quick workspace cards with keyboard shortcut hints */}
-      <div>
-        <div className="mb-3 flex items-center justify-between gap-2 px-1">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Jump to workspace
-          </p>
-          <p className="hidden text-xs text-muted-foreground/80 sm:block">
-            Tip: press <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">1</kbd>–
-            <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">6</kbd> to switch views ·{' '}
-            <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">R</kbd> to refresh
-          </p>
+      {/* Reports summary card — latest student-flagged file reports */}
+      <AdminPanel tone="amber">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="flex items-center gap-2.5 text-base font-semibold text-foreground">
+            <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
+              <Flag size={17} />
+            </span>
+            Reports
+            {openIssuesCount > 0 && (
+              <span className="rounded-full border border-[var(--amber-ink)]/30 bg-[var(--amber-soft)] px-2 py-0.5 font-mono text-xs font-semibold text-[var(--amber-ink)]">
+                {openIssuesCount} open
+              </span>
+            )}
+          </h3>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate('issues')}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
+            >
+              Open Reports <ArrowRight size={15} />
+            </button>
+            <AdminCardInfo title="Reports">
+              <AdminInfoNote lead="Central inbox for student-flagged files.">
+                Shows recent reports for broken links, wrong papers, typos, or missing pages submitted from any resource preview.
+              </AdminInfoNote>
+            </AdminCardInfo>
+          </div>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          {quickLinks.map((item) => {
-            const styles = ADMIN_TONE_STYLES[item.tone];
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => onNavigate(item.key)}
-                className={`group flex flex-col items-start rounded-2xl border p-5 text-left transition-colors hover:bg-muted/35 ${styles.border} ${styles.hoverBorder} ${styles.surface}`}
-              >
-                <div className="flex w-full items-center justify-between">
-                  <span
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${styles.iconBg}`}
+
+        {recentReports.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-border bg-muted/25 px-4 py-6 text-center text-sm text-muted-foreground">
+            No file reports yet. When students flag a broken link, typo, or wrong paper, it appears here automatically.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border rounded-xl border border-border bg-background">
+            {recentReports.slice(0, 5).map((report) => {
+              const statusTone =
+                report.status === 'open'
+                  ? 'border-[var(--amber-ink)]/30 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
+                  : report.status === 'reviewing'
+                    ? 'border-primary/30 bg-[var(--blue-soft)] text-primary'
+                    : report.status === 'resolved'
+                      ? 'border-[var(--green-ink)]/30 bg-[var(--green-soft)] text-[var(--green-ink)]'
+                      : 'border-border bg-muted text-muted-foreground';
+              return (
+                <li key={report.id}>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('issues')}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40"
                   >
-                    {item.icon}
-                  </span>
-                  <kbd className="hidden rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
-                    {item.shortcut}
-                  </kbd>
-                </div>
-                <span className="mt-4 flex w-full items-center justify-between text-[15px] font-semibold text-foreground">
-                  {item.title}
-                  <ArrowRight
-                    size={16}
-                    className={`text-muted-foreground transition-colors group-hover:text-foreground`}
-                  />
-                </span>
-                <span className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                  {item.desc}
-                </span>
-                <span className={`mt-3 font-mono text-xs font-semibold ${styles.accentText}`}>
-                  {item.stat}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-foreground">
+                        {report.fileName}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {RESOURCE_ISSUE_TYPE_LABELS[report.issueType]}
+                        {report.classLabel ? ` · ${report.classLabel}` : ''}
+                        {' · '}
+                        {formatMomentLabel(report.createdAt)}
+                      </p>
+                    </div>
+                    <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${statusTone}`}>
+                      {report.status}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </AdminPanel>
     </div>
   );
 });

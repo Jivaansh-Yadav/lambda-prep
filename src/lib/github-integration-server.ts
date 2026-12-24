@@ -273,33 +273,50 @@ export type LatestCommit = {
 };
 
 /**
- * Fetches the most recent commit on the configured ref, for the admin
- * "Latest commit" card. Uses the same PAT already stored for workflow
- * dispatch — no separate credential needed.
+ * Fetches the most recent commits on the configured ref (newest first), for
+ * the admin "Latest deploy commits" card. Uses the same PAT already stored for
+ * workflow dispatch — no separate credential needed.
  */
-export async function getLatestCommit(config: GithubIntegrationConfig): Promise<LatestCommit> {
-  const url = `${GITHUB_API}/repos/${config.owner}/${config.repo}/commits/${config.ref}`;
+export async function getLatestCommits(
+  config: GithubIntegrationConfig,
+  limit = 3
+): Promise<LatestCommit[]> {
+  const perPage = Math.min(Math.max(Math.floor(limit), 1), 10);
+  const url =
+    `${GITHUB_API}/repos/${config.owner}/${config.repo}/commits` +
+    `?sha=${encodeURIComponent(config.ref)}&per_page=${perPage}`;
   const res = await githubGet(url, config.pat);
   if (!res.ok) {
     const bodyText = await res.text().catch(() => "<unreadable>");
-    throw new Error(`Could not fetch latest commit (HTTP ${res.status}): ${bodyText.slice(0, 300)}`);
+    throw new Error(`Could not fetch latest commits (HTTP ${res.status}): ${bodyText.slice(0, 300)}`);
   }
-  const json = (await res.json()) as {
+  const json = (await res.json()) as Array<{
     sha: string;
     html_url: string;
     commit: {
       message: string;
       author: { name: string; date: string };
     };
-  };
-  return {
-    sha: json.sha,
-    shortSha: json.sha.slice(0, 7),
-    message: json.commit.message.split("\n")[0] ?? json.commit.message,
-    authorName: json.commit.author.name,
-    authoredAt: json.commit.author.date,
-    htmlUrl: json.html_url,
-  };
+  }>;
+  return json.map((item) => ({
+    sha: item.sha,
+    shortSha: item.sha.slice(0, 7),
+    message: item.commit.message.split("\n")[0] ?? item.commit.message,
+    authorName: item.commit.author.name,
+    authoredAt: item.commit.author.date,
+    htmlUrl: item.html_url,
+  }));
+}
+
+/**
+ * Fetches the most recent commit on the configured ref.
+ */
+export async function getLatestCommit(config: GithubIntegrationConfig): Promise<LatestCommit> {
+  const commits = await getLatestCommits(config, 1);
+  if (!commits[0]) {
+    throw new Error("Could not fetch latest commit: repository returned no commits.");
+  }
+  return commits[0];
 }
 
 const RESOURCE_COUNTS_REPO_PATH = "src/data/resource-counts.json";

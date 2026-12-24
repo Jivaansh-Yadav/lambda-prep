@@ -267,3 +267,73 @@ CREATE INDEX IF NOT EXISTS site_daily_dimensions_day_type_views_idx
 
 CREATE INDEX IF NOT EXISTS search_daily_terms_day_searches_idx
   ON search_daily_terms (day, searches DESC);
+
+-- 7. Site-wide hourly engagement rollups (real hourly curves for 24h / sub-day views)
+CREATE TABLE IF NOT EXISTS site_hourly_stats (
+  hour TEXT PRIMARY KEY, -- UTC hour ISO 'YYYY-MM-DDTHH:00:00.000Z'
+  page_views INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  bounce_sessions INTEGER NOT NULL DEFAULT 0,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  resource_opens INTEGER NOT NULL DEFAULT 0,
+  searches INTEGER NOT NULL DEFAULT 0,
+  outbound_clicks INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- 8. Student-reported resource issues (separate table from contact messages)
+CREATE TABLE IF NOT EXISTS resource_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  class_label TEXT,
+  page_url TEXT,
+  issue_type TEXT NOT NULL CHECK (issue_type IN ('broken_link', 'wrong_paper', 'typo', 'missing_pages', 'other')),
+  details TEXT NOT NULL,
+  reporter_email TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'reviewing', 'resolved', 'dismissed')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS resource_issues_status_created_idx
+  ON resource_issues (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS resource_issues_file_id_idx
+  ON resource_issues (file_id);
+
+-- 9. Aggregate bookmark analytics (privacy-safe counters — no personal lists stored)
+CREATE TABLE IF NOT EXISTS resource_bookmarks (
+  file_id TEXT PRIMARY KEY,
+  save_count INTEGER NOT NULL DEFAULT 0,
+  unsave_count INTEGER NOT NULL DEFAULT 0,
+  last_bookmarked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS resource_bookmarks_save_count_idx
+  ON resource_bookmarks (save_count DESC);
+
+CREATE TABLE IF NOT EXISTS bookmark_daily_stats (
+  day TEXT PRIMARY KEY, -- 'YYYY-MM-DD' in IST
+  saves INTEGER NOT NULL DEFAULT 0,
+  unsaves INTEGER NOT NULL DEFAULT 0,
+  labels_created INTEGER NOT NULL DEFAULT 0,
+  share_links_created INTEGER NOT NULL DEFAULT 0,
+  imports INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- 10. Schema version guard so the Admin Panel warns when a deployment expects a migration
+CREATE TABLE IF NOT EXISTS schema_version (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  version INTEGER NOT NULL,
+  notes TEXT,
+  applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+INSERT INTO schema_version (id, version, notes, applied_at)
+VALUES (1, 3, 'Added resource_bookmarks and bookmark_daily_stats for aggregate bookmark analytics', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+ON CONFLICT (id) DO UPDATE SET
+  version = MAX(schema_version.version, excluded.version),
+  notes = excluded.notes,
+  applied_at = excluded.applied_at;

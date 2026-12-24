@@ -7,11 +7,11 @@ git clone https://github.com/Jivaansh-Yadav/lambda-prep.git
 cd lambda-prep
 bun install
 bun run dev        # http://localhost:3000
-bun run test       # vitest, 72 tests / 11 files
+bun run test       # vitest, 259 tests / 38 files
 bunx tsc --noEmit  # type check (the real gate)
 ```
 
-Optional: `DATABASE_URL` (Neon) in `.env` enables counters, ratings and `/admin`. Python 3.11 + Node 20 are needed only for the pipeline scripts.
+Optional: a local/remote Cloudflare D1 binding (`DB` → `lambda-prep-db` in `wrangler.toml`, initialized with `schema.sql`) enables counters, ratings, bookmark analytics, and `/admin`. Python 3.11 + Node 20 are needed only for the pipeline scripts.
 
 Pipeline, if you have Drive credentials at `scripts/drive-crawl/service-account.json`:
 
@@ -39,7 +39,7 @@ node scripts/generate-all-resources.js --skip-crawl   # rebuild datasets from la
 - Anything touching the database or a third party is a `createServerFn` in `src/lib/*-server.ts`.
 - Admin endpoints call `requirePasscode()` first, every time.
 - Public write endpoints get a rate limit and an existence check on the resource id (`ratings-server.ts` is the reference implementation).
-- Handle `sql === null` by returning `{ ok: false, reason: 'not configured' }`, never by throwing.
+- Handle `getDb() === null` by returning `{ ok: false, reason: 'not configured' }`, never by throwing.
 
 ### Time and tables
 - Every timestamp goes through `src/lib/time-labels.ts`. `toLocaleDateString` / `toLocaleTimeString` on a real moment is a bug: it renders in the *viewer's* zone, so two admins disagree about the same row. The site clock is IST (`SITE_TIMEZONE`), stated in the label, and hour ticks keep their `:30` offset because Cloudflare's buckets are UTC hours.
@@ -82,7 +82,7 @@ Current suites:
 
 Expectations:
 - Pure functions (categorisation, metadata lookup, URL parsing) must have tests — they are where silent regressions live.
-- Server functions with a database are tested manually against a Neon branch; do not assert on a live database in CI.
+- Server functions with a database are tested manually against a local or staging D1 database; do not assert on a live database in CI.
 - A bug fix ships with a test that fails before it.
 
 ## Formatting debt

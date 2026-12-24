@@ -34,6 +34,8 @@ export type EngagementBeaconPayload = {
   outboundClicks: number;
   /** Normalized search terms committed during this page visit. */
   searchTerms: string[];
+  /** True for lightweight time-only periodic checkpoint flushes (skips dimension writes). */
+  isCheckpoint?: boolean;
 };
 
 const MAX_PATH_LENGTH = 160;
@@ -163,6 +165,7 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
   const isPageView = d["isPageView"] === true;
   const isEntrySession = d["isEntrySession"] === true;
   const isSecondPage = d["isSecondPage"] === true;
+  const isCheckpoint = d["isCheckpoint"] === true;
 
   let entryPath: string | null = null;
   if (typeof d["entryPath"] === "string" && d["entryPath"].trim()) {
@@ -216,6 +219,7 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     resourceOpens,
     outboundClicks,
     searchTerms,
+    isCheckpoint,
   };
 }
 

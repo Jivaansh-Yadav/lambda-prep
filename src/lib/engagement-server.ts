@@ -11,6 +11,7 @@ import {
   ADMIN_DEFAULT_RANGE,
   analyticsDayBounds,
   isAnalyticsRange,
+  isSubdayRange,
   resolveAnalyticsWindow,
   type AnalyticsRange,
 } from "./admin-ranges";
@@ -28,7 +29,7 @@ import { RateLimiter } from "./rate-limit";
 // ---------------------------------------------------------------------
 
 const BEACON_WINDOW_MS = 10 * 60 * 1000;
-const MAX_BEACONS_PER_IP = 180;
+const MAX_BEACONS_PER_IP = 360;
 const beaconLimiter = new RateLimiter();
 
 function readRequestIp(request: Request): string {
@@ -99,8 +100,10 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
     return new Response(null, { status: 204 });
   }
 
-  const day = todayIST();
-  const now = nowIso();
+  const nowDate = new Date();
+  const day = todayIST(nowDate);
+  const hour = hourBucketIso(nowDate);
+  const now = nowIso(nowDate);
   const pv = payload.isPageView ? 1 : 0;
   const entry = payload.isEntrySession ? 1 : 0;
   const scrolled50 = payload.isPageView && payload.scrollPct >= 50 ? 1 : 0;
@@ -108,6 +111,70 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
   const searches = payload.searchTerms.length;
   const device = classifyDeviceType(userAgent);
   const country = readCountry(request);
+  const isLightweight = payload.isCheckpoint === true && pv === 0 && entry === 0 && searches === 0 && payload.resourceOpens === 0 && payload.outboundClicks === 0;
+
+  const upsertHourly = db
+    .prepare(
+      `INSERT INTO site_hourly_stats
+         (hour, page_views, sessions, bounce_sessions, active_ms, resource_opens, searches, outbound_clicks, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (hour) DO UPDATE SET
+         page_views = site_hourly_stats.page_views + excluded.page_views,
+         sessions = site_hourly_stats.sessions + excluded.sessions,
+         bounce_sessions = site_hourly_stats.bounce_sessions + excluded.bounce_sessions,
+         active_ms = site_hourly_stats.active_ms + excluded.active_ms,
+         resource_opens = site_hourly_stats.resource_opens + excluded.resource_opens,
+         searches = site_hourly_stats.searches + excluded.searches,
+         outbound_clicks = site_hourly_stats.outbound_clicks + excluded.outbound_clicks,
+         updated_at = excluded.updated_at`
+    )
+    .bind(
+      hour,
+      pv,
+      entry,
+      entry,
+      payload.activeMs,
+      payload.resourceOpens,
+      searches,
+      payload.outboundClicks,
+      now
+    );
+
+  // Lightweight time-only checkpoint: updates only site_daily_stats + page_daily_engagement + site_hourly_stats
+  // (~3 writes instead of ~8) so frequent safety checkpoints stay well inside D1's free tier.
+  if (isLightweight) {
+    const checkpointStatements: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO site_daily_stats (day, active_ms, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT (day) DO UPDATE SET
+             active_ms = site_daily_stats.active_ms + excluded.active_ms,
+             updated_at = excluded.updated_at`
+        )
+        .bind(day, payload.activeMs, now),
+      db
+        .prepare(
+          `INSERT INTO page_daily_engagement (day, path, section, active_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (day, path) DO UPDATE SET
+             section = excluded.section,
+             active_ms = page_daily_engagement.active_ms + excluded.active_ms`
+        )
+        .bind(day, payload.path, payload.section, payload.activeMs),
+    ];
+    try {
+      await db.batch([...checkpointStatements, upsertHourly]);
+    } catch {
+      // Fallback if site_hourly_stats hasn't been created yet.
+      try {
+        await db.batch(checkpointStatements);
+      } catch (error) {
+        console.error("[engagement] checkpoint batch failed", error);
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
 
   const statements: D1PreparedStatement[] = [
     db
@@ -262,10 +329,14 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
   }
 
   try {
-    await db.batch(statements);
+    await db.batch([...statements, upsertHourly]);
   } catch (error) {
-    // Never surface beacon errors to visitors (e.g. before schema.sql is applied).
-    console.error("[engagement] beacon batch failed", error);
+    // Graceful fallback when site_hourly_stats hasn't been migrated yet.
+    try {
+      await db.batch(statements);
+    } catch (fallbackErr) {
+      console.error("[engagement] beacon batch failed", error, fallbackErr);
+    }
   }
 
   return new Response(null, { status: 204 });
@@ -441,10 +512,34 @@ export type EngagementSocialActions = {
   outboundClicksTable: number;
 };
 
+export type EngagementHourlyPoint = {
+  hour: string;
+  pageViews: number;
+  sessions: number;
+  bounceSessions: number;
+  activeMs: number;
+  resourceOpens: number;
+  searches: number;
+  outboundClicks: number;
+};
+
+export type EngagementPreviousSummary = {
+  pageViews: number;
+  sessions: number;
+  bounceSessions: number;
+  activeMs: number;
+  resourceOpens: number;
+  searches: number;
+  outboundClicks: number;
+};
+
 export type AdminSiteEngagementResult =
   | {
       configured: true;
+      range?: AnalyticsRange;
       days: EngagementDailyPoint[];
+      hourly: EngagementHourlyPoint[];
+      previousSummary: EngagementPreviousSummary | null;
       pages: EngagementPageRow[];
       devices: EngagementDimensionRow[];
       countries: EngagementDimensionRow[];
@@ -483,6 +578,9 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
     const bounds = analyticsDayBounds(data.range, data.window, data.from, data.to);
     const since = data.window.since.toISOString();
     const until = data.window.until.toISOString();
+    const sinceHour = hourBucketIso(data.window.since);
+    const untilHour = hourBucketIso(data.window.until);
+    const useRollingHourly = data.range === "24h" || isSubdayRange(data.range);
     const today = todayIST();
 
     try {
@@ -540,7 +638,7 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
              WHERE day >= ? AND day <= ?
              GROUP BY term
              ORDER BY searches DESC, last_searched_at DESC
-             LIMIT 50`
+             LIMIT 100`
           )
           .bind(bounds.from, bounds.to)
           .all<{ term: string; searches: number; last_searched_at: string }>(),
@@ -568,6 +666,25 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
           .bind(today)
           .first<{ page_views?: number; sessions?: number; searches?: number }>(),
       ]);
+
+      // Rolling 24h / sub-day windows should sum catalog views from hourly UTC
+      // buckets so they don't silently reset to midnight IST.
+      let catalogResourceViews = Number(socialRow?.catalog_views ?? 0);
+      if (useRollingHourly) {
+        try {
+          const hourlyViewsRow = await db
+            .prepare(
+              `SELECT COALESCE(SUM(view_count), 0) AS catalog_views
+               FROM resource_hourly_views
+               WHERE hour >= ? AND hour <= ?`
+            )
+            .bind(sinceHour, untilHour)
+            .first<{ catalog_views?: number }>();
+          catalogResourceViews = Number(hourlyViewsRow?.catalog_views ?? 0);
+        } catch {
+          // Graceful fallback to daily catalog views when hourly table is missing.
+        }
+      }
 
       const days: EngagementDailyPoint[] = dailyRes.results.map((r) => ({
         day: String(r["day"]),
@@ -620,16 +737,128 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
         lastSearchedAt: String(r.last_searched_at),
       }));
 
-      // Conservative estimate of daily D1 row writes (including index updates)
+      // Optional hourly rows (for real 24h / sub-day curves without flat-line stamping)
+      let hourly: EngagementHourlyPoint[] = [];
+      try {
+        const hourlyRes = await db
+          .prepare(
+            `SELECT hour, page_views, sessions, bounce_sessions, active_ms, resource_opens, searches, outbound_clicks
+             FROM site_hourly_stats
+             WHERE hour >= ? AND hour <= ?
+             ORDER BY hour ASC`
+          )
+          .bind(sinceHour, untilHour)
+          .all<Record<string, unknown>>();
+        hourly = hourlyRes.results.map((r) => ({
+          hour: String(r["hour"]),
+          pageViews: Number(r["page_views"] ?? 0),
+          sessions: Number(r["sessions"] ?? 0),
+          bounceSessions: Number(r["bounce_sessions"] ?? 0),
+          activeMs: Number(r["active_ms"] ?? 0),
+          resourceOpens: Number(r["resource_opens"] ?? 0),
+          searches: Number(r["searches"] ?? 0),
+          outboundClicks: Number(r["outbound_clicks"] ?? 0),
+        }));
+      } catch {
+        // site_hourly_stats not yet applied — chart gracefully avoids flat-line daily stamping.
+      }
+
+      // Compute matching previous window rollup for period-over-period KPI deltas.
+      let previousSummary: EngagementPreviousSummary | null = null;
+      if (data.range !== "all") {
+        try {
+          const spanMs = data.window.until.getTime() - data.window.since.getTime();
+          const prevSince =
+            data.range === "today"
+              ? new Date(data.window.since.getTime() - 86_400_000)
+              : new Date(data.window.since.getTime() - spanMs);
+          const prevUntil =
+            data.range === "today"
+              ? new Date(data.window.until.getTime() - 86_400_000)
+              : new Date(data.window.since.getTime());
+
+          if (data.window.bucket === "hour" && hourly.length > 0) {
+            const prevRow = await db
+              .prepare(
+                `SELECT
+                   COALESCE(SUM(page_views), 0) AS page_views,
+                   COALESCE(SUM(sessions), 0) AS sessions,
+                   COALESCE(SUM(bounce_sessions), 0) AS bounce_sessions,
+                   COALESCE(SUM(active_ms), 0) AS active_ms,
+                   COALESCE(SUM(resource_opens), 0) AS resource_opens,
+                   COALESCE(SUM(searches), 0) AS searches,
+                   COALESCE(SUM(outbound_clicks), 0) AS outbound_clicks
+                 FROM site_hourly_stats
+                 WHERE hour >= ? AND hour < ?`
+              )
+              .bind(hourBucketIso(prevSince), hourBucketIso(prevUntil))
+              .first<Record<string, unknown>>();
+            const pv = Number(prevRow?.["page_views"] ?? 0);
+            const sess = Number(prevRow?.["sessions"] ?? 0);
+            if (pv > 0 || sess > 0) {
+              previousSummary = {
+                pageViews: pv,
+                sessions: sess,
+                bounceSessions: Number(prevRow?.["bounce_sessions"] ?? 0),
+                activeMs: Number(prevRow?.["active_ms"] ?? 0),
+                resourceOpens: Number(prevRow?.["resource_opens"] ?? 0),
+                searches: Number(prevRow?.["searches"] ?? 0),
+                outboundClicks: Number(prevRow?.["outbound_clicks"] ?? 0),
+              };
+            }
+          } else {
+            const fromMs = Date.parse(`${bounds.from}T00:00:00Z`);
+            const toMs = Date.parse(`${bounds.to}T00:00:00Z`);
+            const daySpan = Math.max(1, Math.round((toMs - fromMs) / 86_400_000) + 1);
+            const prevTo = new Date(fromMs - 86_400_000).toISOString().slice(0, 10);
+            const prevFrom = new Date(fromMs - daySpan * 86_400_000).toISOString().slice(0, 10);
+            const prevRow = await db
+              .prepare(
+                `SELECT
+                   COALESCE(SUM(page_views), 0) AS page_views,
+                   COALESCE(SUM(sessions), 0) AS sessions,
+                   COALESCE(SUM(bounce_sessions), 0) AS bounce_sessions,
+                   COALESCE(SUM(active_ms), 0) AS active_ms,
+                   COALESCE(SUM(resource_opens), 0) AS resource_opens,
+                   COALESCE(SUM(searches), 0) AS searches,
+                   COALESCE(SUM(outbound_clicks), 0) AS outbound_clicks
+                 FROM site_daily_stats
+                 WHERE day >= ? AND day <= ?`
+              )
+              .bind(prevFrom, prevTo)
+              .first<Record<string, unknown>>();
+            const pv = Number(prevRow?.["page_views"] ?? 0);
+            const sess = Number(prevRow?.["sessions"] ?? 0);
+            if (pv > 0 || sess > 0) {
+              previousSummary = {
+                pageViews: pv,
+                sessions: sess,
+                bounceSessions: Number(prevRow?.["bounce_sessions"] ?? 0),
+                activeMs: Number(prevRow?.["active_ms"] ?? 0),
+                resourceOpens: Number(prevRow?.["resource_opens"] ?? 0),
+                searches: Number(prevRow?.["searches"] ?? 0),
+                outboundClicks: Number(prevRow?.["outbound_clicks"] ?? 0),
+              };
+            }
+          }
+        } catch {
+          // Leave previousSummary null when prior period cannot be queried.
+        }
+      }
+
+      // Conservative estimate of daily D1 row writes (including index updates + hourly row)
       // from engagement tracking today so admins can see headroom vs 100K/day.
       const todayPv = Number(todayStatsRow?.page_views ?? 0);
       const todaySess = Number(todayStatsRow?.sessions ?? 0);
       const todaySearches = Number(todayStatsRow?.searches ?? 0);
-      const todayWritesEstimate = todayPv * 8 + todaySess * 3 + todaySearches * 2;
+      const todayWritesEstimate = todayPv * 9 + todaySess * 3 + todaySearches * 2;
 
       return {
         configured: true,
+        range: data.range,
         days,
+        hourly,
+        previousSummary,
         pages,
         devices,
         countries,
@@ -640,7 +869,7 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
           ratings: Number(socialRow?.ratings ?? 0),
           shares: Number(socialRow?.shares ?? 0),
           comments: Number(socialRow?.comments ?? 0),
-          catalogResourceViews: Number(socialRow?.catalog_views ?? 0),
+          catalogResourceViews,
           outboundClicksTable: Number(socialRow?.outbound_clicks ?? 0),
         },
         todayWritesEstimate,

@@ -58,8 +58,39 @@ export const ADMIN_RANGE_LABEL: Record<AdminRange, string> = {
 // both the Cloudflare queries and the database-backed Activity tables read
 // the window from it.
 
-export const ANALYTICS_RANGES = ["24h", "today", "7d", "14d", "30d", "all", "custom"] as const;
+export const SUBDAY_ANALYTICS_RANGES = ["30m", "1h", "6h", "12h"] as const;
+export type SubdayAnalyticsRange = (typeof SUBDAY_ANALYTICS_RANGES)[number];
+
+export const ANALYTICS_RANGES = [
+  "30m",
+  "1h",
+  "6h",
+  "12h",
+  "24h",
+  "today",
+  "7d",
+  "14d",
+  "30d",
+  "all",
+  "custom",
+] as const;
 export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
+
+export const PRIMARY_ANALYTICS_RANGES = ["24h", "today", "7d", "14d", "30d", "all"] as const;
+
+export const SUBDAY_RANGE_MS: Record<SubdayAnalyticsRange, number> = {
+  "30m": 30 * 60 * 1000,
+  "1h": 60 * 60 * 1000,
+  "6h": 6 * 60 * 60 * 1000,
+  "12h": 12 * 60 * 60 * 1000,
+};
+
+export function isSubdayRange(value: unknown): value is SubdayAnalyticsRange {
+  return (
+    typeof value === "string" &&
+    (SUBDAY_ANALYTICS_RANGES as readonly string[]).includes(value)
+  );
+}
 
 export function isAnalyticsRange(value: unknown): value is AnalyticsRange {
   return typeof value === "string" && (ANALYTICS_RANGES as readonly string[]).includes(value);
@@ -73,6 +104,10 @@ export const ANALYTICS_MAX_AGE_DAYS = 180;
 /** Short menu labels — ADMIN_RANGE_LABEL reads as a sentence fragment
  * ("Traffic — last 30 days"), which is wrong inside a dropdown. */
 export const ANALYTICS_RANGE_OPTION_LABEL: Record<AnalyticsRange, string> = {
+  "30m": "Last 30 mins",
+  "1h": "Last 1 hour",
+  "6h": "Last 6 hours",
+  "12h": "Last 12 hours",
   "24h": "Last 24 hours",
   today: "Today",
   "7d": "Last 7 days",
@@ -80,6 +115,13 @@ export const ANALYTICS_RANGE_OPTION_LABEL: Record<AnalyticsRange, string> = {
   "30d": "Last 30 days",
   all: "All time",
   custom: "Custom range…",
+};
+
+const SUBDAY_LONG_LABEL: Record<SubdayAnalyticsRange, string> = {
+  "30m": "last 30 mins",
+  "1h": "last 1 hour",
+  "6h": "last 6 hours",
+  "12h": "last 12 hours",
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -159,6 +201,15 @@ export function resolveAnalyticsWindow(
     return { since: start, until: new Date(end), bucket, cacheKey: `custom:${from}:${to}:${bucket}` };
   }
 
+  if (isSubdayRange(range)) {
+    return {
+      since: new Date(now - SUBDAY_RANGE_MS[range]),
+      until: new Date(now),
+      bucket: "hour",
+      cacheKey: range,
+    };
+  }
+
   return {
     since: new Date(now - RANGE_WINDOW_MS[range]),
     until: new Date(now),
@@ -192,6 +243,7 @@ export function analyticsRangeShortLabel(range: AnalyticsRange, from?: string, t
 export function analyticsRangeLabel(range: AnalyticsRange, from?: string, to?: string): string {
   if (range === "today") return "today";
   if (range === "all") return "all time";
+  if (isSubdayRange(range)) return SUBDAY_LONG_LABEL[range];
   if (range !== "custom") return ADMIN_RANGE_LABEL[range];
   if (!from || !to) return "the selected dates";
   const fmt = (iso: string) => {
@@ -236,6 +288,10 @@ export function analyticsDayBounds(
     return { from: today, to: today };
   }
   const lastDay = istDay(window.until.getTime() - 1);
+  if (isSubdayRange(range)) {
+    const firstDay = istDay(window.since.getTime());
+    return { from: firstDay, to: lastDay };
+  }
   if (range === "all") return { from: istDay(window.since.getTime()), to: lastDay };
   const [y, m, d] = lastDay.split("-").map(Number);
   const firstDay = new Date(Date.UTC(y!, m! - 1, d!) - (RANGE_DAY_COUNT[range] - 1) * DAY_MS)

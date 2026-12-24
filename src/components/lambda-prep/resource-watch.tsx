@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Contrast, Download, ExternalLink, Eye, FileText, Maximize, Minimize, Share2 } from 'lucide-react';
+import { Bookmark, ChevronDown, ChevronUp, Contrast, Download, ExternalLink, Eye, FileText, Flag, Maximize, Minimize, Share2 } from 'lucide-react';
 import { useFullscreen } from '@/hooks/use-fullscreen';
 import { useFrameLoad } from '@/hooks/use-frame-load';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
@@ -11,10 +11,13 @@ import { ResourceRatingControl } from '@/components/lambda-prep/resource-rating'
 import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
 import { ResourceCommentsControl } from '@/components/lambda-prep/resource-comments';
 import { ShareWidget } from '@/components/lambda-prep/share-widget';
+import { BookmarksPanel } from '@/components/lambda-prep/bookmarks-panel';
+import { ReportIssueModal } from '@/components/lambda-prep/report-issue-modal';
 import { recordResourceView } from '@/lib/views-server';
 import { formatDayLabel } from '@/lib/time-labels';
 import { recordResourceShare, getResourceSharesBatch } from '@/lib/shares-server';
 import { startResourceTimeSession, trackEngagementResourceOpen } from '@/lib/engagement-tracker';
+import { isBookmarkedAnywhere, recordRecentlyViewed, subscribeStudyStorage } from '@/lib/study-storage';
 import { formatFileSize } from '@/lib/format';
 import { PDF_INVERT_STORAGE_KEY } from '@/lib/viewer-preferences';
 
@@ -122,6 +125,9 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   const [sideHeight, setSideHeight] = useState<number | undefined>(undefined);
   const [viewCount, setViewCount] = useState<number | null>(null);
   const [shareCount, setShareCount] = useState<number | null>(null);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [bookmarked, setBookmarked] = useState(false);
   // Dark-reading toggle for the embedded preview: Drive's PDF/doc viewer is
   // always a bright white page, which can be harsh in low light. There's no
   // same-origin access into the iframe's own document to theme it properly,
@@ -132,6 +138,22 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   // The preview is a cross-origin Drive document that paints nothing at all
   // until its own viewer bundle boots, so the frame reports its own first paint.
   const frame = useFrameLoad(active.id);
+
+  // Build relative link for local study-storage lists so links remain valid across origins.
+  const studyHref = (() => {
+    try {
+      const parsed = new URL(shareUrl);
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      return shareUrl || (typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/resources');
+    }
+  })();
+
+  useEffect(() => {
+    const sync = () => setBookmarked(isBookmarkedAnywhere(active.id));
+    sync();
+    return subscribeStudyStorage(sync);
+  }, [active.id]);
 
   // Record one view per file load (not per render) — fires whenever the
   // active file's id changes, including the very first file shown. Also
@@ -146,6 +168,12 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     recordResourceView({ data: { fileId: active.id } }).then((result) => {
       if (!cancelled) setViewCount(result.count);
     });
+    recordRecentlyViewed({
+      fileId: active.id,
+      fileName: active.name,
+      classLabel: getGroupLabel(active.group),
+      href: studyHref,
+    });
     trackEngagementResourceOpen();
     const stopTimeSession = startResourceTimeSession(active.id);
     setShareCount(null);
@@ -158,6 +186,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     };
     // Intentionally keyed on the id alone: re-firing when the surrounding
     // subject page re-renders would double-count the view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active.id]);
 
   const handleShare = () => {
@@ -257,6 +286,24 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             <a className="content-sandbox-fullscreen" href={downloadSrc} target="_blank" rel="noreferrer" aria-label={t('resources.watch.download')} title={t('resources.watch.download')}>
               <Download size={16} />
             </a>
+            <button
+              type="button"
+              className={bookmarked ? 'content-sandbox-fullscreen is-active' : 'content-sandbox-fullscreen'}
+              onClick={() => setBookmarksOpen(true)}
+              aria-label={bookmarked ? 'Saved in bookmarks' : 'Save to bookmarks'}
+              title={bookmarked ? 'Saved in bookmarks' : 'Save to bookmarks'}
+            >
+              <Bookmark size={16} fill={bookmarked ? 'currentColor' : 'none'} />
+            </button>
+            <button
+              type="button"
+              className="content-sandbox-fullscreen"
+              onClick={() => setReportOpen(true)}
+              aria-label="Report an issue"
+              title="Report an issue"
+            >
+              <Flag size={16} />
+            </button>
             <ShareWidget compact url={shareUrl} title={active.name} onShare={handleShare} />
           </div>
         </div>
@@ -286,6 +333,28 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             )}
           </div>
         )}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBookmarksOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              bookmarked
+                ? 'border-primary/40 bg-[var(--blue-soft)] text-primary'
+                : 'border-border bg-card text-foreground hover:border-primary/40 hover:text-primary'
+            }`}
+          >
+            <Bookmark size={13} fill={bookmarked ? 'currentColor' : 'none'} />
+            {bookmarked ? 'Bookmarked' : 'Bookmark'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:border-[var(--amber-ink)]/45 hover:text-[var(--amber-ink)]"
+          >
+            <Flag size={13} />
+            Report an issue
+          </button>
+        </div>
         <ResourceRatingControl key={active.id} fileId={active.id} />
         <ResourceCommentsControl key={`${active.id}-comments`} fileId={active.id} />
       </div>
@@ -295,6 +364,24 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
           <SidebarSection key={section.group} group={section.group} items={section.items} active={active} onSelect={onSelect} />
         ))}
       </aside>
+
+      <BookmarksPanel
+        open={bookmarksOpen}
+        onOpenChange={setBookmarksOpen}
+        activeItem={{
+          fileId: active.id,
+          fileName: active.name,
+          classLabel: getGroupLabel(active.group),
+          href: studyHref,
+        }}
+      />
+      <ReportIssueModal
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        fileId={active.id}
+        fileName={active.name}
+        classLabel={getGroupLabel(active.group)}
+      />
     </div>
   );
 }

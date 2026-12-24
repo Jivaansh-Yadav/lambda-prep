@@ -10,6 +10,7 @@ import { StreamTabs } from '@/components/lambda-prep/stream-tabs';
 import { BackLink } from '@/components/lambda-prep/back-link';
 import { SubjectQuickLinksModal } from '@/components/lambda-prep/subject-quick-links-modal';
 import { TimetableHubBadge } from '@/components/lambda-prep/timetable-hub-badge';
+import { ContinueStudyingStrip } from '@/components/lambda-prep/continue-studying-strip';
 
 export const Route = createFileRoute('/classes/$classId/')({
   loader: ({ params }) => {
@@ -65,6 +66,7 @@ function ClassHubView({ current }: { current: CurrentClass }) {
         </DoxxmarksLink>
       </div>
     </div>
+    <ContinueStudyingStrip />
     <div className="hub-toolbar">
       {current.board === 'ISC' ? <StreamTabs stream={stream} onChange={setStream} /> : <h2>{t('hub.yourSubjects')} <span>{available.length}</span></h2>}
       <label className="search-field"><Search size={18} /><input aria-label={t('hub.searchLabel')} placeholder={t('hub.searchPlaceholder')} value={search} onChange={e => setSearch(e.target.value)} /></label>

@@ -50,6 +50,54 @@ export function hasD1Config() {
   return Boolean(accountId && apiToken && databaseId);
 }
 
+const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/i;
+const DATABASE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function describeFormatIssue(name, value, expected) {
+  const hints = [];
+  if (/^["'].*["']$/.test(value)) hints.push("remove surrounding quotes");
+  if (/^https?:\/\//i.test(value)) hints.push("paste only the ID, not the full URL");
+  if (/\s/.test(value)) hints.push("remove spaces/newlines inside the value");
+  hints.push(`got length ${value.length}, expected ${expected}`);
+  return `${name} format is invalid (${hints.join("; ")}).`;
+}
+
+async function diagnose404(accountId, apiToken, databaseId) {
+  const listUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/d1/database`;
+  try {
+    const res = await fetch(listUrl, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || body?.success === false) {
+      const msg = Array.isArray(body?.errors)
+        ? body.errors.map((e) => e.message || JSON.stringify(e)).join("; ")
+        : `HTTP ${res.status}`;
+      return (
+        ` Listing D1 databases for this account also failed (${msg}). ` +
+        `Verify that CLOUDFLARE_ACCOUNT_ID matches your Cloudflare account (32-char hex from the dashboard URL/sidebar, not a Zone ID or RUM site tag) ` +
+        `and that CLOUDFLARE_D1_API_TOKEN has Account -> D1 -> Read permission scoped to that account.`
+      );
+    }
+    const dbs = Array.isArray(body?.result) ? body.result : [];
+    if (dbs.length === 0) {
+      return ` No D1 databases exist in this Cloudflare account. Check CLOUDFLARE_ACCOUNT_ID.`;
+    }
+    const summary = dbs
+      .map((db) => `${db.name || "unnamed"} (${db.uuid || db.id || "no-id"})`)
+      .join(", ");
+    return (
+      ` Database ID ${databaseId} was not found in this account. ` +
+      `Databases visible to this token: ${summary}. ` +
+      `Update wrangler.toml database_id or the CLOUDFLARE_D1_DATABASE_ID secret to match.`
+    );
+  } catch {
+    return "";
+  }
+}
+
 /** POST one parameterised SQL query to Cloudflare D1's HTTP API. */
 export async function d1Query(sql, params = []) {
   const { accountId, apiToken, databaseId } = d1Credentials();
@@ -61,6 +109,17 @@ export async function d1Query(sql, params = []) {
     throw new Error(
       `Missing Cloudflare D1 config: ${missing.join(", ")}. ` +
         `Create a Cloudflare API token with Account -> D1 -> Read (or Edit) permission.`,
+    );
+  }
+
+  if (!ACCOUNT_ID_RE.test(accountId)) {
+    throw new Error(
+      describeFormatIssue("CLOUDFLARE_ACCOUNT_ID", accountId, "32 hexadecimal characters"),
+    );
+  }
+  if (!DATABASE_ID_RE.test(databaseId)) {
+    throw new Error(
+      describeFormatIssue("CLOUDFLARE_D1_DATABASE_ID", databaseId, "a UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)"),
     );
   }
 
@@ -95,10 +154,12 @@ export async function d1Query(sql, params = []) {
     const apiErrors = Array.isArray(payload.errors)
       ? payload.errors.map((e) => e.message || JSON.stringify(e)).join("; ")
       : text.slice(0, 300);
-    const hint =
-      response.status === 401 || response.status === 403
-        ? " Check that CLOUDFLARE_D1_API_TOKEN is a fresh API token with Account -> D1 -> Read (or Edit) permission."
-        : "";
+    let hint = "";
+    if (response.status === 401 || response.status === 403) {
+      hint = " Check that CLOUDFLARE_D1_API_TOKEN is a fresh API token with Account -> D1 -> Read (or Edit) permission.";
+    } else if (response.status === 404) {
+      hint = await diagnose404(accountId, apiToken, databaseId);
+    }
     throw new Error(`Cloudflare D1 API returned HTTP ${response.status}: ${apiErrors}.${hint}`);
   }
 

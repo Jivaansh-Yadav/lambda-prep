@@ -41,9 +41,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import type {
   AdminCampaignResult,
   AdminOutboundResult,
+  AdminResourceStatsResult,
   AdminRumResult,
   AdminTrafficResult,
 } from '@/lib/admin-server';
+import { computeClassSubjectAnalytics } from '@/lib/analytics-breakdown';
 import { mergeDeepAnalytics, type MergedDimensionRow } from '@/lib/analytics-merge';
 import { formatDurationMs } from '@/lib/engagement-metrics';
 import type { AdminSiteEngagementResult } from '@/lib/engagement-server';
@@ -60,8 +62,12 @@ import {
   AdminPanel,
   type AdminTone,
   ExportCsvButton,
+  PeriodDeltaBadge,
   downloadCsv,
 } from './admin-ui';
+import { ClassSubjectDetailedPanel, ClassSubjectSummaryRow } from './class-subject-panel';
+import { AnalyticsExportMenu } from './export-menu';
+import { buildAnalyticsExportSections } from '@/lib/admin-export';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
 import type { MergedPageRow } from '@/lib/analytics-merge';
 import { DetailedPagesMatrix, SummaryTopPagesTable } from './pages-matrix';
@@ -88,6 +94,9 @@ const MetricTile = memo(function MetricTile({
   sublabel,
   icon,
   tone,
+  delta,
+  deltaUnit = '%',
+  deltaInvert = false,
   infoTitle,
   infoBody,
 }: {
@@ -96,6 +105,9 @@ const MetricTile = memo(function MetricTile({
   sublabel: string;
   icon: ReactNode;
   tone: AdminTone;
+  delta?: number | null;
+  deltaUnit?: '%' | 'pt';
+  deltaInvert?: boolean;
   infoTitle: string;
   infoBody: ReactNode;
 }) {
@@ -115,8 +127,11 @@ const MetricTile = memo(function MetricTile({
         </div>
         <AdminCardInfo title={infoTitle}>{infoBody}</AdminCardInfo>
       </div>
-      <div className="mt-4 font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
-        {value}
+      <div className="mt-4 flex flex-wrap items-baseline gap-2">
+        <span className="font-mono text-3xl font-bold tracking-tight tabular-nums text-foreground">
+          {value}
+        </span>
+        <PeriodDeltaBadge value={delta} unit={deltaUnit} invertColors={deltaInvert} />
       </div>
       <p className="mt-1.5 truncate text-xs text-muted-foreground">{sublabel}</p>
     </div>
@@ -652,7 +667,7 @@ const PagesMatrixPanel = memo(function PagesMatrixPanel({
         </div>
         <AdminCardInfo title="All pages matrix">
           <AdminInfoNote lead="Every recorded route across both sources.">
-            Includes quick engagement filters, click-to-copy paths, and one-click CSV export.
+            Includes quick engagement filters and one-click CSV export.
           </AdminInfoNote>
         </AdminCardInfo>
       </div>
@@ -707,9 +722,10 @@ const SearchQueriesPanel = memo(function SearchQueriesPanel({
           <div className="relative w-56">
             <SearchIcon size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
+              data-admin-search="true"
               value={searchTermQuery}
               onChange={(e) => setSearchTermQuery(e.target.value)}
-              placeholder="Filter terms…"
+              placeholder="Filter terms… (/)"
               className="h-9 rounded-lg border-border pl-8 pr-8 text-xs"
             />
             {searchTermQuery && (
@@ -772,6 +788,7 @@ export interface DeepAnalyticsViewProps {
   engagement: AdminSiteEngagementResult | null;
   campaign: AdminCampaignResult | null;
   doxx: AdminOutboundResult | null;
+  resourceStats?: AdminResourceStatsResult | null;
   loading: boolean;
   campaignSection: ReactNode;
   doxxSection: ReactNode;
@@ -785,6 +802,7 @@ export function DeepAnalyticsView({
   engagement,
   campaign,
   doxx,
+  resourceStats = null,
   loading,
   campaignSection,
   doxxSection,
@@ -801,7 +819,17 @@ export function DeepAnalyticsView({
     [traffic, rum, engagement, campaign, doxx],
   );
 
-  const { sources, summary } = merged;
+  const classSubjectBreakdown = useMemo(
+    () =>
+      computeClassSubjectAnalytics({
+        pages: merged.pages,
+        resourceStats,
+        doxx,
+      }),
+    [merged.pages, resourceStats, doxx],
+  );
+
+  const { sources, summary, deltas } = merged;
   const anyConfigured = sources.hasTraffic || sources.hasRum || sources.hasEngagement;
   const isInitialLoading = loading && !traffic && !rum && !engagement;
 
@@ -924,6 +952,38 @@ export function DeepAnalyticsView({
 
     return (
       <div className="space-y-6">
+        {/* Clean executive export bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs font-medium text-muted-foreground">
+            Executive summary · {rangeLabel}
+            {merged.range === '24h' && merged.usesRollingHourlyTotals && (
+              <span> · Rolling 24h hourly D1 rollup</span>
+            )}
+            {merged.range === 'today' && (
+              <span> · Since 00:00 {SITE_TIMEZONE_LABEL}</span>
+            )}
+            {merged.bucket === 'hour' && !merged.hasHourlyEngagement && (
+              <span className="ml-2 text-[var(--amber-ink)]">
+                · Hourly D1 curves activate after applying schema.sql v2
+              </span>
+            )}
+          </p>
+          <AnalyticsExportMenu
+            title="Summary Analytics"
+            rangeLabel={rangeLabel}
+            label="Export report"
+            includeIndex
+            getSections={() =>
+              buildAnalyticsExportSections(merged, 'summary', {
+                breakdown: classSubjectBreakdown,
+                campaign,
+                doxx,
+                resourceStats,
+              })
+            }
+          />
+        </div>
+
         {/* Clean 5-metric executive strip — zero D1 / Edge / RUM jargon */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <MetricTile
@@ -932,6 +992,7 @@ export function DeepAnalyticsView({
             sublabel={rangeLabel}
             icon={<Eye size={18} />}
             tone="indigo"
+            delta={deltas.viewsPct}
             infoTitle="Total views"
             infoBody={
               <AdminInfoNote lead="Total page views during this timeframe.">
@@ -949,6 +1010,7 @@ export function DeepAnalyticsView({
             }
             icon={<Users size={18} />}
             tone="violet"
+            delta={deltas.sessionsPct}
             infoTitle="Sessions"
             infoBody={
               <AdminInfoNote lead="Estimated unique browsing sessions.">
@@ -966,6 +1028,7 @@ export function DeepAnalyticsView({
             }
             icon={<Clock size={18} />}
             tone="amber"
+            delta={deltas.avgActivePct}
             infoTitle="Average reading time"
             infoBody={
               <AdminInfoNote lead="Time students actively spent reading each page.">
@@ -983,6 +1046,9 @@ export function DeepAnalyticsView({
             }
             icon={<Gauge size={18} />}
             tone="rose"
+            delta={deltas.bounceRatePts}
+            deltaUnit="pt"
+            deltaInvert
             infoTitle="Bounce rate"
             infoBody={
               <AdminInfoNote lead="Share of sessions that exited after a single page.">
@@ -996,6 +1062,7 @@ export function DeepAnalyticsView({
             sublabel={`${summary.resourceOpens.toLocaleString()} opens · ${summary.searches.toLocaleString()} searches`}
             icon={<MousePointerClick size={18} />}
             tone="emerald"
+            delta={deltas.actionsPct}
             infoTitle="Total actions"
             infoBody={
               <AdminInfoNote lead="Combined student interactions across the site.">
@@ -1016,11 +1083,29 @@ export function DeepAnalyticsView({
                 Smooth views curve overlaid with sessions and active reading time
               </p>
             </div>
-            <AdminCardInfo title="Traffic & engagement pulse">
-              <AdminInfoNote lead="Merged trend of volume and reading quality.">
-                Left axis plots views and sessions; right axis plots average active reading duration in seconds.
-              </AdminInfoNote>
-            </AdminCardInfo>
+            <div className="flex items-center gap-2">
+              <AnalyticsExportMenu
+                title="Traffic & Engagement Trend"
+                rangeLabel={rangeLabel}
+                label="Export trend section"
+                iconOnly
+                includeIndex={false}
+                getSections={() => [
+                  {
+                    id: 'trend',
+                    title: 'Traffic & Engagement Trend',
+                    subtitle: merged.bucket === 'hour' ? 'Hourly bucket breakdown.' : 'Daily bucket breakdown.',
+                    headers: ['Bucket', 'Views', 'Sessions', 'Avg Read (s)'],
+                    rows: summaryTrend.map((pt) => [pt.key, pt.views, pt.sessions, pt.readingSec]),
+                  },
+                ]}
+              />
+              <AdminCardInfo title="Traffic & engagement pulse">
+                <AdminInfoNote lead="Merged trend of volume and reading quality.">
+                  Left axis plots views and sessions; right axis plots average active reading duration in seconds.
+                </AdminInfoNote>
+              </AdminCardInfo>
+            </div>
           </div>
           {summaryTrend.length === 0 ? (
             <p className="py-16 text-center text-sm text-muted-foreground">
@@ -1256,6 +1341,9 @@ export function DeepAnalyticsView({
           </AdminPanel>
         </div>
 
+        {/* Class-sorted & Subject-sorted visual summary */}
+        <ClassSubjectSummaryRow breakdown={classSubjectBreakdown} rangeLabel={rangeLabel} />
+
         {/* Merged Top Pages table with CSV export */}
         <AdminPanel tone="neutral">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -1266,6 +1354,29 @@ export function DeepAnalyticsView({
               </p>
             </div>
             <div className="flex items-center gap-2">
+              <AnalyticsExportMenu
+                title="Top Pages Summary"
+                rangeLabel={rangeLabel}
+                label="Export top pages"
+                iconOnly
+                includeIndex={false}
+                getSections={() => [
+                  {
+                    id: 'top-pages',
+                    title: 'Top Pages Summary',
+                    subtitle: `Top 20 routes ranked by views (${rangeLabel}).`,
+                    headers: ['Page', 'Section', 'Views', 'Avg reading', 'Avg scroll %', 'Bounce %'],
+                    rows: merged.pages.slice(0, 20).map((p) => [
+                      p.path,
+                      p.sectionLabel,
+                      p.mergedViews,
+                      p.avgActiveMs > 0 ? formatDurationMs(p.avgActiveMs) : '—',
+                      p.avgScrollPct !== null ? `${Math.round(p.avgScrollPct)}%` : '—',
+                      p.bounceRatePct !== null ? `${p.bounceRatePct.toFixed(0)}%` : '—',
+                    ]),
+                  },
+                ]}
+              />
               <ExportCsvButton onClick={exportTopPagesCsv} disabled={merged.pages.length === 0} />
               <AdminCardInfo title="Top pages">
                 <AdminInfoNote lead="Top 10 pages ranked by total views.">
@@ -1426,7 +1537,11 @@ export function DeepAnalyticsView({
             {merged.trackedHost && (
               <span className="font-mono font-semibold text-foreground">{merged.trackedHost}</span>
             )}
-            <span className="text-muted-foreground">Times in {SITE_TIMEZONE_LABEL}</span>
+            <span className="text-muted-foreground">
+              Times in {SITE_TIMEZONE_LABEL}
+              {merged.range === '24h' && (merged.usesRollingHourlyTotals ? ' · Rolling 24h hourly' : ' · Rolling 24h (CF/hourly res.)')}
+              {merged.range === 'today' && ` · Since 00:00 ${SITE_TIMEZONE_LABEL}`}
+            </span>
             <span className="text-muted-foreground">·</span>
             <div className="flex flex-wrap items-center gap-2">
               {statusItems.map((s) => (
@@ -1447,11 +1562,27 @@ export function DeepAnalyticsView({
               ))}
             </div>
           </div>
-          {sources.hasEngagement && sources.hasTraffic && summary.d1VsCfRatioPct !== null && (
-            <span className="font-mono text-xs font-semibold tabular-nums text-primary">
-              D1 vs CF coverage: {summary.d1VsCfRatioPct.toFixed(1)}%
-            </span>
-          )}
+          <div className="flex items-center gap-2.5">
+            {sources.hasEngagement && sources.hasTraffic && summary.d1VsCfRatioPct !== null && (
+              <span className="font-mono text-xs font-semibold tabular-nums text-primary">
+                D1 vs CF coverage: {summary.d1VsCfRatioPct.toFixed(1)}%
+              </span>
+            )}
+            <AnalyticsExportMenu
+              title="Detailed Analytics"
+              rangeLabel={rangeLabel}
+              label="Export complete PDF"
+              includeIndex
+              getSections={() =>
+                buildAnalyticsExportSections(merged, 'detailed', {
+                  breakdown: classSubjectBreakdown,
+                  campaign,
+                  doxx,
+                  resourceStats,
+                })
+              }
+            />
+          </div>
         </div>
       </AdminPanel>
 
@@ -1470,6 +1601,7 @@ export function DeepAnalyticsView({
           sublabel={`Edge ${summary.cfPageLoads.toLocaleString()} · D1 ${summary.d1Views.toLocaleString()}`}
           icon={<Eye size={18} />}
           tone="indigo"
+          delta={deltas.viewsPct}
           infoTitle="Page views"
           infoBody={
             <AdminInfoNote lead="Prefers Cloudflare edge page loads, with D1 views and RUM visits as fallbacks.">
@@ -1483,6 +1615,7 @@ export function DeepAnalyticsView({
           sublabel={`CF ${summary.cfVisits.toLocaleString()} · RUM ${summary.rumVisits.toLocaleString()} · D1 ${summary.d1Sessions.toLocaleString()}`}
           icon={<Users size={18} />}
           tone="violet"
+          delta={deltas.sessionsPct}
           infoTitle="Visits & sessions"
           infoBody={
             <AdminInfoNote lead="All three session counters shown side by side.">
@@ -1496,6 +1629,7 @@ export function DeepAnalyticsView({
           sublabel={`${formatDurationMs(summary.totalActiveMs)} total · ${summary.avgSessionMs > 0 ? `${formatDurationMs(summary.avgSessionMs)} / session` : '—'}`}
           icon={<Clock size={18} />}
           tone="amber"
+          delta={deltas.avgActivePct}
           infoTitle="Active reading time"
           infoBody={
             <AdminInfoNote lead="Total visible reading time divided by D1 page views.">
@@ -1509,6 +1643,9 @@ export function DeepAnalyticsView({
           sublabel={`${summary.bounceSessions.toLocaleString()} of ${summary.d1Sessions.toLocaleString()} single-page`}
           icon={<Gauge size={18} />}
           tone="rose"
+          delta={deltas.bounceRatePts}
+          deltaUnit="pt"
+          deltaInvert
           infoTitle="Bounce rate"
           infoBody={
             <AdminInfoNote lead="Single-page sessions divided by total D1 sessions.">
@@ -1522,6 +1659,7 @@ export function DeepAnalyticsView({
           sublabel={`${summary.resourceOpens.toLocaleString()} opens · ${summary.searches.toLocaleString()} searches · ${summary.socialActions.toLocaleString()} social`}
           icon={<MousePointerClick size={18} />}
           tone="emerald"
+          delta={deltas.actionsPct}
           infoTitle="Key actions"
           infoBody={
             <AdminInfoNote lead="Sum of every tracked student action in the selected window.">
@@ -1629,6 +1767,30 @@ export function DeepAnalyticsView({
                 </button>
               ))}
             </div>
+            <AnalyticsExportMenu
+              title="Detailed Trend"
+              rangeLabel={rangeLabel}
+              label="Export trend section"
+              iconOnly
+              includeIndex={false}
+              getSections={() => [
+                {
+                  id: 'detailed-trend',
+                  title: 'Detailed Trend Series',
+                  subtitle: merged.bucket === 'hour' ? 'Hourly buckets (UTC ISO).' : 'Daily buckets.',
+                  headers: ['Bucket', 'Edge Loads', 'D1 Views', 'CF Visits', 'D1 Sessions', 'Avg Read (s)', 'Bounce %'],
+                  rows: merged.trendSeries.map((pt) => [
+                    pt.key,
+                    pt.cfPageLoads ?? '—',
+                    pt.d1PageViews ?? '—',
+                    pt.cfVisits ?? '—',
+                    pt.d1Sessions ?? '—',
+                    pt.d1AvgActiveSec ?? '—',
+                    pt.d1BounceRatePct !== null ? `${pt.d1BounceRatePct.toFixed(1)}%` : '—',
+                  ]),
+                },
+              ]}
+            />
             <AdminCardInfo title="Multi-mode trend chart">
               <AdminInfoNote lead="Combined:">Page loads, sessions, and average active reading time.</AdminInfoNote>
               <AdminInfoNote lead="CF vs D1:">Spot ad-blocker or tracking-protection gaps between edge requests and browser beacons.</AdminInfoNote>
@@ -1872,6 +2034,9 @@ export function DeepAnalyticsView({
           )}
         </AdminPanel>
       </div>
+
+      {/* Complete Class-sorted, Subject-sorted & Class × Subject matrix analytics */}
+      <ClassSubjectDetailedPanel breakdown={classSubjectBreakdown} rangeLabel={rangeLabel} />
 
       {/* Full searchable, filterable, exportable All Pages Matrix (isolated state) */}
       <PagesMatrixPanel pages={merged.pages} rangeLabel={rangeLabel} />

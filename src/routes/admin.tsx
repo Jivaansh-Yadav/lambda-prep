@@ -30,6 +30,7 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FileText,
+  Flag,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -59,6 +60,16 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   checkAdminPasscode,
@@ -107,12 +118,26 @@ import {
   DeepAnalyticsView,
   type AnalyticsDashboardMode,
 } from '@/components/lambda-prep/admin-analytics/deep-analytics-view';
+import { AdminCommandPalette } from '@/components/lambda-prep/admin-analytics/command-palette';
+import {
+  PRIMARY_ANALYTICS_RANGES,
+  SUBDAY_ANALYTICS_RANGES,
+} from '@/lib/admin-ranges';
+import type { SchemaStatus } from '@/lib/schema-version';
+import { getAdminSchemaStatus } from '@/lib/schema-version-server';
+import {
+  RESOURCE_ISSUE_TYPE_LABELS,
+  listAdminResourceIssues,
+  updateAdminResourceIssueStatus,
+  type AdminResourceIssuesResult,
+  type ResourceIssueRow,
+  type ResourceIssueStatus,
+} from '@/lib/resource-issues-server';
 import {
   ADMIN_TONE_STYLES,
   AdminChartTooltip,
   AdminPanel,
   type AdminTone,
-  CopyButton,
   ExportCsvButton,
   ResourceDeltaBadge,
   downloadCsv,
@@ -164,8 +189,8 @@ function isDriveFolder(entry: DriveFileEntry): boolean {
   return entry.mimeType === DRIVE_FOLDER_MIME;
 }
 
-type AdminSection = 'analytics' | 'manage' | 'stats' | 'contributions' | 'messages';
-const ADMIN_SECTIONS: AdminSection[] = ['analytics', 'manage', 'stats', 'contributions', 'messages'];
+type AdminSection = 'analytics' | 'manage' | 'stats' | 'contributions' | 'messages' | 'issues';
+const ADMIN_SECTIONS: AdminSection[] = ['analytics', 'manage', 'stats', 'contributions', 'messages', 'issues'];
 
 interface AdminSearch {
   section?: AdminSection | undefined;
@@ -215,6 +240,11 @@ function AdminPage() {
   const [resourceStatsError, setResourceStatsError] = useState<string | null>(null);
   const [analyticsMode, setAnalyticsMode] = useState<AnalyticsDashboardMode>('summary');
   const [showPasscode, setShowPasscode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [schemaStatus, setSchemaStatus] = useState<SchemaStatus | null>(null);
+  const [openIssuesCount, setOpenIssuesCount] = useState(0);
+  const [recentReports, setRecentReports] = useState<ResourceIssueRow[]>([]);
+  const [initialManageTab, setInitialManageTab] = useState<'drive' | 'workflow'>('drive');
 
   async function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
@@ -453,17 +483,27 @@ function AdminPage() {
     }
   }
 
-  // Load Overview + Deep analytics datasets whenever authenticated so the
-  // landing Overview dashboard is populated right away.
+  // Load Overview + Deep analytics + schema guard + open issue badge whenever authenticated.
   useEffect(() => {
     if (!authed) return;
+    if (!schemaStatus) {
+      void getAdminSchemaStatus().then(setSchemaStatus).catch(() => undefined);
+    }
+    void listAdminResourceIssues({ data: { status: 'all' } })
+      .then((res) => {
+        if (res.configured) {
+          setOpenIssuesCount(res.openCount);
+          setRecentReports(res.rows.slice(0, 5));
+        }
+      })
+      .catch(() => undefined);
     if ((!openSection || openSection === 'analytics') && !rumResult && !rumLoading) {
       void loadRum(range);
     }
     if ((!openSection || openSection === 'analytics') && !engagementResult && !engagementLoading) {
       void loadEngagement(range);
     }
-    if ((!openSection || openSection === 'stats') && !resourceStats && !resourceStatsLoading) {
+    if ((!openSection || openSection === 'stats' || openSection === 'analytics') && !resourceStats && !resourceStatsLoading) {
       void loadResourceStats(range);
     }
     if (openSection === 'analytics' && !campaignResult && !campaignLoading) {
@@ -499,7 +539,7 @@ function AdminPage() {
         void loadRum(next, false, from, to);
         void loadEngagement(next, from, to);
       }
-      if (!openSection || openSection === 'stats') {
+      if (!openSection || openSection === 'stats' || openSection === 'analytics') {
         void loadResourceStats(next, from, to);
       }
       if (openSection === 'analytics') {
@@ -526,7 +566,7 @@ function AdminPage() {
       void loadRum('custom', false, from, to);
       void loadEngagement('custom', from, to);
     }
-    if (!openSection || openSection === 'stats') {
+    if (!openSection || openSection === 'stats' || openSection === 'analytics') {
       void loadResourceStats('custom', from, to);
     }
     if (openSection === 'analytics') {
@@ -542,7 +582,7 @@ function AdminPage() {
       void loadRum(range, true);
       void loadEngagement(range);
     }
-    if (!openSection || openSection === 'stats') {
+    if (!openSection || openSection === 'stats' || openSection === 'analytics') {
       void loadResourceStats(range);
     }
     if (openSection === 'analytics') {
@@ -563,14 +603,38 @@ function AdminPage() {
     setResourceStatsError(null);
   }
 
-  // Keyboard QoL shortcuts: 1-6 switch workspace views, R refreshes current data.
+  // Keyboard QoL shortcuts: Cmd/Ctrl+K command palette, 1-7 switch views,
+  // R refreshes, / focuses the visible search input, Esc closes modals/inputs.
   useEffect(() => {
     if (!authed) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable);
+      if (e.key === 'Escape') {
+        if (paletteOpen) {
+          setPaletteOpen(false);
+          return;
+        }
+        if (typing && target) {
+          target.blur();
+        }
+        return;
+      }
+      if (typing) return;
+      if (e.key === '/') {
+        const searchEl = document.querySelector<HTMLInputElement>('[data-admin-search="true"]:not([disabled])');
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+          searchEl.select();
+        }
         return;
       }
       const keyMap: Record<string, AdminSection | null> = {
@@ -580,6 +644,7 @@ function AdminPage() {
         '4': 'manage',
         '5': 'contributions',
         '6': 'messages',
+        '7': 'issues',
       };
       if (e.key in keyMap) {
         e.preventDefault();
@@ -592,7 +657,7 @@ function AdminPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authed, range, openSection, customFrom, customTo]);
+  }, [authed, range, openSection, customFrom, customTo, paletteOpen]);
 
   const rangeLabel = analyticsRangeLabel(range, customFrom, customTo);
 
@@ -717,11 +782,18 @@ function AdminPage() {
       tone: 'sky',
       shortcut: '6',
     },
+    issues: {
+      title: 'Reports',
+      subtitle: 'Review file reports flagged by students — broken links, typos & wrong papers',
+      icon: <Flag size={19} />,
+      tone: 'amber',
+      shortcut: '7',
+    },
   };
 
   const NAV_GROUPS: Array<{ label: string; keys: NavKey[] }> = [
     { label: 'Analytics', keys: ['overview', 'analytics', 'stats'] },
-    { label: 'Management', keys: ['manage', 'contributions', 'messages'] },
+    { label: 'Management', keys: ['manage', 'contributions', 'messages', 'issues'] },
   ];
 
   const activeMeta = NAV_META[activeKey];
@@ -734,8 +806,6 @@ function AdminPage() {
     (activeKey === 'stats' && resourceStatsLoading);
 
   const selectNav = (key: NavKey) => setOpenSection(key === 'overview' ? null : key);
-  const currentTabUrl =
-    typeof window !== 'undefined' ? window.location.href : '';
 
   return (
     <div className="mx-auto flex w-full max-w-[1580px] flex-col gap-6 px-4 py-6 lg:flex-row lg:items-start lg:gap-7 lg:py-8">
@@ -791,13 +861,20 @@ function AdminPage() {
                       <span className="shrink-0">{item.icon}</span>
                       <span className="truncate">{item.title}</span>
                     </span>
-                    <kbd
-                      className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] xl:inline-block ${
-                        isActive ? 'bg-background/70 text-foreground/80' : 'text-muted-foreground/50'
-                      }`}
-                    >
-                      {item.shortcut}
-                    </kbd>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {key === 'issues' && openIssuesCount > 0 && (
+                        <span className="rounded-full bg-[var(--amber-soft)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--amber-ink)]">
+                          {openIssuesCount}
+                        </span>
+                      )}
+                      <kbd
+                        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] xl:inline-block ${
+                          isActive ? 'bg-background/70 text-foreground/80' : 'text-muted-foreground/50'
+                        }`}
+                      >
+                        {item.shortcut}
+                      </kbd>
+                    </span>
                   </button>
                 );
               })}
@@ -909,6 +986,16 @@ function AdminPage() {
                 ))}
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="hidden h-10 items-center gap-2 rounded-2xl border border-border/80 bg-background/80 px-3.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground sm:inline-flex"
+              title="Open command palette (Ctrl/⌘ + K)"
+            >
+              <Search size={14} />
+              <span>Jump…</span>
+              <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">⌘K</kbd>
+            </button>
             {showRangeControls && (
               <RangeSelect
                 value={range}
@@ -919,9 +1006,6 @@ function AdminPage() {
                 to={customTo}
                 onCustomChange={handleCustomRangeChange}
               />
-            )}
-            {currentTabUrl && (
-              <CopyButton value={currentTabUrl} label="Copy link to this view" iconOnly className="h-10 w-10 rounded-2xl" />
             )}
             {showRangeControls && (
               <Button
@@ -983,6 +1067,9 @@ function AdminPage() {
               resourceStats={resourceStats}
               loading={loading || rumLoading || engagementLoading || resourceStatsLoading}
               latestCommitSlot={<LatestCommitCard />}
+              schemaStatus={schemaStatus}
+              openIssuesCount={openIssuesCount}
+              recentReports={recentReports}
               onNavigate={(section) => setOpenSection(section)}
             />
           </>
@@ -997,7 +1084,8 @@ function AdminPage() {
             engagement={engagementResult}
             campaign={campaignResult}
             doxx={doxxResult}
-            loading={loading || rumLoading || engagementLoading}
+            resourceStats={resourceStats}
+            loading={loading || rumLoading || engagementLoading || resourceStatsLoading}
             campaignSection={
               <CampaignSourcesSection
                 result={campaignResult}
@@ -1027,12 +1115,37 @@ function AdminPage() {
           />
         )}
 
-        {activeKey === 'manage' && <ManageResourcesCard />}
+        {activeKey === 'manage' && <ManageResourcesCard initialTab={initialManageTab} />}
 
         {activeKey === 'contributions' && <ContributedResourcesCard />}
 
         {activeKey === 'messages' && <ContactMessagesCard />}
+
+        {activeKey === 'issues' && (
+          <ResourceIssuesCard onOpenCountChange={setOpenIssuesCount} />
+        )}
       </main>
+
+      <AdminCommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        onNavigate={(section) => selectNav(section)}
+        onSelectRange={(next) => {
+          handleRangeChange(next);
+          if (!showRangeControls) setOpenSection('analytics');
+        }}
+        onRefresh={refreshAll}
+        onJumpToFolder={(folder) => setInitialManageTab(folder)}
+        onOpenSearch={(q) => {
+          const searchEl = document.querySelector<HTMLInputElement>('[data-admin-search="true"]:not([disabled])');
+          if (searchEl) {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            setter?.call(searchEl, q);
+            searchEl.dispatchEvent(new Event('input', { bubbles: true }));
+            searchEl.focus();
+          }
+        }}
+      />
     </div>
   );
 }
@@ -1080,20 +1193,91 @@ function RangeSelect<T extends string>({
   onCustomChange?: (from: string, to: string) => void;
 }) {
   const today = isoDaysAgo(0);
+  const usesMoreSubmenu = ranges.includes('30m' as T) || ranges.includes('custom' as T);
+  const primarySet = new Set<string>(PRIMARY_ANALYTICS_RANGES);
+  const subdaySet = new Set<string>(SUBDAY_ANALYTICS_RANGES);
+  const primaryOptions = usesMoreSubmenu ? ranges.filter((r) => primarySet.has(r)) : ranges;
+  const moreOptions = usesMoreSubmenu
+    ? ranges.filter((r) => subdaySet.has(r) || (r as string) === 'custom')
+    : [];
+  const isMoreActive = moreOptions.includes(value);
+
   return (
     <div className="flex flex-wrap items-center gap-2.5">
-      <Select value={value} onValueChange={(next) => onChange(next as T)}>
-        <SelectTrigger className="h-10 w-[174px] rounded-2xl border-border/80 bg-background/80 text-sm font-medium">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent className="rounded-2xl">
-          {ranges.map((r) => (
-            <SelectItem key={r} value={r} className="rounded-xl text-sm">
-              {labels[r] ?? r}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      {usesMoreSubmenu ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex h-10 min-w-[174px] items-center justify-between gap-2 rounded-2xl border border-border/80 bg-background/80 px-3.5 text-sm font-medium text-foreground transition-colors hover:border-primary/40"
+            >
+              <span className="truncate">{labels[value] ?? value}</span>
+              <ChevronDown size={15} className="shrink-0 opacity-60" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52 rounded-2xl p-1.5">
+            {primaryOptions.map((r) => {
+              const active = r === value;
+              return (
+                <DropdownMenuItem
+                  key={r}
+                  onSelect={() => onChange(r)}
+                  className={`cursor-pointer justify-between rounded-xl px-3 py-2 text-sm ${
+                    active ? 'bg-primary/10 font-semibold text-primary' : ''
+                  }`}
+                >
+                  <span>{labels[r] ?? r}</span>
+                  {active && <CheckCircle2 size={14} />}
+                </DropdownMenuItem>
+              );
+            })}
+            {moreOptions.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger
+                    className={`cursor-pointer rounded-xl px-3 py-2 text-sm ${
+                      isMoreActive ? 'bg-primary/10 font-semibold text-primary' : ''
+                    }`}
+                  >
+                    More ranges
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-48 rounded-2xl p-1.5">
+                    {moreOptions.map((r) => {
+                      const active = r === value;
+                      return (
+                        <DropdownMenuItem
+                          key={r}
+                          onSelect={() => onChange(r)}
+                          className={`cursor-pointer justify-between rounded-xl px-3 py-2 text-sm ${
+                            active ? 'bg-primary/10 font-semibold text-primary' : ''
+                          }`}
+                        >
+                          <span>{labels[r] ?? r}</span>
+                          {active && <CheckCircle2 size={14} />}
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <Select value={value} onValueChange={(next) => onChange(next as T)}>
+          <SelectTrigger className="h-10 w-[174px] rounded-2xl border-border/80 bg-background/80 text-sm font-medium">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="rounded-2xl">
+            {ranges.map((r) => (
+              <SelectItem key={r} value={r} className="rounded-xl text-sm">
+                {labels[r] ?? r}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       {onCustomChange && (value as string) === 'custom' && (
         <div className="flex basis-full flex-wrap items-center gap-2 sm:basis-auto sm:shrink-0">
           <Input
@@ -1738,73 +1922,91 @@ function formatRelativeTime(value: string): string {
   return formatDayLabel(value);
 }
 
-/** Top-summary card showing the latest Git commit (sha, message, author,
- * relative time) via the already-stored GitHub PAT — no separate Vercel
- * credential, just commit metadata. */
+/** Top-summary card showing the 3 latest Git commits (newest on top, with a
+ * progressive fade on the 2nd and 3rd entries) via the stored GitHub PAT. */
 function LatestCommitCard() {
   const [state, setState] = useState<AdminLatestCommitResult | null>(null);
 
   useEffect(() => {
     getAdminLatestCommit({ data: {} })
       .then(setState)
-      .catch(() => setState({ ok: false, reason: 'Could not load the latest commit.' }));
+      .catch(() => setState({ ok: false, reason: 'Could not load the latest commits.' }));
   }, []);
+
+  const commits = state?.ok
+    ? (state.commits?.length ? state.commits : [state.commit]).slice(0, 3)
+    : [];
+
+  const fadeClasses = ['opacity-100', 'opacity-65 hover:opacity-100', 'opacity-40 hover:opacity-100'];
 
   return (
     <AdminPanel tone="sky" className="flex h-full flex-col">
       <div className="mb-4 flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-2.5 text-base font-semibold text-foreground">
-          <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.sky.iconBg}`}>
+          <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.sky.iconBg}`}>
             <GitCommit size={17} />
           </span>
-          Latest deploy commit
+          Latest deploy commits
         </h3>
-        <AdminCardInfo title="Latest commit">
-          <AdminInfoNote lead="Most recent commit on the linked GitHub repository.">
-            Fetched via the already-stored GitHub token so admins can verify whether the latest resource sync or code change is live.
+        <AdminCardInfo title="Latest deploy commits">
+          <AdminInfoNote lead="Three most recent commits on the linked GitHub repository.">
+            Sorted newest on top so you can verify whether the latest resource sync or code change is live. Hover older rows to bring them into full focus.
           </AdminInfoNote>
         </AdminCardInfo>
       </div>
-      <div className="flex flex-1 flex-col justify-between gap-4">
+      <div className="flex flex-1 flex-col gap-2.5">
         {!state && (
-          <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 size={15} className="animate-spin text-sky-500" /> Loading commit…
+          <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+            <Loader2 size={15} className="animate-spin text-primary" /> Loading commits…
           </p>
         )}
         {state && !state.ok && <p className="text-sm text-muted-foreground">{state.reason}</p>}
-        {state?.ok && (
-          <>
-            <a
-              href={state.commit.htmlUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="group flex items-start justify-between gap-3 rounded-2xl border border-sky-500/20 bg-background/70 p-4 transition-all hover:border-sky-500/45 hover:bg-sky-500/[0.06]"
-              title={state.commit.message}
-            >
-              <span className="line-clamp-3 text-[15px] font-medium leading-snug text-foreground group-hover:underline">
-                {state.commit.message}
-              </span>
-              <ExternalLink size={16} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
-            </a>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground sm:text-[13px]">
+        {state?.ok &&
+          commits.map((commit, idx) => {
+            const isLatest = idx === 0;
+            return (
+              <div
+                key={commit.sha}
+                className={`rounded-xl border border-border transition-opacity duration-150 ${
+                  isLatest ? 'bg-background p-3.5' : 'bg-muted/35 px-3.5 py-2.5'
+                } ${fadeClasses[idx] ?? 'opacity-40 hover:opacity-100'}`}
+              >
                 <a
-                  href={state.commit.htmlUrl}
+                  href={commit.htmlUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="font-mono font-semibold text-sky-600 hover:underline dark:text-sky-300"
+                  className="group flex items-start justify-between gap-2.5"
+                  title={commit.message}
                 >
-                  {state.commit.shortSha}
+                  <span
+                    className={`min-w-0 flex-1 leading-snug text-foreground group-hover:underline ${
+                      isLatest ? 'line-clamp-2 text-sm font-medium' : 'line-clamp-1 text-[13px] font-medium'
+                    }`}
+                  >
+                    {commit.message}
+                  </span>
+                  <ExternalLink
+                    size={isLatest ? 15 : 13}
+                    className="mt-0.5 shrink-0 text-primary"
+                  />
                 </a>
-                <span>·</span>
-                <span>{state.commit.authorName}</span>
-                <span>·</span>
-                <span>{formatRelativeTime(state.commit.authoredAt)}</span>
+                <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+                  <a
+                    href={commit.htmlUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-mono font-semibold text-primary hover:underline"
+                  >
+                    {commit.shortSha}
+                  </a>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate">{commit.authorName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0">{formatRelativeTime(commit.authoredAt)}</span>
+                </div>
               </div>
-              <CopyButton value={state.commit.shortSha} label="Copy SHA" iconOnly />
-            </div>
-          </>
-        )}
+            );
+          })}
       </div>
     </AdminPanel>
   );
@@ -2264,12 +2466,9 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
             <a href={run.htmlUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 font-medium text-violet-600 hover:underline dark:text-violet-300">
               Open run on GitHub <ExternalLink size={12} />
             </a>
-            <div className="flex items-center gap-2">
-              <span className="font-mono">
-                {meta ? `${meta.repo} · ${meta.workflowFile}` : `sha ${run.headSha.slice(0, 7)}`}
-              </span>
-              <CopyButton value={run.headSha.slice(0, 7)} label="Copy SHA" iconOnly />
-            </div>
+            <span className="font-mono">
+              {meta ? `${meta.repo} · ${meta.workflowFile}` : `sha ${run.headSha.slice(0, 7)}`}
+            </span>
           </div>
         </div>
       )}
@@ -2394,8 +2593,11 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
   );
 }
 
-function ManageResourcesCard() {
-  const [manageTab, setManageTab] = useState<'drive' | 'workflow'>('drive');
+function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 'workflow' }) {
+  const [manageTab, setManageTab] = useState<'drive' | 'workflow'>(initialTab);
+  useEffect(() => {
+    setManageTab(initialTab);
+  }, [initialTab]);
   const [workflowSummary, setWorkflowSummary] = useState<WorkflowTabSummary>({
     isRunning: false,
     delta: null,
@@ -3811,12 +4013,9 @@ function StatsModal({
                         <TableRow className="border-b-0 hover:bg-amber-500/[0.04]">
                           <TableCell className="max-w-xs truncate font-medium" title={r.fileName}>{r.fileName}</TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <a href={r.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                                Open <ExternalLink size={12} />
-                              </a>
-                              <CopyButton value={r.driveUrl} label="Copy link" iconOnly />
-                            </div>
+                            <a href={r.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                              Open <ExternalLink size={12} />
+                            </a>
                           </TableCell>
                           <TableCell className="font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">
                             {r.average.toFixed(1)} / 5
@@ -3857,12 +4056,9 @@ function StatsModal({
                         <TableRow className="border-b-0 hover:bg-sky-500/[0.04]">
                           <TableCell className="max-w-xs truncate font-medium" title={c.fileName}>{c.fileName}</TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <a href={c.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                                Open <ExternalLink size={12} />
-                              </a>
-                              <CopyButton value={c.driveUrl} label="Copy link" iconOnly />
-                            </div>
+                            <a href={c.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                              Open <ExternalLink size={12} />
+                            </a>
                           </TableCell>
                           <TableCell className="max-w-sm whitespace-pre-wrap break-words text-sm">{c.body}</TableCell>
                           <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(c.createdAt)}</TableCell>
@@ -3901,12 +4097,9 @@ function StatsModal({
                         <TableRow className="border-b-0 hover:bg-indigo-500/[0.04]">
                           <TableCell className="max-w-xs truncate font-medium" title={v.fileName}>{v.fileName}</TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <a href={v.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                                Open <ExternalLink size={12} />
-                              </a>
-                              <CopyButton value={v.driveUrl} label="Copy link" iconOnly />
-                            </div>
+                            <a href={v.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                              Open <ExternalLink size={12} />
+                            </a>
                           </TableCell>
                           <TableCell className="font-mono font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
                             {v.viewCount.toLocaleString()}
@@ -3954,12 +4147,9 @@ function StatsModal({
                         <TableRow className="border-b-0 hover:bg-teal-500/[0.04]">
                           <TableCell className="max-w-xs truncate font-medium" title={t.fileName}>{t.fileName}</TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                                Open <ExternalLink size={12} />
-                              </a>
-                              <CopyButton value={t.driveUrl} label="Copy link" iconOnly />
-                            </div>
+                            <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                              Open <ExternalLink size={12} />
+                            </a>
                           </TableCell>
                           <TableCell className="font-mono font-semibold tabular-nums text-teal-600 dark:text-teal-400">
                             {formatDurationMs(t.activeMs)}
@@ -4008,12 +4198,9 @@ function StatsModal({
                         <TableRow className="border-b-0 hover:bg-violet-500/[0.04]">
                           <TableCell className="max-w-xs truncate font-medium" title={s.fileName}>{s.fileName}</TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <a href={s.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                                Open <ExternalLink size={12} />
-                              </a>
-                              <CopyButton value={s.driveUrl} label="Copy link" iconOnly />
-                            </div>
+                            <a href={s.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                              Open <ExternalLink size={12} />
+                            </a>
                           </TableCell>
                           <TableCell className="font-mono font-semibold tabular-nums text-violet-600 dark:text-violet-400">
                             {s.shareCount.toLocaleString()}
@@ -4119,6 +4306,27 @@ function ContributedResourcesCard() {
     rejected: rows.filter((r) => r.status === 'rejected').length,
   };
 
+  useEffect(() => {
+    if (visibleRows.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const idx = visibleRows.findIndex((r) => r.id === expandedId);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? (idx + 1) % visibleRows.length
+          : idx <= 0
+            ? visibleRows.length - 1
+            : idx - 1;
+      setExpandedId(visibleRows[nextIdx]!.id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visibleRows, expandedId]);
+
   return (
     <AdminPanel tone="rose" className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
@@ -4194,9 +4402,10 @@ function ContributedResourcesCard() {
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <input
             type="text"
+            data-admin-search="true"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by file, class, subject, or author…"
+            placeholder="Filter by file, class, subject, or author… (/)"
             className="h-10 w-full rounded-2xl border border-border/80 bg-background pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground focus:border-rose-500/50 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
           />
           {search && (
@@ -4286,19 +4495,13 @@ function ContributedResourcesCard() {
                     <div className="flex flex-wrap items-center gap-2 text-foreground/90">
                       <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">File</span>
                       {row.driveFileLink ? (
-                        <>
-                          <a href={row.driveFileLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                            Uploaded file <ExternalLink size={13} />
-                          </a>
-                          <CopyButton value={row.driveFileLink} label="Copy link" iconOnly />
-                        </>
+                        <a href={row.driveFileLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                          Uploaded file <ExternalLink size={13} />
+                        </a>
                       ) : row.sharedDriveLink ? (
-                        <>
-                          <a href={row.sharedDriveLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                            {row.sharedDriveLink} <ExternalLink size={13} />
-                          </a>
-                          <CopyButton value={row.sharedDriveLink} label="Copy link" iconOnly />
-                        </>
+                        <a href={row.sharedDriveLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                          {row.sharedDriveLink} <ExternalLink size={13} />
+                        </a>
                       ) : (
                         '—'
                       )}
@@ -4435,6 +4638,28 @@ function ContactMessagesCard() {
     archived: rows.filter((r) => r.status === 'archived').length,
   };
 
+  useEffect(() => {
+    if (visibleRows.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const idx = visibleRows.findIndex((r) => r.id === expandedId);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? (idx + 1) % visibleRows.length
+          : idx <= 0
+            ? visibleRows.length - 1
+            : idx - 1;
+      void openRow(visibleRows[nextIdx]!);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleRows, expandedId]);
+
   return (
     <AdminPanel tone="sky" className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
@@ -4498,9 +4723,10 @@ function ContactMessagesCard() {
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <input
             type="text"
+            data-admin-search="true"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search subject, name, email, or message…"
+            placeholder="Search subject, name, email, or message… (/)"
             className="h-10 w-full rounded-2xl border border-border/80 bg-background pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground focus:border-sky-500/50 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
           />
           {search && (
@@ -4583,7 +4809,6 @@ function ContactMessagesCard() {
                       <a href={`mailto:${row.email}`} className="font-medium text-sky-600 hover:underline dark:text-sky-400">
                         {row.email}
                       </a>
-                      <CopyButton value={row.email} label="Copy email" iconOnly />
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-2">
@@ -4609,6 +4834,301 @@ function ContactMessagesCard() {
                           Mark as unread
                         </Button>
                       )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </AdminPanel>
+  );
+}
+
+const RESOURCE_ISSUE_STATUS_META: Record<
+  ResourceIssueStatus,
+  { label: string; badge: string }
+> = {
+  open: {
+    label: 'Open',
+    badge: 'border-[var(--amber-ink)]/35 bg-[var(--amber-soft)] text-[var(--amber-ink)]',
+  },
+  reviewing: {
+    label: 'Reviewing',
+    badge: 'border-primary/35 bg-[var(--blue-soft)] text-primary',
+  },
+  resolved: {
+    label: 'Resolved',
+    badge: 'border-[var(--green-ink)]/35 bg-[var(--green-soft)] text-[var(--green-ink)]',
+  },
+  dismissed: {
+    label: 'Dismissed',
+    badge: 'border-border bg-muted text-muted-foreground',
+  },
+};
+
+function ResourceIssuesCard({ onOpenCountChange }: { onOpenCountChange: (count: number) => void }) {
+  const [state, setState] = useState<AdminResourceIssuesResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ResourceIssueStatus | 'all'>('all');
+  const [search, setSearch] = useState('');
+  const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await listAdminResourceIssues({ data: { status: 'all' } });
+      setState(res);
+      if (res.configured) onOpenCountChange(res.openCount);
+    } catch {
+      setError('Could not load student issue reports.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function setStatus(row: ResourceIssueRow, nextStatus: ResourceIssueStatus) {
+    setUpdatingId(row.id);
+    try {
+      await updateAdminResourceIssueStatus({ data: { id: row.id, status: nextStatus } });
+      setState((prev) => {
+        if (!prev || !prev.configured) return prev;
+        const rows = prev.rows.map((r) => (r.id === row.id ? { ...r, status: nextStatus } : r));
+        const openCount = rows.filter((r) => r.status === 'open').length;
+        onOpenCountChange(openCount);
+        return { ...prev, rows, openCount };
+      });
+    } catch {
+      setError('Could not update issue status.');
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  const rows = state?.configured ? state.rows : [];
+  const q = search.trim().toLowerCase();
+  const visibleRows = rows.filter((r) => {
+    if (filter !== 'all' && r.status !== filter) return false;
+    if (!q) return true;
+    return (
+      r.fileName.toLowerCase().includes(q) ||
+      r.fileId.toLowerCase().includes(q) ||
+      r.details.toLowerCase().includes(q) ||
+      (r.classLabel ?? '').toLowerCase().includes(q) ||
+      RESOURCE_ISSUE_TYPE_LABELS[r.issueType].toLowerCase().includes(q)
+    );
+  });
+
+  const counts = {
+    all: rows.length,
+    open: rows.filter((r) => r.status === 'open').length,
+    reviewing: rows.filter((r) => r.status === 'reviewing').length,
+    resolved: rows.filter((r) => r.status === 'resolved').length,
+    dismissed: rows.filter((r) => r.status === 'dismissed').length,
+  };
+
+  useEffect(() => {
+    if (visibleRows.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const idx = visibleRows.findIndex((r) => r.id === expandedId);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? (idx + 1) % visibleRows.length
+          : idx <= 0
+            ? visibleRows.length - 1
+            : idx - 1;
+      setExpandedId(visibleRows[nextIdx]!.id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visibleRows, expandedId]);
+
+  return (
+    <AdminPanel tone="amber" className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {(['all', 'open', 'reviewing', 'resolved', 'dismissed'] as const).map((key) => {
+            const active = filter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+                  active
+                    ? 'border-[var(--amber-ink)]/40 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
+                    : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {key === 'all' ? 'All' : RESOURCE_ISSUE_STATUS_META[key].label}
+                <span className="rounded-full bg-background/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums">
+                  {counts[key]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-2">
+          <ExportCsvButton
+            onClick={() =>
+              downloadCsv(
+                'lambda-prep-issue-reports',
+                ['ID', 'File Name', 'File ID', 'Class', 'Type', 'Status', 'Details', 'Reporter', 'Reported At'],
+                visibleRows.map((r) => [
+                  r.id,
+                  r.fileName,
+                  r.fileId,
+                  r.classLabel ?? '',
+                  RESOURCE_ISSUE_TYPE_LABELS[r.issueType],
+                  r.status,
+                  r.details,
+                  r.reporterEmail ?? '',
+                  r.createdAt,
+                ]),
+              )
+            }
+            disabled={visibleRows.length === 0}
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 rounded-xl"
+            onClick={() => void load()}
+            disabled={loading}
+            title="Refresh issue reports"
+            aria-label="Refresh issue reports"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
+          </Button>
+          <AdminCardInfo title="Student issue reports">
+            <AdminInfoNote lead="Submitted inline from resource previews with the file ID pre-attached.">
+              Use ↑ / ↓ arrow keys to step through reports and triage them as Reviewing, Resolved, or Dismissed.
+            </AdminInfoNote>
+          </AdminCardInfo>
+        </div>
+      </div>
+
+      {rows.length > 0 && (
+        <div className="relative max-w-sm">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="text"
+            data-admin-search="true"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by file, ID, type, or details… (/)"
+            className="h-10 w-full rounded-xl border border-border bg-background pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/20"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label="Clear filter"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-destructive/35 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {state && !state.configured && (
+        <div className="rounded-xl border border-[var(--amber-ink)]/30 bg-[var(--amber-soft)]/50 p-4 text-sm text-foreground">
+          {state.reason}
+        </div>
+      )}
+
+      {state?.configured && visibleRows.length === 0 && (
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          {q ? `No reports match “${search.trim()}”.` : `No issue reports ${filter === 'all' ? 'yet' : `with status "${filter}"`}.`}
+        </p>
+      )}
+
+      {state?.configured && visibleRows.length > 0 && (
+        <div className="space-y-3">
+          {visibleRows.map((row) => {
+            const expanded = expandedId === row.id;
+            const meta = RESOURCE_ISSUE_STATUS_META[row.status];
+            return (
+              <div key={row.id} className="overflow-hidden rounded-2xl border border-border bg-background">
+                <button
+                  type="button"
+                  onClick={() => setExpandedId(expanded ? null : row.id)}
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/40"
+                >
+                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
+                    <Flag size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold text-foreground">{row.fileName}</span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {RESOURCE_ISSUE_TYPE_LABELS[row.issueType]}
+                      {row.classLabel ? ` · ${row.classLabel}` : ''} · {formatMomentLabel(row.createdAt)}
+                    </span>
+                  </span>
+                  <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.badge}`}>
+                    {meta.label}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-180' : ''}`}
+                  />
+                </button>
+
+                {expanded && (
+                  <div className="space-y-3 border-t border-border bg-muted/20 px-5 py-4 text-sm">
+                    <p className="whitespace-pre-wrap leading-relaxed text-foreground">{row.details}</p>
+                    <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-muted-foreground">
+                      <span>
+                        <strong className="text-foreground">File ID:</strong>{' '}
+                        <span className="font-mono">{row.fileId}</span>
+                      </span>
+                      {row.reporterEmail && (
+                        <span>
+                          <strong className="text-foreground">Reporter:</strong> {row.reporterEmail}
+                        </span>
+                      )}
+                      {row.pageUrl && (
+                        <a href={row.pageUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+                          Open resource <ExternalLink size={12} />
+                        </a>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {(['reviewing', 'resolved', 'dismissed', 'open'] as const)
+                        .filter((s) => s !== row.status)
+                        .map((next) => (
+                          <Button
+                            key={next}
+                            size="sm"
+                            variant={next === 'resolved' ? 'default' : 'outline'}
+                            className="rounded-xl"
+                            disabled={updatingId === row.id}
+                            onClick={() => void setStatus(row, next)}
+                          >
+                            {next === 'open' ? 'Reopen' : `Mark ${RESOURCE_ISSUE_STATUS_META[next].label}`}
+                          </Button>
+                        ))}
                     </div>
                   </div>
                 )}

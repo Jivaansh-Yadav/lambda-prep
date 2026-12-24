@@ -8,20 +8,21 @@
 | Bundler | Vite 8 | Client + SSR builds, `@lovable.dev/vite-tanstack-config` supplies the plugin stack |
 | Styling | Tailwind CSS 4 (CSS-first config) | No `tailwind.config.js`; tokens live in `src/styles.css` |
 | Server runtime | Nitro (`cloudflare-module` / `cloudflare-pages`) | One build, two deploy shapes (see [Deployment](Deployment)) |
-| Database | Neon Postgres over `@neondatabase/serverless` | HTTP driver, works from an edge worker, no pool to babysit |
-| Tests | Vitest | Unit tests beside the code |
+| Database | Cloudflare D1 (SQLite) via `env.DB` + `AsyncLocalStorage` | Edge-native, zero TCP pool, schema v3 in `schema.sql` |
+| Tests | Vitest (38 suites, 259 tests) | Unit and component tests beside the code |
 | Pipeline | Node + Python | Node crawls, Python transforms, Node orchestrates |
 
 ## The request path
 
-```
+```text
 browser → Cloudflare edge (_headers, _redirects, static assets)
         → _worker.js (Nitro)
         → src/server.ts  fetch()
-             1. short-link check  (/drive, /github → 302)
-             2. TanStack Start server entry (SSR + server functions)
-             3. normalizeCatastrophicSsrResponse()
-             4. withSecurityHeaders()
+             1. runWithDbEnv(env, ...) (exposes D1 binding + secrets)
+             2. short-link check  (/drive, /github → 302)
+             3. TanStack Start server entry (SSR + server functions)
+             4. normalizeCatastrophicSsrResponse()
+             5. withSecurityHeaders()
 ```
 
 ### `src/server.ts`
@@ -52,11 +53,14 @@ File-based, one file per route, `src/routes/__root.tsx` is the only root layout.
 
 | File | URL | Notes |
 | --- | --- | --- |
-| `index.tsx` | `/` | Landing: class cards, Editor's Choice, counts |
-| `classes.$classId.tsx` | `/classes/:classId` | Slug is `icse-9`, `icse-10`, `isc-11`, `isc-12` |
-| `resources.tsx` + `resources.index/cisce/community.tsx` | `/resources[/cisce|/community]` | `/resources` is the global filename search; the other two are the source-scoped browsers, sharing one component |
+| `index.tsx` | `/` | Landing: hero, Continue studying, class cards, FAQ |
+| `classes.$classId.index.tsx` | `/classes/:classId` | Class hub (`icse-9`, `icse-10`, `isc-11`, `isc-12`), stream tabs, exam countdown |
+| `classes.$classId.$subjectSlug.tsx` | `/classes/:classId/:subjectSlug` | Subject hub with folders, trending strip, and deep-linked file preview |
+| `resources.tsx` + `resources.index/cisce/community.tsx` | `/resources[/cisce|/community]` | `/resources` is global Fuse.js search; the other two are source-scoped browsers |
+| `bookmarks.tsx` | `/bookmarks` | Persistent zero-account bookmarks & labels hub (LS + IndexedDB mirror, share links, backup) |
+| `timetables.tsx` + `timetables.index/$examSlug.tsx` | `/timetables[/:examSlug]` | Exam timetables & countdown planners (`icse-2027`, `isc-2027`) |
 | `contribute.tsx` | `/contribute` | Submission form |
-| `admin.tsx` | `/admin` | Passcode gate, dashboard, section pages via `?section=` |
+| `admin.tsx` | `/admin` | Passcode gate, Overview + Reports card, Deep Analytics, Manage, Contributions, Messages, Reports |
 | `sitemap[.]xml.ts` | `/sitemap.xml` | Real handler, generated per request |
 
 Query-parameter conventions matter because share links depend on them:
@@ -136,7 +140,7 @@ src/
 │   ├── lambda-prep.ts  # SITE_URL, pageHead(), class/subject metadata helpers
 │   ├── brand.ts      # logo + hero asset paths
 │   ├── redirects.ts  # /drive and /github destinations
-│   ├── db.ts         # Neon client singleton
+│   ├── db.ts         # Cloudflare D1 binding accessor (AsyncLocalStorage) + helpers
 │   ├── i18n.tsx      # dictionaries + t()
 │   ├── resources-data.ts / doxxmarks.ts / outbound-tracking.ts
 │   ├── resource-lookup-server.ts
