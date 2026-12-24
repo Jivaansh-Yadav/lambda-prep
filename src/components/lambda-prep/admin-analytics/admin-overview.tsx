@@ -4,6 +4,7 @@ import {
   BookOpen,
   Clock,
   Eye,
+  FileWarning,
   Flag,
   FolderSync,
   Gauge,
@@ -44,10 +45,7 @@ import { mergeDeepAnalytics } from '@/lib/analytics-merge';
 import { formatDurationMs } from '@/lib/engagement-metrics';
 import type { AdminSiteEngagementResult } from '@/lib/engagement-server';
 import type { SchemaStatus } from '@/lib/schema-version';
-import {
-  RESOURCE_ISSUE_TYPE_LABELS,
-  type ResourceIssueRow,
-} from '@/lib/resource-issues-server';
+import type { ResourceIssueRow } from '@/lib/resource-issues-server';
 import { formatBucketTooltip, formatDayLabel, formatHourLabel, formatMomentLabel } from '@/lib/time-labels';
 import {
   ADMIN_TONE_STYLES,
@@ -165,6 +163,7 @@ export const AdminOverview = memo(function AdminOverview({
   latestCommitSlot,
   schemaStatus,
   openIssuesCount = 0,
+  totalReportsCount,
   recentReports = [],
   pendingContributionsCount = 0,
   unreadMessagesCount = 0,
@@ -180,6 +179,7 @@ export const AdminOverview = memo(function AdminOverview({
   latestCommitSlot: ReactNode;
   schemaStatus?: SchemaStatus | null;
   openIssuesCount?: number;
+  totalReportsCount?: number;
   recentReports?: ResourceIssueRow[];
   pendingContributionsCount?: number;
   unreadMessagesCount?: number;
@@ -333,8 +333,188 @@ export const AdminOverview = memo(function AdminOverview({
     return list;
   }, [schemaStatus, openIssuesCount, summary.bounceRatePct, summary.d1Sessions, summary.todayWritesEstimate, deltas.bounceRatePts, deltas.viewsPct, onNavigate]);
 
+  const resolvedTotalReports = Math.max(totalReportsCount ?? recentReports.length, openIssuesCount);
+  const latestReport = recentReports[0] ?? null;
+
   return (
     <div className="space-y-6">
+      {/* Top 5-card Operational Pulse strip — directly under Overview title, above Performance snapshot */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <button
+          type="button"
+          onClick={() => onNavigate('manage')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
+                <FolderSync size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Last resource crawl</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex flex-wrap items-baseline gap-2.5">
+            {lastCrawlSummary?.delta !== null && lastCrawlSummary?.delta !== undefined ? (
+              <span
+                className={`inline-flex items-center gap-1 font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                  lastCrawlSummary.delta > 0
+                    ? 'text-[var(--green-ink)]'
+                    : lastCrawlSummary.delta < 0
+                      ? 'text-destructive'
+                      : 'text-foreground'
+                }`}
+              >
+                {lastCrawlSummary.delta > 0 ? (
+                  <TrendingUp size={18} aria-hidden="true" />
+                ) : lastCrawlSummary.delta < 0 ? (
+                  <TrendingDown size={18} aria-hidden="true" />
+                ) : null}
+                {lastCrawlSummary.delta > 0 ? `+${lastCrawlSummary.delta.toLocaleString()}` : lastCrawlSummary.delta.toLocaleString()}
+              </span>
+            ) : (
+              <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
+                {lastCrawlSummary?.grandTotal !== null && lastCrawlSummary?.grandTotal !== undefined
+                  ? lastCrawlSummary.grandTotal.toLocaleString()
+                  : '—'}
+              </span>
+            )}
+            <span className="text-xs font-medium text-muted-foreground">
+              {lastCrawlSummary?.delta !== null && lastCrawlSummary?.delta !== undefined ? 'files delta' : 'total files'}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-xs text-muted-foreground">
+            {lastCrawlSummary?.grandTotal !== null && lastCrawlSummary?.grandTotal !== undefined
+              ? `${lastCrawlSummary.grandTotal.toLocaleString()} indexed${lastCrawlSummary.runNumber ? ` · Run #${lastCrawlSummary.runNumber}` : ''}${lastCrawlSummary.createdAt ? ` · ${formatMomentLabel(lastCrawlSummary.createdAt)}` : ''}`
+              : 'Open Manage resources to inspect crawl history'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('contributions')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-[var(--amber-ink)]/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
+                <UploadCloud size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Pending contributions</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                pendingContributionsCount > 0 ? 'text-[var(--amber-ink)]' : 'text-foreground'
+              }`}
+            >
+              {pendingContributionsCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {pendingContributionsCount === 1 ? 'submission awaiting review' : 'submissions awaiting review'}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-xs text-muted-foreground">
+            {pendingContributionsCount > 0 ? 'Click to review student uploads' : 'All contributions reviewed'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('messages')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.indigo.iconBg}`}>
+                <Mail size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Unread messages</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                unreadMessagesCount > 0 ? 'text-primary' : 'text-foreground'
+              }`}
+            >
+              {unreadMessagesCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {unreadMessagesCount === 1 ? 'message unread' : 'messages unread'}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-xs text-muted-foreground">
+            {unreadMessagesCount > 0 ? 'Click to open inbox' : 'Inbox caught up'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('issues')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-destructive/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
+                <Flag size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Open reports</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                openIssuesCount > 0 ? 'text-[var(--rose-ink)]' : 'text-foreground'
+              }`}
+            >
+              {openIssuesCount.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {openIssuesCount === 1 ? 'flagged file open' : 'flagged files open'}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-xs text-muted-foreground">
+            {openIssuesCount > 0 ? 'Click to inspect file reports' : 'No open file issues'}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('issues')}
+          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-[var(--purple-ink)]/40 hover:bg-muted/30"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+                <FileWarning size={19} />
+              </span>
+              <span className="text-sm font-medium text-muted-foreground">Reports</span>
+            </div>
+            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+          <div className="mt-4 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                resolvedTotalReports > 0 ? 'text-[var(--purple-ink)]' : 'text-foreground'
+              }`}
+            >
+              {resolvedTotalReports.toLocaleString()}
+            </span>
+            <span className="text-xs font-medium text-muted-foreground">
+              {resolvedTotalReports === 1 ? 'file report logged' : 'file reports logged'}
+            </span>
+          </div>
+          <p className="mt-1.5 truncate text-xs text-muted-foreground" title={latestReport ? `${latestReport.fileName} (${latestReport.status})` : undefined}>
+            {latestReport ? `Latest: ${latestReport.fileName}` : 'No file reports yet'}
+          </p>
+        </button>
+      </div>
+
       {/* Clean hero snapshot card — flat Lambda Prep surface with crisp trend curve */}
       <section className="rounded-2xl border border-border bg-card p-6 sm:p-7">
         <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
@@ -887,226 +1067,6 @@ export const AdminOverview = memo(function AdminOverview({
         </AdminPanel>
 
         <div className="flex flex-col">{latestCommitSlot}</div>
-      </div>
-
-      {/* Reports summary card — latest student-flagged file reports */}
-      <AdminPanel tone="amber">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="flex items-center gap-2.5 text-base font-semibold text-foreground">
-            <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
-              <Flag size={17} />
-            </span>
-            Reports
-            {openIssuesCount > 0 && (
-              <span className="rounded-full border border-[var(--amber-ink)]/30 bg-[var(--amber-soft)] px-2 py-0.5 font-mono text-xs font-semibold text-[var(--amber-ink)]">
-                {openIssuesCount} open
-              </span>
-            )}
-          </h3>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => onNavigate('issues')}
-              className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
-            >
-              Open Reports <ArrowRight size={15} />
-            </button>
-            <AdminCardInfo title="Reports">
-              <AdminInfoNote lead="Central inbox for student-flagged files.">
-                Shows recent reports for broken links, wrong papers, typos, or missing pages submitted from any resource preview.
-              </AdminInfoNote>
-            </AdminCardInfo>
-          </div>
-        </div>
-
-        {recentReports.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-border bg-muted/25 px-4 py-6 text-center text-sm text-muted-foreground">
-            No file reports yet. When students flag a broken link, typo, or wrong paper, it appears here automatically.
-          </p>
-        ) : (
-          <ul className="divide-y divide-border rounded-xl border border-border bg-background">
-            {recentReports.slice(0, 5).map((report) => {
-              const statusTone =
-                report.status === 'open'
-                  ? 'border-[var(--amber-ink)]/30 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
-                  : report.status === 'reviewing'
-                    ? 'border-primary/30 bg-[var(--blue-soft)] text-primary'
-                    : report.status === 'resolved'
-                      ? 'border-[var(--green-ink)]/30 bg-[var(--green-soft)] text-[var(--green-ink)]'
-                      : 'border-border bg-muted text-muted-foreground';
-              return (
-                <li key={report.id}>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('issues')}
-                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-foreground">
-                        {report.fileName}
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {RESOURCE_ISSUE_TYPE_LABELS[report.issueType]}
-                        {report.classLabel ? ` · ${report.classLabel}` : ''}
-                        {' · '}
-                        {formatMomentLabel(report.createdAt)}
-                      </p>
-                    </div>
-                    <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${statusTone}`}>
-                      {report.status}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </AdminPanel>
-
-      {/* Bottom 4-card Operational Pulse strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => onNavigate('manage')}
-          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-muted/30"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
-                <FolderSync size={19} />
-              </span>
-              <span className="text-sm font-medium text-muted-foreground">Last resource crawl</span>
-            </div>
-            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-          </div>
-          <div className="mt-4 flex flex-wrap items-baseline gap-2.5">
-            {lastCrawlSummary?.delta !== null && lastCrawlSummary?.delta !== undefined ? (
-              <span
-                className={`inline-flex items-center gap-1 font-mono text-2xl font-bold tracking-tight tabular-nums ${
-                  lastCrawlSummary.delta > 0
-                    ? 'text-[var(--green-ink)]'
-                    : lastCrawlSummary.delta < 0
-                      ? 'text-destructive'
-                      : 'text-foreground'
-                }`}
-              >
-                {lastCrawlSummary.delta > 0 ? (
-                  <TrendingUp size={18} aria-hidden="true" />
-                ) : lastCrawlSummary.delta < 0 ? (
-                  <TrendingDown size={18} aria-hidden="true" />
-                ) : null}
-                {lastCrawlSummary.delta > 0 ? `+${lastCrawlSummary.delta.toLocaleString()}` : lastCrawlSummary.delta.toLocaleString()}
-              </span>
-            ) : (
-              <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">
-                {lastCrawlSummary?.grandTotal !== null && lastCrawlSummary?.grandTotal !== undefined
-                  ? lastCrawlSummary.grandTotal.toLocaleString()
-                  : '—'}
-              </span>
-            )}
-            <span className="text-xs font-medium text-muted-foreground">
-              {lastCrawlSummary?.delta !== null && lastCrawlSummary?.delta !== undefined ? 'files delta' : 'total files'}
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {lastCrawlSummary?.grandTotal !== null && lastCrawlSummary?.grandTotal !== undefined
-              ? `${lastCrawlSummary.grandTotal.toLocaleString()} indexed${lastCrawlSummary.runNumber ? ` · Run #${lastCrawlSummary.runNumber}` : ''}${lastCrawlSummary.createdAt ? ` · ${formatMomentLabel(lastCrawlSummary.createdAt)}` : ''}`
-              : 'Open Manage resources to inspect crawl history'}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('contributions')}
-          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-[var(--amber-ink)]/40 hover:bg-muted/30"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
-                <UploadCloud size={19} />
-              </span>
-              <span className="text-sm font-medium text-muted-foreground">Pending contributions</span>
-            </div>
-            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-          </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span
-              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
-                pendingContributionsCount > 0 ? 'text-[var(--amber-ink)]' : 'text-foreground'
-              }`}
-            >
-              {pendingContributionsCount.toLocaleString()}
-            </span>
-            <span className="text-xs font-medium text-muted-foreground">
-              {pendingContributionsCount === 1 ? 'submission awaiting review' : 'submissions awaiting review'}
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {pendingContributionsCount > 0 ? 'Click to review student uploads' : 'All contributions reviewed'}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('messages')}
-          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-muted/30"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.indigo.iconBg}`}>
-                <Mail size={19} />
-              </span>
-              <span className="text-sm font-medium text-muted-foreground">Unread messages</span>
-            </div>
-            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-          </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span
-              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
-                unreadMessagesCount > 0 ? 'text-primary' : 'text-foreground'
-              }`}
-            >
-              {unreadMessagesCount.toLocaleString()}
-            </span>
-            <span className="text-xs font-medium text-muted-foreground">
-              {unreadMessagesCount === 1 ? 'message unread' : 'messages unread'}
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {unreadMessagesCount > 0 ? 'Click to open inbox' : 'Inbox caught up'}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('issues')}
-          className="group rounded-2xl border border-border bg-card p-5 text-left transition-colors hover:border-destructive/40 hover:bg-muted/30"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
-                <Flag size={19} />
-              </span>
-              <span className="text-sm font-medium text-muted-foreground">Open reports</span>
-            </div>
-            <ArrowUpRight size={15} className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-          </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span
-              className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
-                openIssuesCount > 0 ? 'text-[var(--rose-ink)]' : 'text-foreground'
-              }`}
-            >
-              {openIssuesCount.toLocaleString()}
-            </span>
-            <span className="text-xs font-medium text-muted-foreground">
-              {openIssuesCount === 1 ? 'flagged file open' : 'flagged files open'}
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            {openIssuesCount > 0 ? 'Click to inspect file reports' : 'No open file issues'}
-          </p>
-        </button>
       </div>
     </div>
   );

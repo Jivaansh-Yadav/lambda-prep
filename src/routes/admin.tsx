@@ -243,6 +243,7 @@ function AdminPage() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [schemaStatus, setSchemaStatus] = useState<SchemaStatus | null>(null);
   const [openIssuesCount, setOpenIssuesCount] = useState(0);
+  const [totalReportsCount, setTotalReportsCount] = useState(0);
   const [recentReports, setRecentReports] = useState<ResourceIssueRow[]>([]);
   const [pendingContributionsCount, setPendingContributionsCount] = useState(0);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
@@ -501,6 +502,7 @@ function AdminPage() {
       .then((res) => {
         if (res.configured) {
           setOpenIssuesCount(res.openCount);
+          setTotalReportsCount(res.rows.length);
           setRecentReports(res.rows.slice(0, 5));
         }
       })
@@ -1108,6 +1110,7 @@ function AdminPage() {
               latestCommitSlot={<LatestCommitCard />}
               schemaStatus={schemaStatus}
               openIssuesCount={openIssuesCount}
+              totalReportsCount={totalReportsCount}
               recentReports={recentReports}
               pendingContributionsCount={pendingContributionsCount}
               unreadMessagesCount={unreadMessagesCount}
