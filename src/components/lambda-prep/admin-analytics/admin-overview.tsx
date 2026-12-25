@@ -56,6 +56,7 @@ import {
   AnomalyAlertsStrip,
   PeriodDeltaBadge,
 } from './admin-ui';
+import { AdminOverviewSkeleton } from './admin-skeleton';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
 
 type OverviewDestination = 'analytics' | 'stats' | 'manage' | 'contributions' | 'messages' | 'issues';
@@ -342,6 +343,10 @@ export const AdminOverview = memo(function AdminOverview({
 
   const resolvedTotalReports = Math.max(totalReportsCount ?? recentReports.length, openIssuesCount);
   const latestReport = recentReports[0] ?? null;
+
+  if (loading) {
+    return <AdminOverviewSkeleton rangeLabel={rangeLabel} />;
+  }
 
   return (
     <div className="space-y-6">

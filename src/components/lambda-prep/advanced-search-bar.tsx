@@ -423,7 +423,7 @@ export function AdvancedSearchBar({
     <div className="adv-search-shell" ref={shellRef}>
       <div className="adv-search-row">
         <div className="adv-search-input-anchor" ref={anchorRef}>
-          <label className={`search-field adv-search-input-wrap${error ? ' has-error' : ''}`}>
+          <label className={`search-field adv-search-input-wrap${error ? ' has-error' : ''}`} data-tour="resources-search-input">
             <Search size={17} className="adv-search-icon" aria-hidden="true" />
             <input
               ref={inputRef}
@@ -569,6 +569,7 @@ export function AdvancedSearchBar({
             type="button"
             ref={toggleRef}
             className={`adv-filter-toggle${panelOpen || structuredFilterCount > 0 ? ' is-active' : ''}`}
+            data-tour="resources-filters-toggle"
             aria-expanded={panelOpen}
             onClick={togglePanel}
           >

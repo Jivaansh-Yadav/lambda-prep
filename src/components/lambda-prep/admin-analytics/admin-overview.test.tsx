@@ -62,4 +62,24 @@ describe('AdminOverview operational strip & Reports card', () => {
     reportsBtn.click();
     expect(onNavigate).toHaveBeenCalledWith('issues');
   });
+
+  it('renders a ghost loading skeleton instead of zeroed/stale cards while loading', () => {
+    render(
+      <AdminOverview
+        rangeLabel="Last 24 hours"
+        traffic={null}
+        rum={null}
+        engagement={null}
+        resourceStats={null}
+        loading={true}
+        latestCommitSlot={<div>Latest commit</div>}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    const status = screen.getByRole('status', { name: /loading overview analytics for last 24 hours/i });
+    expect(status.getAttribute('aria-busy')).toBe('true');
+    expect(screen.queryByText('Performance snapshot')).toBeNull();
+    expect(screen.queryByText('Pending contributions')).toBeNull();
+  });
 });

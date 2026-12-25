@@ -9,7 +9,6 @@ import {
   GitCompareArrows,
   Globe2,
   Layers,
-  Loader2,
   MousePointerClick,
   Radio,
   Search as SearchIcon,
@@ -66,6 +65,7 @@ import {
   downloadCsv,
 } from './admin-ui';
 import { ClassSubjectDetailedPanel, ClassSubjectSummaryRow } from './class-subject-panel';
+import { DeepAnalyticsSkeleton } from './admin-skeleton';
 import { AnalyticsExportMenu } from './export-menu';
 import { buildAnalyticsExportSections, type ExportMeta } from '@/lib/admin-export';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
@@ -840,7 +840,7 @@ export function DeepAnalyticsView({
 
   const { sources, summary, deltas } = merged;
   const anyConfigured = sources.hasTraffic || sources.hasRum || sources.hasEngagement;
-  const isInitialLoading = loading && !traffic && !rum && !engagement;
+  const isInitialLoading = loading;
 
   const analyticRangeMeta = useMemo(() => {
     const rollup =
@@ -965,12 +965,7 @@ export function DeepAnalyticsView({
   }
 
   if (isInitialLoading) {
-    return (
-      <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-border bg-card py-24 text-sm text-muted-foreground">
-        <Loader2 size={18} className="animate-spin text-primary" />
-        Loading analytics…
-      </div>
-    );
+    return <DeepAnalyticsSkeleton rangeLabel={rangeLabel} mode={mode} />;
   }
 
   if (!anyConfigured && !loading) {

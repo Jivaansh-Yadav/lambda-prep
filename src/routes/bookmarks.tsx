@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BackLink } from '@/components/lambda-prep/back-link';
+import { OnboardingTour, OnboardingTourTrigger } from '@/components/lambda-prep/onboarding-tour';
+import { BOOKMARKS_TOUR_STEPS } from '@/components/lambda-prep/onboarding-steps';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -180,6 +182,7 @@ function BookmarksPage() {
     permissionState: 'unsupported',
   });
   const [syncingStorage, setSyncingStorage] = useState(false);
+  const [tourReplay, setTourReplay] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refreshStorageHealth = async () => {
@@ -461,38 +464,41 @@ function BookmarksPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void handleShare()}
-            disabled={activeList ? activeList.items.length === 0 : uniqueEntries.length === 0}
-            className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
-          >
-            {copiedShare ? <Check size={14} /> : <Link2 size={14} />}
-            {copiedShare ? 'Link copied' : activeList ? `Share “${activeList.name}”` : 'Share all'}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleExportJson}
-            disabled={uniqueEntries.length === 0}
-            className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
-          >
-            <Download size={14} />
-            Backup JSON
-          </Button>
-          <Button
-            type="button"
-            variant={importOpen ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => setImportOpen((prev) => !prev)}
-            className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
-          >
-            <Import size={14} />
-            Import
-          </Button>
+          <OnboardingTourTrigger onClick={() => setTourReplay(n => n + 1)} />
+          <div className="flex flex-wrap items-center gap-2" data-tour="bookmarks-actions">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void handleShare()}
+              disabled={activeList ? activeList.items.length === 0 : uniqueEntries.length === 0}
+              className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
+            >
+              {copiedShare ? <Check size={14} /> : <Link2 size={14} />}
+              {copiedShare ? 'Link copied' : activeList ? `Share “${activeList.name}”` : 'Share all'}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleExportJson}
+              disabled={uniqueEntries.length === 0}
+              className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
+            >
+              <Download size={14} />
+              Backup JSON
+            </Button>
+            <Button
+              type="button"
+              variant={importOpen ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setImportOpen((prev) => !prev)}
+              className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
+            >
+              <Import size={14} />
+              Import
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -642,7 +648,7 @@ function BookmarksPage() {
       <div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
         {/* Labels column */}
         <aside className="min-w-0 space-y-4">
-          <div className="rounded-2xl border border-border bg-card p-3.5">
+          <div className="rounded-2xl border border-border bg-card p-3.5" data-tour="bookmarks-labels">
             <div className="mb-2 flex items-center justify-between px-1">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 Labels
@@ -813,7 +819,7 @@ function BookmarksPage() {
           </div>
 
           {/* Live storage status & manual sync card */}
-          <div className="rounded-2xl border border-border bg-card p-3.5 text-xs">
+          <div className="rounded-2xl border border-border bg-card p-3.5 text-xs" data-tour="bookmarks-storage">
             <div className="flex items-start justify-between gap-2">
               <div className="flex min-w-0 items-start gap-2">
                 {storageHealth.persistence === 'persisted' ? (
@@ -869,7 +875,7 @@ function BookmarksPage() {
 
         {/* Bookmarks list column */}
         <section className="min-w-0 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3" data-tour="bookmarks-search">
             <div className="relative min-w-0 flex-1">
               <Search
                 size={15}
@@ -993,6 +999,7 @@ function BookmarksPage() {
           )}
         </section>
       </div>
+      <OnboardingTour tourId="bookmarks" steps={BOOKMARKS_TOUR_STEPS} replaySignal={tourReplay} />
     </main>
   );
 }

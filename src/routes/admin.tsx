@@ -114,6 +114,7 @@ import {
   type AdminSiteEngagementResult,
 } from '@/lib/engagement-server';
 import { AdminOverview } from '@/components/lambda-prep/admin-analytics/admin-overview';
+import { ResourceStatsSkeleton } from '@/components/lambda-prep/admin-analytics/admin-skeleton';
 import {
   DeepAnalyticsView,
   type AnalyticsDashboardMode,
@@ -253,6 +254,7 @@ function AdminPage() {
     runNumber?: number | null;
     createdAt?: string | null;
   } | null>(null);
+  const [overviewOpsLoaded, setOverviewOpsLoaded] = useState(false);
   const [initialManageTab, setInitialManageTab] = useState<'drive' | 'workflow'>('drive');
 
   async function handleUnlock(e: React.FormEvent) {
@@ -275,6 +277,7 @@ function AdminPage() {
         setEngagementResult(null);
         setResourceStats(null);
         setResourceStatsError(null);
+        setOverviewOpsLoaded(false);
         setAuthed(true);
         await loadTraffic(range);
       } else if (check.lockedOutSeconds) {
@@ -498,33 +501,35 @@ function AdminPage() {
     if (!schemaStatus) {
       void getAdminSchemaStatus().then(setSchemaStatus).catch(() => undefined);
     }
-    void listAdminResourceIssues({ data: { status: 'all' } })
+    let cancelled = false;
+    const issuesTask = listAdminResourceIssues({ data: { status: 'all' } })
       .then((res) => {
-        if (res.configured) {
+        if (!cancelled && res.configured) {
           setOpenIssuesCount(res.openCount);
           setTotalReportsCount(res.rows.length);
           setRecentReports(res.rows.slice(0, 5));
         }
       })
       .catch(() => undefined);
-    void getAdminContributions({ data: {} })
+    const contribTask = getAdminContributions({ data: {} })
       .then((res) => {
-        if (res.configured) {
+        if (!cancelled && res.configured) {
           setPendingContributionsCount(
             res.contributions.filter((c) => c.status === 'pending').length,
           );
         }
       })
       .catch(() => undefined);
-    void getAdminContactMessages({ data: {} })
+    const msgTask = getAdminContactMessages({ data: {} })
       .then((res) => {
-        if (res.configured) {
+        if (!cancelled && res.configured) {
           setUnreadMessagesCount(res.messages.filter((m) => m.status === 'unread').length);
         }
       })
       .catch(() => undefined);
-    void getResourceCatalogueHistory({ data: { limit: 10 } })
+    const crawlTask = getResourceCatalogueHistory({ data: { limit: 10 } })
       .then((res) => {
+        if (cancelled) return;
         if (res.ok) {
           const withCounts = res.runs.find((r) => r.counts !== null);
           if (withCounts && withCounts.counts) {
@@ -548,6 +553,11 @@ function AdminPage() {
         }
       })
       .catch(() => undefined);
+    if (!overviewOpsLoaded) {
+      void Promise.allSettled([issuesTask, contribTask, msgTask, crawlTask]).then(() => {
+        if (!cancelled) setOverviewOpsLoaded(true);
+      });
+    }
     if ((!openSection || openSection === 'analytics') && !rumResult && !rumLoading) {
       void loadRum(range);
     }
@@ -563,6 +573,9 @@ function AdminPage() {
     if (openSection === 'analytics' && !doxxResult && !doxxLoading) {
       void loadDoxx(range);
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openSection, authed]);
 
@@ -652,6 +665,7 @@ function AdminPage() {
     setEngagementResult(null);
     setResourceStats(null);
     setResourceStatsError(null);
+    setOverviewOpsLoaded(false);
   }
 
   // Keyboard QoL shortcuts: Cmd/Ctrl+K command palette, 1-7 switch views,
@@ -850,11 +864,37 @@ function AdminPage() {
   const activeMeta = NAV_META[activeKey];
   const activeToneStyles = ADMIN_TONE_STYLES[activeMeta.tone];
   const showRangeControls = activeKey === 'overview' || activeKey === 'analytics' || activeKey === 'stats';
+  const overviewNeedsData =
+    loading ||
+    rumLoading ||
+    engagementLoading ||
+    resourceStatsLoading ||
+    !result ||
+    !rumResult ||
+    !engagementResult ||
+    (!resourceStats && !resourceStatsError) ||
+    !overviewOpsLoaded;
+
+  const deepAnalyticsNeedsData =
+    loading ||
+    rumLoading ||
+    engagementLoading ||
+    resourceStatsLoading ||
+    !result ||
+    !rumResult ||
+    !engagementResult ||
+    (!resourceStats && !resourceStatsError) ||
+    (analyticsMode === 'detailed' &&
+      (campaignLoading || doxxLoading || !campaignResult || !doxxResult));
+
+  const resourceStatsNeedsData =
+    (resourceStatsLoading || !resourceStats) && !resourceStatsError;
+
   const isRefreshing =
     loading ||
-    (activeKey === 'overview' && (rumLoading || engagementLoading || resourceStatsLoading)) ||
-    (activeKey === 'analytics' && (rumLoading || engagementLoading || campaignLoading || doxxLoading)) ||
-    (activeKey === 'stats' && resourceStatsLoading);
+    (activeKey === 'overview' && overviewNeedsData) ||
+    (activeKey === 'analytics' && deepAnalyticsNeedsData) ||
+    (activeKey === 'stats' && resourceStatsNeedsData);
 
   const selectNav = (key: NavKey) => setOpenSection(key === 'overview' ? null : key);
 
@@ -1106,7 +1146,7 @@ function AdminPage() {
               rum={rumResult}
               engagement={engagementResult}
               resourceStats={resourceStats}
-              loading={loading || rumLoading || engagementLoading || resourceStatsLoading}
+              loading={overviewNeedsData}
               latestCommitSlot={<LatestCommitCard />}
               schemaStatus={schemaStatus}
               openIssuesCount={openIssuesCount}
@@ -1130,7 +1170,7 @@ function AdminPage() {
             campaign={campaignResult}
             doxx={doxxResult}
             resourceStats={resourceStats}
-            loading={loading || rumLoading || engagementLoading || resourceStatsLoading}
+            loading={deepAnalyticsNeedsData}
             campaignSection={
               <CampaignSourcesSection
                 result={campaignResult}
@@ -1155,7 +1195,7 @@ function AdminPage() {
             range={range}
             rangeLabel={rangeLabel}
             state={resourceStats}
-            loading={resourceStatsLoading}
+            loading={resourceStatsNeedsData}
             error={resourceStatsError}
           />
         )}
@@ -3471,9 +3511,7 @@ function ResourceStatsCard({
         )}
 
         {loading && !state && (
-          <div className="flex items-center justify-center gap-2.5 py-12 text-sm text-muted-foreground">
-            <Loader2 size={18} className="animate-spin text-indigo-500" /> Loading resource stats…
-          </div>
+          <ResourceStatsSkeleton rangeLabel={rangeLabel} />
         )}
 
         {state && !state.configured && (

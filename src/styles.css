@@ -4502,6 +4502,367 @@ textarea[aria-invalid="true"],
   }
 }
 
+/* =====================================================================
+   ONBOARDING SPOTLIGHT TOUR (Resources & Bookmarks only)
+   Uses 4 plain fixed edge panels for blurred dim scrim (leaving the
+   focused control crisp without SVG masks/canvas) and GPU-composited
+   transform/opacity motion for smooth performance on low-end devices.
+   ===================================================================== */
+.tour-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+.tour-trigger-btn:hover {
+  border-color: color-mix(in oklch, var(--primary) 45%, var(--border));
+  color: var(--primary);
+  background: var(--blue-soft);
+}
+.tour-trigger-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+
+.tour-backdrop-panel {
+  position: fixed;
+  left: 0;
+  top: 0;
+  background: oklch(0.14 0.03 260 / 54%);
+  pointer-events: auto;
+  will-change: transform;
+  animation: overlay-fade-in 180ms ease-out;
+}
+.dark .tour-backdrop-panel {
+  background: oklch(0.05 0.02 260 / 70%);
+}
+.tour-backdrop-panel.is-blurred {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.tour-spotlight-ring {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border-radius: 12px;
+  border: 2px solid var(--primary);
+  box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary) 24%, transparent);
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+@keyframes tour-step-fade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.tour-card {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 92;
+  overflow: visible;
+  pointer-events: auto;
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid color-mix(in oklch, var(--primary) 28%, var(--border));
+  border-radius: 14px;
+  box-shadow: 0 20px 44px oklch(0.14 0.03 260 / 26%), 0 2px 8px oklch(0.14 0.03 260 / 12%);
+  will-change: transform;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  outline: none;
+}
+.tour-card-scroll {
+  max-height: calc(100dvh - 28px);
+  overflow-y: auto;
+  border-radius: 13px;
+}
+.dark .tour-card {
+  box-shadow: 0 24px 52px oklch(0 0 0 / 60%), 0 0 0 1px oklch(1 0 0 / 6%);
+}
+.tour-card.is-centered {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.tour-card-arrow {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--card);
+  border: 1px solid color-mix(in oklch, var(--primary) 28%, var(--border));
+  pointer-events: none;
+}
+.tour-card-arrow.is-top {
+  top: -7px;
+  transform: translateX(-50%) rotate(45deg);
+  border-right: none;
+  border-bottom: none;
+}
+.tour-card-arrow.is-bottom {
+  bottom: -7px;
+  transform: translateX(-50%) rotate(45deg);
+  border-left: none;
+  border-top: none;
+}
+.tour-card-arrow.is-left {
+  left: -7px;
+  transform: translateY(-50%) rotate(45deg);
+  border-right: none;
+  border-top: none;
+}
+.tour-card-arrow.is-right {
+  right: -7px;
+  transform: translateY(-50%) rotate(45deg);
+  border-left: none;
+  border-bottom: none;
+}
+
+.tour-progress-track {
+  height: 3px;
+  width: 100%;
+  background: var(--secondary);
+  border-radius: 14px 14px 0 0;
+  overflow: hidden;
+}
+.tour-progress-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--primary);
+  transform-origin: left center;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tour-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 0;
+}
+.tour-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tour-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--primary);
+  white-space: nowrap;
+}
+.tour-counter {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tour-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.tour-close-btn:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.tour-step-body {
+  padding: 10px 18px 14px;
+  animation: tour-step-fade 190ms ease-out;
+}
+.tour-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
+.tour-description {
+  margin-top: 6px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+
+.tour-highlights {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+}
+.tour-highlight-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tour-highlight-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.tour-highlight-detail {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.tour-tip {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.tour-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.tour-step-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tour-step-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+.tour-step-dot.is-done {
+  background: color-mix(in oklch, var(--primary) 55%, var(--border));
+}
+.tour-step-dot.is-active {
+  background: var(--primary);
+  transform: scaleX(2.1);
+}
+
+.tour-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tour-skip-btn {
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.tour-skip-btn:hover {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+.tour-nav-btn {
+  height: 36px;
+  padding-inline: 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  gap: 5px;
+}
+
+@media (max-width: 640px) {
+  .tour-card {
+    border-radius: 14px;
+  }
+  .tour-title {
+    font-size: 16.5px;
+  }
+  .tour-description {
+    font-size: 13px;
+  }
+  .tour-card-foot {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .tour-actions {
+    margin-left: auto;
+  }
+  .tour-nav-btn,
+  .tour-trigger-btn {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-backdrop-panel.is-blurred {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .tour-spotlight-ring,
+  .tour-card,
+  .tour-progress-fill,
+  .tour-step-dot,
+  .tour-step-body {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
 
 
 

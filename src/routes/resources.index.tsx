@@ -26,6 +26,8 @@ import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
 import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
 import { Button } from '@/components/ui/button';
 import { CommunityLinks } from '@/components/lambda-prep/community-links';
+import { OnboardingTour, OnboardingTourTrigger } from '@/components/lambda-prep/onboarding-tour';
+import { RESOURCES_TOUR_STEPS } from '@/components/lambda-prep/onboarding-steps';
 import {
   applyFiltersToParams,
   filtersDescribeSameUrl,
@@ -127,6 +129,7 @@ function Resources() {
   const [corpusRequested, setCorpusRequested] = useState(false);
   const [libraryHits, setLibraryHits] = useState<ResourceSearchHit[] | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  const [tourReplay, setTourReplay] = useState(0);
 
   useEffect(() => {
     if (!corpusRequested) return;
@@ -217,8 +220,13 @@ function Resources() {
   return (
     <main className="container content-page">
       <div className="content-header">
-        <h1>{t('resources.title')}<span className="text-primary">.</span></h1>
-        <p className="page-intro">{t('resources.intro')}</p>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <h1>{t('resources.title')}<span className="text-primary">.</span></h1>
+            <p className="page-intro">{t('resources.intro')}</p>
+          </div>
+          <OnboardingTourTrigger onClick={() => setTourReplay(n => n + 1)} />
+        </div>
       </div>
 
       <AdvancedSearchBar
@@ -285,7 +293,7 @@ function Resources() {
         )
       ) : (
         <>
-          <div className="library-quick-searches">
+          <div className="library-quick-searches" data-tour="resources-quick-searches">
             <span className="library-quick-label">Try searching for</span>
             {QUICK_SEARCHES.map(example => (
               <button
@@ -301,7 +309,7 @@ function Resources() {
               </button>
             ))}
           </div>
-          <div className="source-grid">
+          <div className="source-grid" data-tour="resources-sources">
           <div className="source-card tone-green">
             <Link to="/resources/community" className="source-card-link" aria-label={t('resources.community.title')} />
             <span className="subject-icon"><UsersRound /></span>
@@ -319,6 +327,7 @@ function Resources() {
           </div>
         </>
       )}
+      <OnboardingTour tourId="resources" steps={RESOURCES_TOUR_STEPS} replaySignal={tourReplay} />
     </main>
   );
 }

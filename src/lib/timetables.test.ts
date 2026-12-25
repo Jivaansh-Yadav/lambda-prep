@@ -207,6 +207,13 @@ describe('shouldShowTimetableAnnouncement (weekly cooldown)', () => {
   it('shows again for legacy permanent "1" flag so returning users switch to the weekly cadence', () => {
     expect(shouldShowTimetableAnnouncement('1', baseNow)).toBe(true);
   });
+
+  it('shows again if a stored timestamp is unexpectedly in the future (clock skew)', () => {
+    const futureTs = String(baseNow + 30 * 86_400_000);
+    expect(shouldShowTimetableAnnouncement(futureTs, baseNow)).toBe(true);
+    const minorJitter = String(baseNow + 10_000);
+    expect(shouldShowTimetableAnnouncement(minorJitter, baseNow)).toBe(false);
+  });
 });
 
 

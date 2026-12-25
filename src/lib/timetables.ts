@@ -1515,6 +1515,8 @@ export function shouldShowTimetableAnnouncement(
   if (!storedDismissedAt) return true;
   const dismissedAt = Number(storedDismissedAt);
   if (!Number.isFinite(dismissedAt) || dismissedAt <= 0) return true;
+  // Guard against future clock skew so a stale future timestamp cannot suppress the popup indefinitely.
+  if (dismissedAt > nowMs + 60_000) return true;
   return nowMs - dismissedAt >= TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS;
 }
 

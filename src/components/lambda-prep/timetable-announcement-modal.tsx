@@ -98,20 +98,52 @@ export function TimetableAnnouncementModal() {
   const isSuppressedRoute = pathname.startsWith('/timetables') || pathname.startsWith('/admin');
 
   useEffect(() => {
-    if (isSuppressedRoute) {
-      setOpen(false);
-      return;
-    }
-    const nowDate = new Date();
-    try {
-      const stored = window.localStorage.getItem(TIMETABLE_ANNOUNCEMENT_STORAGE_KEY);
-      if (!shouldShowTimetableAnnouncement(stored, nowDate.getTime())) return;
-    } catch {
-      // Storage unavailable (private browsing restrictions) — still show once per mount.
-    }
-    setNow(nowDate);
-    setOpen(true);
+    const evaluate = () => {
+      if (isSuppressedRoute) {
+        setOpen(false);
+        return;
+      }
+      const nowDate = new Date();
+      try {
+        const stored = window.localStorage.getItem(TIMETABLE_ANNOUNCEMENT_STORAGE_KEY);
+        if (!shouldShowTimetableAnnouncement(stored, nowDate.getTime())) {
+          setOpen(false);
+          return;
+        }
+      } catch {
+        // Storage unavailable (private browsing restrictions) — still show once per mount.
+      }
+      setNow(nowDate);
+      setOpen(true);
+    };
+
+    evaluate();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') evaluate();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [isSuppressedRoute]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const isVisible = open && !isSuppressedRoute;
+    if (isVisible) {
+      document.documentElement.dataset['timetablePopupOpen'] = 'true';
+    } else {
+      delete document.documentElement.dataset['timetablePopupOpen'];
+    }
+    window.dispatchEvent(new CustomEvent('lambda-prep:timetable-popup-change', { detail: { open: isVisible } }));
+    return () => {
+      if (isVisible) {
+        delete document.documentElement.dataset['timetablePopupOpen'];
+        window.dispatchEvent(new CustomEvent('lambda-prep:timetable-popup-change', { detail: { open: false } }));
+      }
+    };
+  }, [open, isSuppressedRoute]);
 
   function dismiss() {
     setOpen(false);
