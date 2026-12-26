@@ -1,16 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bookmark, ChevronDown, ChevronUp, Contrast, Download, Eye, FileText, Flag, Maximize, Minimize, Share2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Eye, FileText, Flag, Share2 } from 'lucide-react';
 import { useFullscreen } from '@/hooks/use-fullscreen';
-import { useFrameLoad } from '@/hooks/use-frame-load';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 import { useI18n } from '@/lib/i18n';
 import { getGroupLabel, type ResourceItem } from '@/lib/resources-data';
 import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
-import { FrameStatus } from '@/components/lambda-prep/frame-status';
+import { PdfReader } from '@/components/lambda-prep/pdf-reader';
 import { ResourceRatingControl } from '@/components/lambda-prep/resource-rating';
 import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
 import { ResourceCommentsControl } from '@/components/lambda-prep/resource-comments';
-import { ShareWidget } from '@/components/lambda-prep/share-widget';
 import { BookmarksPanel } from '@/components/lambda-prep/bookmarks-panel';
 import { ReportIssueModal } from '@/components/lambda-prep/report-issue-modal';
 import { recordResourceView } from '@/lib/views-server';
@@ -20,11 +18,6 @@ import { startResourceTimeSession, trackEngagementResourceOpen } from '@/lib/eng
 import { isBookmarkedAnywhere, recordRecentlyViewed, subscribeStudyStorage } from '@/lib/study-storage';
 import { formatFileSize } from '@/lib/format';
 import { PDF_INVERT_STORAGE_KEY } from '@/lib/viewer-preferences';
-import {
-  TOOLBAR_IDLE_HIDE_MS,
-  TOOLBAR_LEAVE_HIDE_MS,
-  buildResourceDownloadUrl,
-} from '@/lib/download-url';
 import { OnboardingTour, OnboardingTourTrigger } from '@/components/lambda-prep/onboarding-tour';
 import { WATCH_TOUR_STEPS } from '@/components/lambda-prep/onboarding-steps';
 
@@ -128,30 +121,17 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
 export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWatchProps) {
   const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const toolbarRef = useRef<HTMLDivElement>(null);
-  const toolbarTimerRef = useRef<number | null>(null);
-  const toolbarHoveredRef = useRef(false);
   const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
   const [sideHeight, setSideHeight] = useState<number | undefined>(undefined);
   const [viewCount, setViewCount] = useState<number | null>(null);
   const [shareCount, setShareCount] = useState<number | null>(null);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
-  const [toolbarVisible, setToolbarVisible] = useState(true);
   const [tourReplay, setTourReplay] = useState(0);
-  // Dark-reading toggle for the embedded preview: Drive's PDF/doc viewer is
-  // always a bright white page, which can be harsh in low light. There's no
-  // same-origin access into the iframe's own document to theme it properly,
-  // so this applies a CSS filter to the iframe itself instead — the one lever
-  // available from outside. Persisted, because a reader who needs it needs it
-  // on every file and every visit, not just until the next reload.
+  // Persisted dark-reading toggle: applies soft luminance inversion to the
+  // PDF page canvas only (never to the chrome toolbar or user ink strokes).
   const [inverted, toggleInverted] = usePersistedFlag(PDF_INVERT_STORAGE_KEY);
-  // The preview is a cross-origin Drive document that paints nothing at all
-  // until its own viewer bundle boots, so the frame reports its own first paint.
-  const frame = useFrameLoad(active.id);
 
   // Build relative link for local study-storage lists so links remain valid across origins.
   const studyHref = (() => {
@@ -168,6 +148,40 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     sync();
     return subscribeStudyStorage(sync);
   }, [active.id]);
+
+  // Prefix the site title and og:title with the open PDF name so browser
+  // history entries are easy to scan and sort.
+  const baseHeadTitlesRef = useRef<{ title: string; ogTitle: string | null } | null>(null);
+  useEffect(() => {
+    const ogMeta = document.querySelector<HTMLMetaElement>('meta[property="og:title"]');
+    if (!baseHeadTitlesRef.current) {
+      baseHeadTitlesRef.current = {
+        title: document.title,
+        ogTitle: ogMeta?.getAttribute('content') ?? null,
+      };
+    }
+    const base = baseHeadTitlesRef.current;
+    const cleanName = active.name.trim();
+    if (cleanName) {
+      document.title = base.title ? `${cleanName} | ${base.title}` : cleanName;
+      if (ogMeta) {
+        const ogBase = base.ogTitle ?? base.title;
+        ogMeta.setAttribute('content', ogBase ? `${cleanName} | ${ogBase}` : cleanName);
+      }
+    }
+  }, [active.name]);
+
+  useEffect(() => {
+    return () => {
+      const base = baseHeadTitlesRef.current;
+      if (!base) return;
+      document.title = base.title;
+      const ogMeta = document.querySelector<HTMLMetaElement>('meta[property="og:title"]');
+      if (ogMeta && base.ogTitle !== null) {
+        ogMeta.setAttribute('content', base.ogTitle);
+      }
+    };
+  }, []);
 
   // Record one view per file load (not per render) — fires whenever the
   // active file's id changes, including the very first file shown. Also
@@ -230,64 +244,6 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     return () => { observer.disconnect(); window.removeEventListener('resize', update); };
   }, []);
 
-  const clearToolbarTimer = useCallback(() => {
-    if (toolbarTimerRef.current !== null) {
-      window.clearTimeout(toolbarTimerRef.current);
-      toolbarTimerRef.current = null;
-    }
-  }, []);
-
-  const keepToolbarPinned = bookmarksOpen || shareOpen || frame.isLoading || frame.isSlow;
-
-  const scheduleToolbarHide = useCallback((delayMs: number) => {
-    clearToolbarTimer();
-    if (keepToolbarPinned || toolbarHoveredRef.current) return;
-    toolbarTimerRef.current = window.setTimeout(() => {
-      toolbarTimerRef.current = null;
-      if (toolbarRef.current?.matches(':hover, :focus-within')) return;
-      if (toolbarRef.current?.getAttribute('data-tour-active-target') === 'true') return;
-      setToolbarVisible(false);
-    }, delayMs);
-  }, [clearToolbarTimer, keepToolbarPinned]);
-
-  const wakeToolbar = useCallback((delayMs = TOOLBAR_IDLE_HIDE_MS) => {
-    setToolbarVisible(true);
-    scheduleToolbarHide(delayMs);
-  }, [scheduleToolbarHide]);
-
-  // Synchronize floating toolbar visibility with Google Drive's preview
-  // toolbar auto-hide (~2.8s idle fade). Also listens for `window.blur` while
-  // focus enters the cross-origin iframe so tapping/clicking inside the PDF
-  // wakes both toolbars together.
-  useEffect(() => {
-    if (keepToolbarPinned) {
-      clearToolbarTimer();
-      setToolbarVisible(true);
-      return;
-    }
-    wakeToolbar(TOOLBAR_IDLE_HIDE_MS);
-
-    const handleWindowBlur = () => {
-      window.setTimeout(() => {
-        if (document.activeElement === iframeRef.current) {
-          wakeToolbar(TOOLBAR_IDLE_HIDE_MS);
-        }
-      }, 0);
-    };
-
-    window.addEventListener('blur', handleWindowBlur);
-    return () => {
-      window.removeEventListener('blur', handleWindowBlur);
-      clearToolbarTimer();
-    };
-  }, [active.id, keepToolbarPinned, clearToolbarTimer, wakeToolbar]);
-
-  const previewSrc = `https://drive.google.com/file/d/${active.id}/preview`;
-  const openSrc = `https://drive.google.com/file/d/${active.id}/view`;
-  // Same-origin streaming attachment proxy prevents Android from intercepting
-  // `drive.google.com` download links and opening the Google Drive app.
-  const downloadSrc = buildResourceDownloadUrl(active.id);
-
   const formatDate = (value?: string | null) => {
     if (!value) return null;
     const date = new Date(value);
@@ -318,76 +274,27 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   return (
     <div className="content-watch resource-watch">
       <div className="content-watch-main">
-        <div
-          className="content-sandbox-frame resource-pdf-frame"
-          ref={wrapRef}
-          onPointerEnter={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
-          onPointerMove={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
-          onPointerDown={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
-          onTouchStart={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
-          onPointerLeave={() => scheduleToolbarHide(TOOLBAR_LEAVE_HIDE_MS)}
-          onFocusCapture={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
-        >
-          <iframe
-            ref={iframeRef}
-            key={active.id}
-            src={previewSrc}
+        <div className="content-sandbox-frame resource-pdf-frame" ref={wrapRef}>
+          <PdfReader
+            fileId={active.id}
             title={active.name}
-            loading="lazy"
-            allow="autoplay"
-            onLoad={(e) => {
-              frame.handleLoad(e);
-              wakeToolbar(TOOLBAR_IDLE_HIDE_MS);
+            fileSizeBytes={sizeBytes}
+            inverted={inverted}
+            onToggleInverted={toggleInverted}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            bookmarked={bookmarked}
+            onOpenBookmarks={() => setBookmarksOpen(true)}
+            shareUrl={shareUrl}
+            onShare={handleShare}
+            labels={{
+              darkModeOn: t('resources.watch.darkModeOn'),
+              darkModeOff: t('resources.watch.darkModeOff'),
+              fullscreen: t('resources.watch.fullscreen'),
+              exitFullscreen: t('resources.watch.exitFullscreen'),
+              download: t('resources.watch.download'),
             }}
-            className={inverted ? 'resource-pdf-inverted' : undefined}
           />
-          <FrameStatus
-            loading={frame.isLoading}
-            slow={frame.isSlow}
-            openHref={openSrc}
-            openLabel={t('resources.watch.openInDrive')}
-          />
-          <div
-            ref={toolbarRef}
-            className={toolbarVisible || keepToolbarPinned ? 'resource-pdf-toolbar' : 'resource-pdf-toolbar is-hidden'}
-            data-tour="watch-toolbar"
-            onPointerEnter={() => {
-              toolbarHoveredRef.current = true;
-              clearToolbarTimer();
-              setToolbarVisible(true);
-            }}
-            onPointerLeave={() => {
-              toolbarHoveredRef.current = false;
-              scheduleToolbarHide(TOOLBAR_IDLE_HIDE_MS);
-            }}
-          >
-            <button
-              type="button"
-              className={inverted ? 'content-sandbox-fullscreen is-active' : 'content-sandbox-fullscreen'}
-              onClick={toggleInverted}
-              aria-pressed={inverted}
-              aria-label={inverted ? t('resources.watch.darkModeOff') : t('resources.watch.darkModeOn')}
-              title={inverted ? t('resources.watch.darkModeOff') : t('resources.watch.darkModeOn')}
-            >
-              <Contrast size={16} />
-            </button>
-            <button type="button" className="content-sandbox-fullscreen" onClick={toggleFullscreen} aria-label={isFullscreen ? t('resources.watch.exitFullscreen') : t('resources.watch.fullscreen')} title={isFullscreen ? t('resources.watch.exitFullscreen') : t('resources.watch.fullscreen')}>
-              {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
-            </button>
-            <a className="content-sandbox-fullscreen" href={downloadSrc} download={active.name} aria-label={t('resources.watch.download')} title={t('resources.watch.download')}>
-              <Download size={16} />
-            </a>
-            <button
-              type="button"
-              className={bookmarked ? 'content-sandbox-fullscreen is-active' : 'content-sandbox-fullscreen'}
-              onClick={() => setBookmarksOpen(true)}
-              aria-label={bookmarked ? 'Saved in bookmarks' : 'Save to bookmarks'}
-              title={bookmarked ? 'Saved in bookmarks' : 'Save to bookmarks'}
-            >
-              <Bookmark size={16} fill={bookmarked ? 'currentColor' : 'none'} />
-            </button>
-            <ShareWidget compact url={shareUrl} title={active.name} onShare={handleShare} onOpenChange={setShareOpen} />
-          </div>
         </div>
         <h2 className="content-watch-title">{active.name}</h2>
         <p className="content-watch-kind">{getGroupLabel(active.group)}</p>

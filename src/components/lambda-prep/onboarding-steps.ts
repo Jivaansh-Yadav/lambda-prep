@@ -9,26 +9,26 @@ export const WATCH_TOUR_STEPS: readonly OnboardingStep[] = [
   {
     id: 'watch-welcome',
     eyebrow: 'PDF Viewer Guide',
-    title: 'Everything built into this viewer',
+    title: 'Fast PDF reading, zooming & annotations',
     description:
-      'Read papers comfortably in place, switch between files in the same subject, save notes into custom labels, and share or report issues — all without leaving the page.',
+      'Read papers directly on crisp canvas pages with fine zoom controls, pen & highlighter drawing saved locally, quick bookmarks, and seamless switching across files.',
     highlights: [
-      { label: 'Persistent study tools', detail: 'Your reading time is tracked locally in Trending and your dark-reading toggle stays saved.' },
-      { label: 'Zero account needed', detail: 'Bookmarks, ratings, comments, and reports work directly from this browser.' },
+      { label: 'Smooth zoom & draw', detail: 'Pinch or scroll-zoom across 15 presets, or toggle Draw to sketch, highlight, and erase right on any page.' },
+      { label: 'Zero account needed', detail: 'Your annotations, dark-reading toggle, bookmarks, ratings, and comments stay tied to this browser.' },
     ],
     placement: 'center',
-    tip: 'Use arrow keys to move through steps, or press Escape to close anytime.',
+    tip: 'Use arrow keys to switch pages or step through this guide, and press Escape to close anytime.',
   },
   {
     id: 'watch-toolbar',
     eyebrow: 'Viewer Toolbar',
-    title: 'Five quick controls over the PDF',
+    title: 'Page jump, precision zoom & tools',
     description:
-      'Use the floating icon row in the top-right corner of the preview frame to read, download, save, or share this exact file. It fades out with the PDF controls and reappears when you hover or tap the preview.',
+      'Everything sits in one clean bar at the top of the PDF. Jump to any page on the left, pick exact zoom stops or slide finely in the center, and toggle reader actions on the right.',
     highlights: [
-      { label: 'Dark mode & Fullscreen', detail: 'Invert bright white PDFs for night reading, or expand the preview full screen.' },
-      { label: 'Direct Download', detail: 'Save an offline PDF copy straight to your device without opening the Drive app.' },
-      { label: 'Bookmark & Share', detail: 'Save to custom labels, or copy a share link and QR code.' },
+      { label: 'Draw & Annotate', detail: 'Open the Pen, Highlighter, and Eraser bar with Undo/Redo — strokes save automatically per PDF.' },
+      { label: 'Dark mode & Fullscreen', detail: 'Soft-invert bright pages for night reading without tinting your ink strokes, or expand full screen.' },
+      { label: 'Download, Bookmark & Share', detail: 'Save an offline PDF directly to your device, file it under custom labels, or share a QR link.' },
     ],
     target: '[data-tour="watch-toolbar"]',
     placement: 'bottom',
@@ -39,7 +39,7 @@ export const WATCH_TOUR_STEPS: readonly OnboardingStep[] = [
     eyebrow: 'Report an Issue',
     title: 'Flag broken or misplaced files',
     description:
-      'Tap Report an issue if a link is broken, duplicated, or uploaded to the wrong subject. Bookmarking lives in the top-right toolbar above the preview.',
+      'Tap Report an issue if a link is broken, duplicated, or uploaded to the wrong subject. Bookmarking lives right in the top viewer toolbar.',
     target: '[data-tour="watch-actions"]',
     placement: 'bottom',
     padding: 8,

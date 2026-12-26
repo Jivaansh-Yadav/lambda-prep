@@ -3,6 +3,7 @@ import {
   RESOURCE_DOWNLOAD_ENDPOINT,
   TOOLBAR_IDLE_HIDE_MS,
   TOOLBAR_LEAVE_HIDE_MS,
+  buildContentDisposition,
   buildContentDispositionAttachment,
   buildDriveDownloadUpstreamUrl,
   buildResourceDownloadUrl,
@@ -26,6 +27,9 @@ describe("download-url helpers", () => {
     expect(url).toBe(`${RESOURCE_DOWNLOAD_ENDPOINT}?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh`);
     expect(url.startsWith("/")).toBe(true);
     expect(url).not.toContain("drive.google.com");
+
+    const inlineUrl = buildResourceDownloadUrl("10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh", "inline");
+    expect(inlineUrl).toBe(`${RESOURCE_DOWNLOAD_ENDPOINT}?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh&mode=inline`);
   });
 
   it("builds upstream drive.usercontent.google.com download URLs", () => {
@@ -43,6 +47,9 @@ describe("download-url helpers", () => {
     const header = buildContentDispositionAttachment("ICSE Physics — 2026.pdf");
     expect(header).toContain('attachment; filename="ICSE Physics _ 2026.pdf"');
     expect(header).toContain("filename*=UTF-8''ICSE%20Physics%20%E2%80%94%202026.pdf");
+
+    const inlineHeader = buildContentDisposition("ICSE Physics.pdf", "inline");
+    expect(inlineHeader).toBe('inline; filename="ICSE Physics.pdf"; filename*=UTF-8\'\'ICSE%20Physics.pdf');
   });
 
   it("infers application/pdf when Drive responds with application/octet-stream", () => {

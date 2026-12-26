@@ -1,16 +1,17 @@
 import {
-  buildContentDispositionAttachment,
+  buildContentDisposition,
   buildDriveDownloadUpstreamUrl,
   extractDriveConfirmToken,
   inferDownloadContentType,
   isValidDriveFileId,
   sanitizeDownloadFilename,
+  type DownloadDispositionMode,
 } from "./download-url";
 import { RateLimiter } from "./rate-limit";
 import { resolveFileMetadata } from "./resource-lookup-server";
 
 const DOWNLOAD_WINDOW_MS = 10 * 60 * 1000;
-const MAX_DOWNLOADS_PER_IP = 60;
+const MAX_DOWNLOADS_PER_IP = 120;
 const downloadLimiter = new RateLimiter();
 
 function readRequestIp(request: Request): string {
@@ -26,13 +27,24 @@ function isDriveHtmlInterstitial(contentType: string | null, filename: string): 
   return ct === "text/html" && !filename.toLowerCase().endsWith(".html");
 }
 
+function sanitizeRangeHeader(value: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!/^bytes=\d*-\d*$/i.test(trimmed) || trimmed.toLowerCase() === "bytes=-") {
+    return null;
+  }
+  return trimmed;
+}
+
 function buildDownloadResponseHeaders(
   filename: string,
   upstreamHeaders: Headers,
+  mode: DownloadDispositionMode,
+  status: number,
 ): Headers {
   const headers = new Headers();
   headers.set("Content-Type", inferDownloadContentType(filename, upstreamHeaders.get("content-type")));
-  headers.set("Content-Disposition", buildContentDispositionAttachment(filename));
+  headers.set("Content-Disposition", buildContentDisposition(filename, mode));
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Cache-Control", "private, max-age=300");
 
@@ -41,8 +53,13 @@ function buildDownloadResponseHeaders(
     headers.set("Content-Length", contentLength);
   }
   const acceptRanges = upstreamHeaders.get("accept-ranges");
-  if (acceptRanges) {
-    headers.set("Accept-Ranges", acceptRanges);
+  headers.set("Accept-Ranges", acceptRanges || "bytes");
+
+  if (status === 206) {
+    const contentRange = upstreamHeaders.get("content-range");
+    if (contentRange) {
+      headers.set("Content-Range", contentRange);
+    }
   }
   const lastModified = upstreamHeaders.get("last-modified");
   if (lastModified) {
@@ -52,10 +69,11 @@ function buildDownloadResponseHeaders(
 }
 
 /**
- * Handles `GET`/`HEAD /api/resources/download?id=<driveId>` directly in
- * `src/server.ts`. Streams only indexed catalog files as attachments from our
+ * Handles `GET`/`HEAD /api/resources/download?id=<driveId>[&mode=inline]`
+ * directly in `src/server.ts`. Streams only indexed catalog files from our
  * own origin so Android browsers download directly instead of opening the
- * Google Drive app.
+ * Google Drive app, and our built-in PDF.js canvas viewer can stream bytes
+ * (with optional HTTP Range support) without CORS or exposed API keys.
  */
 export async function handleResourceDownload(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -70,6 +88,9 @@ export async function handleResourceDownload(request: Request): Promise<Response
   if (!isValidDriveFileId(rawId)) {
     return new Response("Invalid file id", { status: 400 });
   }
+
+  const mode: DownloadDispositionMode =
+    url.searchParams.get("mode")?.trim().toLowerCase() === "inline" ? "inline" : "attachment";
 
   const ip = readRequestIp(request);
   const rate = downloadLimiter.hit(`download|${ip}`, {
@@ -89,10 +110,16 @@ export async function handleResourceDownload(request: Request): Promise<Response
   }
 
   const safeFilename = sanitizeDownloadFilename(metadata.name);
+  const rangeHeader = sanitizeRangeHeader(request.headers.get("range"));
+  const upstreamHeaders: Record<string, string> = {};
+  if (rangeHeader) {
+    upstreamHeaders["Range"] = rangeHeader;
+  }
 
   try {
     let upstream = await fetch(buildDriveDownloadUpstreamUrl(rawId), {
       method: request.method,
+      headers: upstreamHeaders,
       redirect: "follow",
     });
 
@@ -104,6 +131,7 @@ export async function handleResourceDownload(request: Request): Promise<Response
         if (tokens.uuid) retryUrl.searchParams.set("uuid", tokens.uuid);
         upstream = await fetch(retryUrl.toString(), {
           method: "GET",
+          headers: upstreamHeaders,
           redirect: "follow",
         });
       } else {
@@ -111,7 +139,14 @@ export async function handleResourceDownload(request: Request): Promise<Response
       }
     }
 
-    if (!upstream.ok) {
+    if (upstream.status === 416) {
+      const contentRange = upstream.headers.get("content-range");
+      const headers = new Headers();
+      if (contentRange) headers.set("Content-Range", contentRange);
+      return new Response("Range not satisfiable", { status: 416, headers });
+    }
+
+    if (!upstream.ok && upstream.status !== 206) {
       return new Response("Upstream file download failed", { status: 502 });
     }
 
@@ -119,9 +154,10 @@ export async function handleResourceDownload(request: Request): Promise<Response
       return new Response("Google Drive returned a warning page instead of the file.", { status: 502 });
     }
 
-    const headers = buildDownloadResponseHeaders(safeFilename, upstream.headers);
+    const status = upstream.status === 206 ? 206 : 200;
+    const headers = buildDownloadResponseHeaders(safeFilename, upstream.headers, mode, status);
     return new Response(request.method === "HEAD" ? null : upstream.body, {
-      status: 200,
+      status,
       headers,
     });
   } catch (err) {

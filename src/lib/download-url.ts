@@ -22,9 +22,18 @@ export function isValidDriveFileId(fileId: string): boolean {
   return DRIVE_FILE_ID_PATTERN.test(fileId.trim());
 }
 
-/** Builds the same-origin download URL for a cataloged Drive resource. */
-export function buildResourceDownloadUrl(fileId: string): string {
-  return `${RESOURCE_DOWNLOAD_ENDPOINT}?id=${encodeURIComponent(fileId.trim())}`;
+export type DownloadDispositionMode = "attachment" | "inline";
+
+/** Builds the same-origin download or inline-stream URL for a cataloged Drive resource. */
+export function buildResourceDownloadUrl(
+  fileId: string,
+  mode: DownloadDispositionMode = "attachment",
+): string {
+  const params = new URLSearchParams({ id: fileId.trim() });
+  if (mode === "inline") {
+    params.set("mode", "inline");
+  }
+  return `${RESOURCE_DOWNLOAD_ENDPOINT}?${params.toString()}`;
 }
 
 /** Builds the upstream direct-download URL on `drive.usercontent.google.com`. */
@@ -60,10 +69,13 @@ export function sanitizeDownloadFilename(name: string, fallback = "resource.pdf"
 }
 
 /**
- * Builds an RFC 5987-compliant `Content-Disposition: attachment` header with
- * both an ASCII fallback `filename` and UTF-8 `filename*`.
+ * Builds an RFC 5987-compliant `Content-Disposition` header (`attachment` or
+ * `inline`) with both an ASCII fallback `filename` and UTF-8 `filename*`.
  */
-export function buildContentDispositionAttachment(rawName: string): string {
+export function buildContentDisposition(
+  rawName: string,
+  mode: DownloadDispositionMode = "attachment",
+): string {
   const safeName = sanitizeDownloadFilename(rawName);
   const asciiFallback = safeName
     .replace(/[^\x20-\x7e]/g, "_")
@@ -73,7 +85,12 @@ export function buildContentDispositionAttachment(rawName: string): string {
     /['()*]/g,
     (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+  return `${mode}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
+/** Backwards-compatible alias for `buildContentDisposition(rawName, "attachment")`. */
+export function buildContentDispositionAttachment(rawName: string): string {
+  return buildContentDisposition(rawName, "attachment");
 }
 
 /**

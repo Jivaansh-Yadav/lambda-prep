@@ -1,0 +1,1939 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Contrast,
+  Download,
+  Eraser,
+  Eye,
+  EyeOff,
+  FileCheck2,
+  FileText,
+  Highlighter,
+  LayoutGrid,
+  Maximize,
+  Minimize,
+  PenTool,
+  Redo2,
+  RotateCcw,
+  Scan,
+  Search,
+  Trash2,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { ShareWidget } from "@/components/lambda-prep/share-widget";
+import { PdfPage } from "@/components/lambda-prep/pdf-page";
+import { usePinchZoom } from "@/hooks/use-pinch-zoom";
+import { buildResourceDownloadUrl } from "@/lib/download-url";
+import {
+  extractPageSearchHighlights,
+  type PdfRawTextItem,
+  type PdfSearchHighlightBox,
+} from "@/lib/pdf-search";
+import {
+  INK_COLORS,
+  INK_WIDTH_PRESETS,
+  PDF_MAX_INLINE_BYTES,
+  PDF_ZOOM_LEVELS,
+  clampPageNumber,
+  computeFitWidthZoom,
+  formatZoomPercent,
+  type InkDocumentMap,
+  type InkStroke,
+  type InkTool,
+} from "@/lib/pdf-viewer";
+import { detectDevicePerf } from "@/lib/device-perf";
+import { PdfRenderQueue } from "@/lib/pdf-render-queue";
+import {
+  DEFAULT_PDF_LAYOUT_PREFS,
+  PDF_AUTOSAVE_INTERVAL_MS,
+  clearPdfSession,
+  countInkStrokes,
+  formatRestoreToastMessage,
+  groupPagesForSpread,
+  hasRestorableSession,
+  loadPdfLayoutPrefs,
+  loadPdfSession,
+  savePdfLayoutPrefs,
+  savePdfSession,
+  type PdfLayoutPrefs,
+  type PdfScrollMode,
+  type PdfSpreadMode,
+} from "@/lib/pdf-session";
+import { exportAnnotatedPdf } from "@/lib/pdf-export";
+
+interface PdfReaderProps {
+  fileId: string;
+  title: string;
+  fileSizeBytes?: number | null | undefined;
+  inverted: boolean;
+  onToggleInverted: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+  bookmarked: boolean;
+  onOpenBookmarks: () => void;
+  shareUrl: string;
+  onShare: () => void;
+  onShareOpenChange?: ((open: boolean) => void) | undefined;
+  labels: {
+    darkModeOn: string;
+    darkModeOff: string;
+    fullscreen: string;
+    exitFullscreen: string;
+    download: string;
+  };
+}
+
+interface InkHistoryEntry {
+  kind: "page" | "all";
+  pageNumber?: number;
+  beforeDoc?: InkDocumentMap;
+  beforePage?: InkStroke[];
+  afterPage?: InkStroke[];
+}
+
+interface CachedPageText {
+  items: PdfRawTextItem[];
+  width: number;
+  height: number;
+}
+
+type ReaderStatus = "loading" | "ready" | "fallback";
+
+const MAX_UNDO_STEPS = 30;
+const PAGE_TURN_UNLOCK_MS = 20;
+const RESTORE_TOAST_MS = 3600;
+
+function easeOutCubic(t: number): number {
+  return 1 - (1 - t) ** 3;
+}
+
+export function PdfReader({
+  fileId,
+  title,
+  fileSizeBytes,
+  inverted,
+  onToggleInverted,
+  isFullscreen,
+  onToggleFullscreen,
+  bookmarked,
+  onOpenBookmarks,
+  shareUrl,
+  onShare,
+  onShareOpenChange,
+  labels,
+}: PdfReaderProps) {
+  const shellRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLDivElement>(null);
+  const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const zoomMenuRef = useRef<HTMLDivElement>(null);
+  const layoutMenuRef = useRef<HTMLDivElement>(null);
+  const downloadMenuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const chromeRef = useRef<HTMLDivElement>(null);
+  const pageTextCacheRef = useRef<Map<number, CachedPageText>>(new Map());
+
+  const pageTurnRafRef = useRef<number | null>(null);
+  const pageTurnLockRef = useRef(false);
+  const pageTurnUnlockTimerRef = useRef<number | null>(null);
+  const lastScrollPosRef = useRef(0);
+  const scrollAccumRef = useRef(0);
+  const tapStateRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    time: number;
+    scrollTop: number;
+    scrollLeft: number;
+    cancelled: boolean;
+  } | null>(null);
+  const tapRevealTimerRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+  const suppressScrollHideUntilRef = useRef(0);
+  const dirtyRef = useRef(false);
+  const latestStateRef = useRef<{ page: number; zoom: number; ink: InkDocumentMap }>({
+    page: 1,
+    zoom: 1,
+    ink: {},
+  });
+
+  // Automatically tune blur, DPR, pixel cap, queue concurrency, and animations for device tier.
+  const perf = useMemo(() => detectDevicePerf(), []);
+  const renderQueue = useMemo(
+    () => new PdfRenderQueue(perf.renderConcurrency),
+    [perf.renderConcurrency],
+  );
+
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
+  const [status, setStatus] = useState<ReaderStatus>("loading");
+  const [loadingStage, setLoadingStage] = useState("Connecting to document…");
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+  const [fallbackLoaded, setFallbackLoaded] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(720);
+
+  // Toolbar visibility (auto-hides on scroll down, progress bar stays pinned).
+  const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [exportingAnnotated, setExportingAnnotated] = useState(false);
+  const [isPageTurning, setIsPageTurning] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  // Page stacking & scrolling layout preferences
+  const [layoutPrefs, setLayoutPrefs] = useState<PdfLayoutPrefs>(DEFAULT_PDF_LAYOUT_PREFS);
+
+  // Restore toast state
+  const [restoreToast, setRestoreToast] = useState<{
+    message: string;
+    storageKind: "persistent" | "local";
+  } | null>(null);
+  const pendingRestorePageRef = useRef<number | null>(null);
+  const restoreToastTimerRef = useRef<number | null>(null);
+  const restoreToastElRef = useRef<HTMLDivElement>(null);
+  const restoreToastDismissTimerRef = useRef<number | null>(null);
+  const restoreToastDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dx: number;
+    dy: number;
+  } | null>(null);
+
+  // In-PDF text search state
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchMatches, setSearchMatches] = useState<PdfSearchHighlightBox[]>([]);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  // Drawing / annotations state
+  const [drawActive, setDrawActive] = useState(false);
+  const [annotationsVisible, setAnnotationsVisible] = useState(true);
+  const [inkTool, setInkTool] = useState<InkTool>("pen");
+  const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]?.value ?? "#2563eb");
+  const [widthPresetId, setWidthPresetId] = useState<"fine" | "medium" | "thick">("medium");
+  const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
+  const [undoStack, setUndoStack] = useState<InkHistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<InkHistoryEntry[]>([]);
+
+  const widthPreset =
+    INK_WIDTH_PRESETS.find((preset) => preset.id === widthPresetId) ?? INK_WIDTH_PRESETS[1]!;
+
+  const cancelPendingTapReveal = useCallback(() => {
+    if (tapRevealTimerRef.current !== null) {
+      window.clearTimeout(tapRevealTimerRef.current);
+      tapRevealTimerRef.current = null;
+    }
+  }, []);
+
+  const handleDoubleTapZoom = useCallback(() => {
+    cancelPendingTapReveal();
+    suppressScrollHideUntilRef.current = performance.now() + 450;
+    scrollAccumRef.current = 0;
+  }, [cancelPendingTapReveal]);
+
+  const { zoom, settledZoom, isZooming, zoomTo, zoomIn, zoomOut, resetZoom } = usePinchZoom({
+    containerRef: scrollRef,
+    contentRef: stackRef,
+    initialZoom: 1,
+    settleDelayMs: perf.settleDelayMs,
+    disabled: drawActive,
+    onDoubleTapZoom: handleDoubleTapZoom,
+  });
+
+  const inlineSrc = useMemo(() => buildResourceDownloadUrl(fileId, "inline"), [fileId]);
+  const downloadSrc = useMemo(() => buildResourceDownloadUrl(fileId, "attachment"), [fileId]);
+  const previewSrc = `https://drive.google.com/file/d/${fileId}/preview`;
+
+  const totalStrokeCount = useMemo(() => countInkStrokes(inkDoc), [inkDoc]);
+  const currentPageStrokeCount = (inkDoc[currentPage] ?? []).length;
+  const chromePinned =
+    drawActive ||
+    searchOpen ||
+    zoomMenuOpen ||
+    layoutMenuOpen ||
+    downloadMenuOpen ||
+    status !== "ready";
+
+  // Keep latest mutable ref in sync for throttled 15s autosave & unmount flush.
+  latestStateRef.current = { page: currentPage, zoom, ink: inkDoc };
+
+  useEffect(() => {
+    setLayoutPrefs(loadPdfLayoutPrefs());
+  }, []);
+
+  useEffect(() => {
+    setPageInput(String(currentPage));
+    renderQueue.setActivePage(currentPage);
+  }, [currentPage, renderQueue]);
+
+  useEffect(() => {
+    renderQueue.clear();
+    return () => {
+      renderQueue.clear();
+    };
+  }, [fileId, renderQueue]);
+
+  // Mark session dirty when page, zoom, or ink changes after load.
+  useEffect(() => {
+    if (status === "ready") {
+      dirtyRef.current = true;
+    }
+  }, [currentPage, inkDoc, status, zoom]);
+
+  // Periodic local/persistent autosave every 15s + flush on pagehide/unmount.
+  useEffect(() => {
+    if (status !== "ready") return;
+
+    const flush = () => {
+      if (!dirtyRef.current) return;
+      dirtyRef.current = false;
+      const snap = latestStateRef.current;
+      void savePdfSession({
+        version: 1,
+        fileId,
+        page: snap.page,
+        zoom: snap.zoom,
+        ink: snap.ink,
+        updatedAt: Date.now(),
+      });
+    };
+
+    const intervalId = window.setInterval(flush, PDF_AUTOSAVE_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      flush();
+    };
+  }, [fileId, status]);
+
+  // Track viewport container width and toolbar height so overlay chrome causes zero layout shift.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      setContainerWidth(Math.max(240, el.clientWidth));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [status]);
+
+  useEffect(() => {
+    const chromeEl = chromeRef.current;
+    const shellEl = shellRef.current;
+    if (!chromeEl || !shellEl) return;
+    const syncOffset = () => {
+      const h = chromeEl.offsetHeight;
+      if (h > 0) {
+        shellEl.style.setProperty("--pdf-toolbar-offset", `${h}px`);
+      }
+    };
+    syncOffset();
+    const ro = new ResizeObserver(syncOffset);
+    ro.observe(chromeEl);
+    return () => ro.disconnect();
+  }, [drawActive, searchOpen, status]);
+
+  const basePageWidth = useMemo(() => {
+    const pad = containerWidth <= 560 ? 20 : 36;
+    const usable = Math.max(220, containerWidth - pad);
+    if (layoutPrefs.scrollMode === "wrapped") {
+      return Math.max(210, Math.min(360, Math.floor((usable - 16) / 2)));
+    }
+    if (layoutPrefs.spreadMode !== "single" && usable >= 520) {
+      return Math.max(220, Math.min(420, Math.floor((usable - 14) / 2)));
+    }
+    return Math.min(820, usable);
+  }, [containerWidth, layoutPrefs.scrollMode, layoutPrefs.spreadMode]);
+
+  const pageRows = useMemo(
+    () =>
+      layoutPrefs.scrollMode === "vertical"
+        ? groupPagesForSpread(numPages, layoutPrefs.spreadMode)
+        : Array.from({ length: numPages }, (_, i) => [i + 1]),
+    [layoutPrefs.scrollMode, layoutPrefs.spreadMode, numPages],
+  );
+
+  // Load PDF document + restore prior session & annotations.
+  useEffect(() => {
+    let cancelled = false;
+    let activeTask: { destroy: () => Promise<void> } | null = null;
+
+    pageTextCacheRef.current.clear();
+    setPdf(null);
+    setNumPages(0);
+    setCurrentPage(1);
+    setLoadProgress(0);
+    setScrollProgress(0);
+    setFallbackReason(null);
+    setFallbackLoaded(false);
+    setRestoreToast(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setInkDoc({});
+    setSearchMatches([]);
+    setSearchQuery("");
+    setConfirmClearAll(false);
+    setToolbarHidden(false);
+    dirtyRef.current = false;
+
+    if (
+      typeof fileSizeBytes === "number" &&
+      Number.isFinite(fileSizeBytes) &&
+      fileSizeBytes > PDF_MAX_INLINE_BYTES
+    ) {
+      setStatus("fallback");
+      setFallbackReason("large-file");
+      return;
+    }
+
+    setStatus("loading");
+    setLoadingStage("Connecting to document…");
+
+    const boot = async () => {
+      try {
+        const [{ session, storageKind }, pdfjsLib] = await Promise.all([
+          loadPdfSession(fileId),
+          import("pdfjs-dist"),
+        ]);
+        if (cancelled) return;
+
+        setLoadingStage("Restoring your session…");
+        if (session && Object.keys(session.ink).length > 0) {
+          setLoadingStage("Loading saved annotations…");
+          setInkDoc(session.ink);
+        }
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+
+        setLoadingStage("Streaming PDF bytes…");
+        const loadingTask = pdfjsLib.getDocument({
+          url: inlineSrc,
+          cMapUrl: "/pdfjs/cmaps/",
+          cMapPacked: true,
+          standardFontDataUrl: "/pdfjs/standard_fonts/",
+          wasmUrl: "/pdfjs/wasm/",
+          withCredentials: false,
+        });
+        activeTask = loadingTask;
+
+        loadingTask.onProgress = (progress: { loaded: number; total?: number }) => {
+          if (cancelled) return;
+          if (progress.total && progress.total > 0) {
+            const pct = Math.min(100, Math.round((progress.loaded / progress.total) * 100));
+            setLoadProgress(pct);
+            if (pct >= 85) {
+              setLoadingStage("Preparing canvas pages…");
+            }
+          }
+        };
+
+        const doc = await loadingTask.promise;
+        if (cancelled) {
+          await loadingTask.destroy();
+          return;
+        }
+
+        setLoadingStage("Preparing canvas pages…");
+        setPdf(doc);
+        setNumPages(doc.numPages);
+        setStatus("ready");
+
+        if (session && hasRestorableSession(session)) {
+          const targetPage = clampPageNumber(session.page, doc.numPages);
+          setCurrentPage(targetPage);
+          if (Math.abs(session.zoom - 1) > 0.02) {
+            zoomTo(session.zoom, true);
+          }
+          if (targetPage > 1) {
+            pendingRestorePageRef.current = targetPage;
+          }
+          setRestoreToast({
+            message: formatRestoreToastMessage({ ...session, page: targetPage }),
+            storageKind,
+          });
+          if (restoreToastTimerRef.current !== null) {
+            window.clearTimeout(restoreToastTimerRef.current);
+          }
+          restoreToastTimerRef.current = window.setTimeout(() => {
+            setRestoreToast(null);
+            restoreToastTimerRef.current = null;
+          }, RESTORE_TOAST_MS);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        console.warn("PDF.js inline viewer unavailable; falling back to preview:", err);
+        setFallbackReason("inline-error");
+        setStatus("fallback");
+      }
+    };
+
+    void boot();
+
+    return () => {
+      cancelled = true;
+      if (restoreToastTimerRef.current !== null) {
+        window.clearTimeout(restoreToastTimerRef.current);
+        restoreToastTimerRef.current = null;
+      }
+      if (restoreToastDismissTimerRef.current !== null) {
+        window.clearTimeout(restoreToastDismissTimerRef.current);
+        restoreToastDismissTimerRef.current = null;
+      }
+      if (activeTask) {
+        void activeTask.destroy();
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileId, fileSizeBytes, inlineSrc]);
+
+  // Once pages mount after restore, jump instantly to the restored page.
+  useEffect(() => {
+    const target = pendingRestorePageRef.current;
+    if (status !== "ready" || !target) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = pageElementsRef.current.get(target);
+      const container = scrollRef.current;
+      if (el && container) {
+        pendingRestorePageRef.current = null;
+        if (layoutPrefs.scrollMode === "horizontal") {
+          container.scrollLeft = Math.max(0, el.offsetLeft - 16);
+        } else {
+          container.scrollTop = Math.max(0, el.offsetTop - 16);
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [layoutPrefs.scrollMode, numPages, status]);
+
+  // Cancel any in-flight page-turn animation on unmount or file change.
+  useEffect(() => {
+    return () => {
+      if (pageTurnRafRef.current !== null) {
+        window.cancelAnimationFrame(pageTurnRafRef.current);
+        pageTurnRafRef.current = null;
+      }
+      if (pageTurnUnlockTimerRef.current !== null) {
+        window.clearTimeout(pageTurnUnlockTimerRef.current);
+        pageTurnUnlockTimerRef.current = null;
+      }
+      pageTurnLockRef.current = false;
+    };
+  }, [fileId]);
+
+  const registerPageElement = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
+    if (el) {
+      pageElementsRef.current.set(pageNumber, el);
+    } else {
+      pageElementsRef.current.delete(pageNumber);
+    }
+  }, []);
+
+  // Scroll listener: progress hairline, active page, AND scroll-only toolbar hide with hysteresis.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || status !== "ready" || numPages <= 0) return;
+
+    const isHorizontal = layoutPrefs.scrollMode === "horizontal";
+    lastScrollPosRef.current = isHorizontal ? container.scrollLeft : container.scrollTop;
+    scrollAccumRef.current = 0;
+
+    let rafId = 0;
+    const updateOnScroll = () => {
+      rafId = 0;
+      const pos = isHorizontal ? container.scrollLeft : container.scrollTop;
+      const maxScroll = Math.max(
+        1,
+        isHorizontal
+          ? container.scrollWidth - container.clientWidth
+          : container.scrollHeight - container.clientHeight,
+      );
+      setScrollProgress(Math.min(1, Math.max(0, pos / maxScroll)));
+
+      const delta = pos - lastScrollPosRef.current;
+      lastScrollPosRef.current = pos;
+
+      if (Math.abs(delta) > 3) {
+        cancelPendingTapReveal();
+        if (tapStateRef.current) tapStateRef.current.cancelled = true;
+      }
+
+      if (
+        !chromePinned &&
+        !pageTurnLockRef.current &&
+        performance.now() >= suppressScrollHideUntilRef.current
+      ) {
+        if (pos < 28) {
+          scrollAccumRef.current = 0;
+          setToolbarHidden(false);
+        } else if (delta !== 0) {
+          // Reset directional accumulator when scroll direction reverses to avoid jitter.
+          if ((delta > 0 && scrollAccumRef.current < 0) || (delta < 0 && scrollAccumRef.current > 0)) {
+            scrollAccumRef.current = 0;
+          }
+          scrollAccumRef.current += delta;
+
+          if (scrollAccumRef.current >= 28 && pos > 56) {
+            scrollAccumRef.current = 0;
+            setToolbarHidden(true);
+          } else if (scrollAccumRef.current <= -20) {
+            scrollAccumRef.current = 0;
+            setToolbarHidden(false);
+          }
+        }
+      }
+
+      if (pageTurnLockRef.current) return;
+
+      const cRect = container.getBoundingClientRect();
+      const targetPos = isHorizontal
+        ? cRect.left + cRect.width * 0.35
+        : cRect.top + cRect.height * 0.32;
+      let closestPage = 1;
+      let closestDist = Number.POSITIVE_INFINITY;
+
+      pageElementsRef.current.forEach((el, pageNum) => {
+        const rect = el.getBoundingClientRect();
+        const start = isHorizontal ? rect.left : rect.top;
+        const end = isHorizontal ? rect.right : rect.bottom;
+        const dist =
+          targetPos >= start && targetPos <= end
+            ? 0
+            : Math.min(Math.abs(start - targetPos), Math.abs(end - targetPos));
+        if (dist < closestDist) {
+          closestDist = dist;
+          closestPage = pageNum;
+        }
+      });
+
+      setCurrentPage((prev) => (prev === closestPage ? prev : closestPage));
+    };
+
+    const handleScroll = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(updateOnScroll);
+    };
+
+    updateOnScroll();
+    container.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", handleScroll);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
+  }, [cancelPendingTapReveal, chromePinned, layoutPrefs.scrollMode, numPages, status, zoom]);
+
+  // Clean up any pending tap-reveal timer on unmount.
+  useEffect(() => {
+    return () => cancelPendingTapReveal();
+  }, [cancelPendingTapReveal]);
+
+  // Always show toolbar whenever a popover/draw/search tool becomes active.
+  useEffect(() => {
+    if (chromePinned) {
+      cancelPendingTapReveal();
+      scrollAccumRef.current = 0;
+      setToolbarHidden(false);
+    }
+  }, [cancelPendingTapReveal, chromePinned]);
+
+  // Close open popovers on outside click / Escape.
+  useEffect(() => {
+    if (!zoomMenuOpen && !layoutMenuOpen && !downloadMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (zoomMenuOpen && !zoomMenuRef.current?.contains(target)) setZoomMenuOpen(false);
+      if (layoutMenuOpen && !layoutMenuRef.current?.contains(target)) setLayoutMenuOpen(false);
+      if (downloadMenuOpen && !downloadMenuRef.current?.contains(target)) setDownloadMenuOpen(false);
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setZoomMenuOpen(false);
+        setLayoutMenuOpen(false);
+        setDownloadMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [downloadMenuOpen, layoutMenuOpen, zoomMenuOpen]);
+
+  const jumpToPage = useCallback(
+    (target: number, instant = false) => {
+      if (numPages <= 0 || pageTurnLockRef.current) return;
+      const page = clampPageNumber(target, numPages);
+      const el = pageElementsRef.current.get(page);
+      const container = scrollRef.current;
+
+      suppressScrollHideUntilRef.current = performance.now() + 450;
+      scrollAccumRef.current = 0;
+      setToolbarHidden(false);
+      setCurrentPage(page);
+      setPageInput(String(page));
+
+      if (!el || !container) return;
+
+      const isHorizontal = layoutPrefs.scrollMode === "horizontal";
+      const destination = isHorizontal
+        ? Math.max(0, Math.min(container.scrollWidth - container.clientWidth, el.offsetLeft - 16))
+        : Math.max(0, Math.min(container.scrollHeight - container.clientHeight, el.offsetTop - 16));
+      const startPos = isHorizontal ? container.scrollLeft : container.scrollTop;
+      const delta = destination - startPos;
+      const duration = instant ? 0 : perf.pageTurnMs;
+
+      if (duration <= 0 || Math.abs(delta) < 2) {
+        if (isHorizontal) container.scrollLeft = destination;
+        else container.scrollTop = destination;
+        return;
+      }
+
+      pageTurnLockRef.current = true;
+      setIsPageTurning(true);
+
+      const startTime = performance.now();
+      const step = (now: number) => {
+        const progress = Math.min(1, (now - startTime) / duration);
+        const pos = startPos + delta * easeOutCubic(progress);
+        if (isHorizontal) container.scrollLeft = pos;
+        else container.scrollTop = pos;
+
+        if (progress < 1) {
+          pageTurnRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          pageTurnRafRef.current = null;
+          if (isHorizontal) container.scrollLeft = destination;
+          else container.scrollTop = destination;
+          pageTurnUnlockTimerRef.current = window.setTimeout(() => {
+            pageTurnUnlockTimerRef.current = null;
+            pageTurnLockRef.current = false;
+            setIsPageTurning(false);
+          }, PAGE_TURN_UNLOCK_MS);
+        }
+      };
+
+      pageTurnRafRef.current = window.requestAnimationFrame(step);
+    },
+    [layoutPrefs.scrollMode, numPages, perf.pageTurnMs],
+  );
+
+  const handlePageSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const parsed = Number.parseInt(pageInput, 10);
+    if (Number.isFinite(parsed)) jumpToPage(parsed);
+    else setPageInput(String(currentPage));
+  };
+
+  const updateLayoutPrefs = (patch: Partial<PdfLayoutPrefs>) => {
+    setLayoutPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePdfLayoutPrefs(next);
+      return next;
+    });
+  };
+
+  // Revert back to original (clears saved progress & annotations).
+  const handleRevertToOriginal = useCallback(async () => {
+    setRestoreToast(null);
+    setInkDoc({});
+    setUndoStack([]);
+    setRedoStack([]);
+    setConfirmClearAll(false);
+    dirtyRef.current = false;
+    zoomTo(1, true);
+    jumpToPage(1, true);
+    await clearPdfSession(fileId);
+  }, [fileId, jumpToPage, zoomTo]);
+
+  // Ink editing (saved on the 15s autosave cycle to reduce write load).
+  const commitPageStrokes = useCallback((pageNumber: number, nextStrokes: InkStroke[]) => {
+    setInkDoc((prev) => {
+      const beforePage = prev[pageNumber] ?? [];
+      const updated: InkDocumentMap = { ...prev };
+      if (nextStrokes.length > 0) updated[pageNumber] = nextStrokes;
+      else delete updated[pageNumber];
+      setUndoStack((stack) => [
+        ...stack.slice(-(MAX_UNDO_STEPS - 1)),
+        { kind: "page", pageNumber, beforePage, afterPage: nextStrokes },
+      ]);
+      setRedoStack([]);
+      dirtyRef.current = true;
+      return updated;
+    });
+  }, []);
+
+  const handleStrokeCommit = useCallback(
+    (pageNumber: number, stroke: InkStroke) => {
+      setAnnotationsVisible(true);
+      const existing = inkDoc[pageNumber] ?? [];
+      commitPageStrokes(pageNumber, [...existing, stroke]);
+    },
+    [commitPageStrokes, inkDoc],
+  );
+
+  const handleStrokeErase = useCallback(
+    (pageNumber: number, strokeIds: string[]) => {
+      const idSet = new Set(strokeIds);
+      const existing = inkDoc[pageNumber] ?? [];
+      const remaining = existing.filter((stroke) => !idSet.has(stroke.id));
+      if (remaining.length === existing.length) return;
+      commitPageStrokes(pageNumber, remaining);
+    },
+    [commitPageStrokes, inkDoc],
+  );
+
+  const handleClearCurrentPage = useCallback(() => {
+    const existing = inkDoc[currentPage] ?? [];
+    if (existing.length === 0) return;
+    commitPageStrokes(currentPage, []);
+  }, [commitPageStrokes, currentPage, inkDoc]);
+
+  const handleDeleteAllAnnotations = useCallback(() => {
+    if (totalStrokeCount === 0) return;
+    const beforeDoc = { ...inkDoc };
+    setInkDoc({});
+    setConfirmClearAll(false);
+    setUndoStack((stack) => [
+      ...stack.slice(-(MAX_UNDO_STEPS - 1)),
+      { kind: "all", beforeDoc },
+    ]);
+    setRedoStack([]);
+    dirtyRef.current = true;
+  }, [inkDoc, totalStrokeCount]);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      const entry = stack[stack.length - 1];
+      if (!entry) return stack;
+      setInkDoc((prev) => {
+        if (entry.kind === "all" && entry.beforeDoc) {
+          setRedoStack((redo) => [...redo, { kind: "all", beforeDoc: prev }]);
+          return entry.beforeDoc;
+        }
+        const pageNum = entry.pageNumber ?? 1;
+        const next: InkDocumentMap = { ...prev };
+        const beforePage = entry.beforePage ?? [];
+        if (beforePage.length > 0) next[pageNum] = beforePage;
+        else delete next[pageNum];
+        setRedoStack((redo) => [...redo, entry]);
+        return next;
+      });
+      dirtyRef.current = true;
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      const entry = stack[stack.length - 1];
+      if (!entry) return stack;
+      setInkDoc((prev) => {
+        if (entry.kind === "all") {
+          setUndoStack((undo) => [...undo, { kind: "all", beforeDoc: prev }]);
+          return {};
+        }
+        const pageNum = entry.pageNumber ?? 1;
+        const next: InkDocumentMap = { ...prev };
+        const afterPage = entry.afterPage ?? [];
+        if (afterPage.length > 0) next[pageNum] = afterPage;
+        else delete next[pageNum];
+        setUndoStack((undo) => [...undo, entry]);
+        return next;
+      });
+      dirtyRef.current = true;
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const handleFitWidth = useCallback(() => {
+    const fit = computeFitWidthZoom(containerWidth, basePageWidth, containerWidth <= 560 ? 20 : 36);
+    zoomTo(fit, false, true);
+    setZoomMenuOpen(false);
+  }, [basePageWidth, containerWidth, zoomTo]);
+
+  // Download with annotations via lazy-loaded pdf-lib
+  const handleDownloadAnnotated = useCallback(async () => {
+    setDownloadMenuOpen(false);
+    setExportingAnnotated(true);
+    try {
+      await exportAnnotatedPdf(inlineSrc, inkDoc, title);
+    } catch (err) {
+      console.error("Annotated PDF export failed:", err);
+    } finally {
+      setExportingAnnotated(false);
+    }
+  }, [inlineSrc, inkDoc, title]);
+
+  const scrollToMatch = useCallback(
+    (match: PdfSearchHighlightBox) => {
+      const container = scrollRef.current;
+      const pageEl = pageElementsRef.current.get(match.pageNumber);
+      suppressScrollHideUntilRef.current = performance.now() + 450;
+      scrollAccumRef.current = 0;
+      setToolbarHidden(false);
+      setCurrentPage(match.pageNumber);
+      setPageInput(String(match.pageNumber));
+      if (!container || !pageEl) return;
+
+      const isHorizontal = layoutPrefs.scrollMode === "horizontal";
+      const pageH = pageEl.offsetHeight;
+      const pageW = pageEl.offsetWidth;
+      const targetY = pageEl.offsetTop + match.y * pageH - container.clientHeight * 0.36;
+      const targetX = pageEl.offsetLeft + match.x * pageW - container.clientWidth * 0.3;
+
+      if (isHorizontal) {
+        container.scrollLeft = Math.max(0, Math.min(container.scrollWidth - container.clientWidth, targetX));
+      } else {
+        container.scrollTop = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, targetY));
+      }
+    },
+    [layoutPrefs.scrollMode],
+  );
+
+  // Lazy cached in-PDF text search producing real highlight boxes
+  const runSearch = useCallback(
+    async (rawQuery: string, caseSensitive: boolean) => {
+      const trimmed = rawQuery.trim();
+      if (!pdf || !trimmed) {
+        setSearchMatches([]);
+        setActiveMatchIdx(0);
+        return;
+      }
+
+      setSearchBusy(true);
+      try {
+        const found: PdfSearchHighlightBox[] = [];
+
+        for (let p = 1; p <= pdf.numPages; p += 1) {
+          let cached = pageTextCacheRef.current.get(p);
+          if (!cached) {
+            const page = await pdf.getPage(p);
+            const vp = page.getViewport({ scale: 1 });
+            const content = await page.getTextContent();
+            const items: PdfRawTextItem[] = [];
+            for (const raw of content.items) {
+              if ("str" in raw && Array.isArray(raw.transform)) {
+                items.push({
+                  str: raw.str,
+                  transform: raw.transform as number[],
+                  width: typeof raw.width === "number" ? raw.width : 0,
+                  height: typeof raw.height === "number" ? raw.height : 0,
+                });
+              }
+            }
+            cached = { items, width: vp.width, height: vp.height };
+            pageTextCacheRef.current.set(p, cached);
+          }
+
+          const pageHits = extractPageSearchHighlights(
+            p,
+            cached.items,
+            cached.width,
+            cached.height,
+            trimmed,
+            caseSensitive,
+            found.length,
+            250,
+          );
+          if (pageHits.length > 0) {
+            found.push(...pageHits);
+          }
+          if (found.length >= 250) break;
+        }
+
+        setSearchMatches(found);
+        setActiveMatchIdx(0);
+        if (found[0]) {
+          scrollToMatch(found[0]);
+        }
+      } finally {
+        setSearchBusy(false);
+      }
+    },
+    [pdf, scrollToMatch],
+  );
+
+  // Debounce search typing smoothly (220ms)
+  useEffect(() => {
+    if (!searchOpen) return;
+    if (!searchQuery.trim()) {
+      setSearchMatches([]);
+      setActiveMatchIdx(0);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runSearch(searchQuery, searchCaseSensitive);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [runSearch, searchCaseSensitive, searchOpen, searchQuery]);
+
+  const stepSearchMatch = useCallback(
+    (delta: 1 | -1) => {
+      if (searchMatches.length === 0) return;
+      const nextIdx = (activeMatchIdx + delta + searchMatches.length) % searchMatches.length;
+      setActiveMatchIdx(nextIdx);
+      const match = searchMatches[nextIdx];
+      if (match) scrollToMatch(match);
+    },
+    [activeMatchIdx, scrollToMatch, searchMatches],
+  );
+
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, PdfSearchHighlightBox[]>();
+    for (const m of searchMatches) {
+      const bucket = map.get(m.pageNumber);
+      if (bucket) bucket.push(m);
+      else map.set(m.pageNumber, [m]);
+    }
+    return map;
+  }, [searchMatches]);
+  const activeSearchPage = searchMatches[activeMatchIdx]?.pageNumber ?? null;
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && status === "ready") {
+        const root = scrollRef.current?.parentElement;
+        if (root && (isFullscreen || root.contains(document.activeElement))) {
+          e.preventDefault();
+          setSearchOpen(true);
+          window.setTimeout(() => searchInputRef.current?.focus(), 20);
+        }
+        return;
+      }
+
+      if (isTyping || status !== "ready") return;
+
+      const root = scrollRef.current?.parentElement;
+      if (!root) return;
+      const active = document.activeElement;
+      if (!(isFullscreen || root.contains(active) || active === document.body)) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && drawActive) {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === "=" || e.key === "+") {
+          e.preventDefault();
+          zoomIn();
+        } else if (e.key === "-") {
+          e.preventDefault();
+          zoomOut();
+        } else if (e.key === "0") {
+          e.preventDefault();
+          resetZoom();
+        }
+        return;
+      }
+
+      if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        jumpToPage(currentPage - 1);
+      } else if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        jumpToPage(currentPage + 1);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    currentPage,
+    drawActive,
+    handleRedo,
+    handleUndo,
+    isFullscreen,
+    jumpToPage,
+    resetZoom,
+    status,
+    zoomIn,
+    zoomOut,
+  ]);
+
+  const shellClasses = [
+    "pdf-reader-shell",
+    isFullscreen ? "is-fullscreen" : "",
+    !perf.blurEnabled || perf.isLowEnd ? "is-perf-lite" : "",
+    toolbarHidden && !chromePinned ? "is-toolbar-hidden" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const stackClasses = [
+    "pdf-pages-stack",
+    layoutPrefs.scrollMode === "horizontal" ? "is-horizontal" : "",
+    layoutPrefs.scrollMode === "wrapped" ? "is-wrapped" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const renderPageNode = (pageNum: number) => (
+    <PdfPage
+      key={`${fileId}-p-${pageNum}`}
+      pdf={pdf!}
+      pageNumber={pageNum}
+      baseWidth={basePageWidth}
+      zoom={zoom}
+      settledZoom={settledZoom}
+      scrollRoot={scrollRef.current}
+      renderQueue={renderQueue}
+      inverted={inverted}
+      isCurrentPage={currentPage === pageNum}
+      drawActive={drawActive}
+      inkTool={inkTool}
+      inkColor={inkColor}
+      penWidth={widthPreset.penWidth}
+      highlighterWidth={widthPreset.highlighterWidth}
+      strokes={annotationsVisible ? (inkDoc[pageNum] ?? []) : []}
+      dprCap={perf.dprCap}
+      maxCanvasPixels={perf.maxCanvasPixels}
+      mountMargin={perf.mountMargin}
+      releaseMargin={perf.releaseMargin}
+      searchHighlights={highlightsByPage.get(pageNum)}
+      activeMatchIndex={activeMatchIdx}
+      searchMatchCount={highlightsByPage.get(pageNum)?.length ?? 0}
+      isActiveSearchPage={activeSearchPage === pageNum}
+      onStrokeCommit={handleStrokeCommit}
+      onStrokeErase={handleStrokeErase}
+      registerPageElement={registerPageElement}
+    />
+  );
+
+  return (
+    <div
+      ref={shellRef}
+      className={shellClasses}
+      data-perf={perf.isLowEnd ? "lite" : "standard"}
+    >
+      {/* Always-visible hairline scroll progress pinned to top edge */}
+      {status === "ready" && (
+        <div className="pdf-scroll-progress-pin" aria-hidden="true">
+          <span style={{ transform: `scaleX(${scrollProgress})` }} />
+        </div>
+      )}
+
+      {/* Scroll-to-hide toolbar wrapper (slides up smoothly, zero layout shift) */}
+      <div
+        ref={chromeRef}
+        className={`pdf-chrome-wrap${toolbarHidden && !chromePinned ? " is-hidden" : ""}`}
+      >
+        <div className="pdf-reader-toolbar" data-tour="watch-toolbar">
+          {/* Left: Page navigation */}
+          <div className="pdf-toolbar-group pdf-toolbar-nav" aria-label="Page navigation">
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={() => jumpToPage(currentPage - 1)}
+              disabled={status !== "ready" || currentPage <= 1 || isPageTurning}
+              aria-label="Previous page"
+              title="Previous page"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <form className="pdf-page-jump" onSubmit={handlePageSubmit}>
+              <input
+                type="text"
+                inputMode="numeric"
+                className="pdf-page-input"
+                value={pageInput}
+                disabled={status !== "ready" || numPages === 0 || isPageTurning}
+                onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
+                onBlur={handlePageSubmit}
+                aria-label="Current page"
+              />
+              <span className="pdf-page-total">/ {numPages || "–"}</span>
+            </form>
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={() => jumpToPage(currentPage + 1)}
+              disabled={status !== "ready" || currentPage >= numPages || isPageTurning}
+              aria-label="Next page"
+              title="Next page"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+
+          {/* Center: Precision zoom controls */}
+          <div className="pdf-toolbar-group pdf-toolbar-zoom" ref={zoomMenuRef} aria-label="Zoom controls">
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={zoomOut}
+              disabled={status !== "ready" || zoom <= PDF_ZOOM_LEVELS[0]}
+              aria-label="Zoom out"
+              title="Zoom out (Ctrl + -)"
+            >
+              <ZoomOut size={15} />
+            </button>
+            <button
+              type="button"
+              className={`pdf-zoom-trigger${zoomMenuOpen ? " is-active" : ""}`}
+              onClick={() => {
+                setZoomMenuOpen((o) => !o);
+                setLayoutMenuOpen(false);
+                setDownloadMenuOpen(false);
+              }}
+              disabled={status !== "ready"}
+              aria-expanded={zoomMenuOpen}
+              aria-haspopup="menu"
+              title="Choose zoom level"
+            >
+              <span>{formatZoomPercent(zoom)}</span>
+              <ChevronDown size={13} />
+            </button>
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={zoomIn}
+              disabled={status !== "ready" || zoom >= PDF_ZOOM_LEVELS[PDF_ZOOM_LEVELS.length - 1]!}
+              aria-label="Zoom in"
+              title="Zoom in (Ctrl + +)"
+            >
+              <ZoomIn size={15} />
+            </button>
+
+            {zoomMenuOpen && (
+              <div className="pdf-zoom-popover" role="menu" aria-label="Zoom presets">
+                <div className="pdf-zoom-slider-row">
+                  <input
+                    type="range"
+                    min={50}
+                    max={400}
+                    step={5}
+                    value={Math.round(zoom * 100)}
+                    onChange={(e) => zoomTo(Number(e.target.value) / 100, false, false)}
+                    aria-label="Fine zoom slider"
+                    className="pdf-zoom-slider"
+                  />
+                  <span className="pdf-zoom-slider-val">{formatZoomPercent(zoom)}</span>
+                </div>
+                <button type="button" className="pdf-zoom-fit-btn" onClick={handleFitWidth}>
+                  <Scan size={13} /> Fit width
+                </button>
+                <div className="pdf-zoom-preset-grid">
+                  {PDF_ZOOM_LEVELS.map((level) => {
+                    const selected = Math.abs(zoom - level) < 0.01;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        role="menuitem"
+                        className={`pdf-zoom-preset${selected ? " is-selected" : ""}`}
+                        onClick={() => {
+                          zoomTo(level, false, true);
+                          setZoomMenuOpen(false);
+                        }}
+                      >
+                        {formatZoomPercent(level)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Search, Layout/Spreads, Draw, Dark, Fullscreen, Download, Bookmark, Share */}
+          <div className="pdf-toolbar-group pdf-toolbar-actions">
+            <button
+              type="button"
+              className={`pdf-tb-btn${searchOpen ? " is-active" : ""}`}
+              onClick={() => {
+                setSearchOpen((open) => {
+                  const next = !open;
+                  if (next) window.setTimeout(() => searchInputRef.current?.focus(), 20);
+                  return next;
+                });
+              }}
+              disabled={status !== "ready"}
+              aria-pressed={searchOpen}
+              aria-label="Search text in PDF"
+              title="Search in PDF (Ctrl+F)"
+            >
+              <Search size={15} />
+            </button>
+
+            <div className="pdf-menu-anchor" ref={layoutMenuRef}>
+              <button
+                type="button"
+                className={`pdf-tb-btn${layoutMenuOpen ? " is-active" : ""}`}
+                onClick={() => {
+                  setLayoutMenuOpen((o) => !o);
+                  setZoomMenuOpen(false);
+                  setDownloadMenuOpen(false);
+                }}
+                disabled={status !== "ready"}
+                aria-expanded={layoutMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Page stacking and scroll options"
+                title="Page stacking & scroll mode"
+              >
+                <LayoutGrid size={15} />
+              </button>
+              {layoutMenuOpen && (
+                <div className="pdf-layout-popover" role="menu" aria-label="Page layout options">
+                  <div className="pdf-popover-section">
+                    <span className="pdf-popover-label">Scrolling</span>
+                    <div className="pdf-segmented">
+                      {(
+                        [
+                          { id: "vertical", label: "Vertical" },
+                          { id: "horizontal", label: "Horizontal" },
+                          { id: "wrapped", label: "Wrapped" },
+                        ] as { id: PdfScrollMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={layoutPrefs.scrollMode === opt.id ? "is-selected" : undefined}
+                          onClick={() => updateLayoutPrefs({ scrollMode: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="pdf-popover-section">
+                    <span className="pdf-popover-label">Page stacking</span>
+                    <div className="pdf-segmented">
+                      {(
+                        [
+                          { id: "single", label: "Single" },
+                          { id: "odd", label: "Odd spreads" },
+                          { id: "even", label: "Even spreads" },
+                        ] as { id: PdfSpreadMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={layoutPrefs.scrollMode !== "vertical"}
+                          className={layoutPrefs.spreadMode === opt.id ? "is-selected" : undefined}
+                          onClick={() => updateLayoutPrefs({ spreadMode: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className={`pdf-tb-btn${drawActive ? " is-active" : ""}`}
+              onClick={() => {
+                setDrawActive((on) => !on);
+                setConfirmClearAll(false);
+              }}
+              disabled={status !== "ready"}
+              aria-pressed={drawActive}
+              aria-label={drawActive ? "Close drawing tools" : "Draw on PDF"}
+              title={drawActive ? "Close drawing tools" : "Draw & highlight"}
+            >
+              <PenTool size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`pdf-tb-btn${inverted ? " is-active" : ""}`}
+              onClick={onToggleInverted}
+              aria-pressed={inverted}
+              aria-label={inverted ? labels.darkModeOff : labels.darkModeOn}
+              title={inverted ? labels.darkModeOff : labels.darkModeOn}
+            >
+              <Contrast size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={onToggleFullscreen}
+              aria-label={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
+              title={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
+            >
+              {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+            </button>
+
+            <div className="pdf-menu-anchor" ref={downloadMenuRef}>
+              {totalStrokeCount > 0 ? (
+                <button
+                  type="button"
+                  className={`pdf-tb-btn${downloadMenuOpen ? " is-active" : ""}`}
+                  onClick={() => {
+                    setDownloadMenuOpen((o) => !o);
+                    setZoomMenuOpen(false);
+                    setLayoutMenuOpen(false);
+                  }}
+                  disabled={exportingAnnotated}
+                  aria-expanded={downloadMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label={labels.download}
+                  title={exportingAnnotated ? "Exporting PDF…" : "Download options"}
+                >
+                  <Download size={15} />
+                </button>
+              ) : (
+                <a
+                  className="pdf-tb-btn"
+                  href={downloadSrc}
+                  download={title}
+                  aria-label={labels.download}
+                  title={labels.download}
+                >
+                  <Download size={15} />
+                </a>
+              )}
+
+              {downloadMenuOpen && (
+                <div className="pdf-download-popover" role="menu" aria-label="Download choices">
+                  <a
+                    role="menuitem"
+                    className="pdf-download-option"
+                    href={downloadSrc}
+                    download={title}
+                    onClick={() => setDownloadMenuOpen(false)}
+                  >
+                    <FileText size={15} />
+                    <span>
+                      <strong>Download original</strong>
+                      <small>Clean copy without marks</small>
+                    </span>
+                  </a>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pdf-download-option"
+                    onClick={() => void handleDownloadAnnotated()}
+                    disabled={exportingAnnotated}
+                  >
+                    <FileCheck2 size={15} />
+                    <span>
+                      <strong>{exportingAnnotated ? "Preparing PDF…" : "Download with annotations"}</strong>
+                      <small>{totalStrokeCount} stroke{totalStrokeCount === 1 ? "" : "s"} embedded</small>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className={`pdf-tb-btn${bookmarked ? " is-active" : ""}`}
+              onClick={onOpenBookmarks}
+              aria-label={bookmarked ? "Saved in bookmarks" : "Save to bookmarks"}
+              title={bookmarked ? "Saved in bookmarks" : "Save to bookmarks"}
+            >
+              <Bookmark size={15} fill={bookmarked ? "currentColor" : "none"} />
+            </button>
+
+            <ShareWidget
+              compact
+              url={shareUrl}
+              title={title}
+              onShare={onShare}
+              onOpenChange={onShareOpenChange}
+            />
+          </div>
+        </div>
+
+        {/* In-PDF text search bar */}
+        {searchOpen && status === "ready" && (
+          <div className="pdf-search-bar" role="search" aria-label="Search PDF text">
+            <Search size={14} className="pdf-search-icon" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="pdf-search-input"
+              placeholder="Search text in this PDF…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  stepSearchMatch(e.shiftKey ? -1 : 1);
+                } else if (e.key === "Escape") {
+                  setSearchOpen(false);
+                }
+              }}
+              aria-label="Search query"
+            />
+            <span className="pdf-search-status" aria-live="polite">
+              {searchBusy
+                ? "Searching…"
+                : searchQuery.trim()
+                  ? searchMatches.length > 0
+                    ? `${activeMatchIdx + 1} / ${searchMatches.length}`
+                    : "0 hits"
+                  : ""}
+            </span>
+            <button
+              type="button"
+              className={`pdf-tb-btn pdf-search-toggle${searchCaseSensitive ? " is-active" : ""}`}
+              onClick={() => setSearchCaseSensitive((c) => !c)}
+              aria-pressed={searchCaseSensitive}
+              title="Match case"
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={() => stepSearchMatch(-1)}
+              disabled={searchMatches.length === 0}
+              aria-label="Previous match"
+              title="Previous match (Shift+Enter)"
+            >
+              <ChevronUp size={14} />
+            </button>
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={() => stepSearchMatch(1)}
+              disabled={searchMatches.length === 0}
+              aria-label="Next match"
+              title="Next match (Enter)"
+            >
+              <ChevronDown size={14} />
+            </button>
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={() => {
+                setSearchQuery("");
+                setSearchMatches([]);
+                setSearchOpen(false);
+              }}
+              aria-label="Close search"
+              title="Close search"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible drawing toolbar */}
+        {drawActive && status === "ready" && (
+          <div className="pdf-ink-toolbar" role="toolbar" aria-label="Drawing tools">
+            <div className="pdf-ink-group">
+              <button
+                type="button"
+                className={`pdf-ink-btn${inkTool === "pen" ? " is-active" : ""}`}
+                onClick={() => setInkTool("pen")}
+                aria-pressed={inkTool === "pen"}
+                title="Pen"
+              >
+                <PenTool size={14} />
+                <span>Pen</span>
+              </button>
+              <button
+                type="button"
+                className={`pdf-ink-btn${inkTool === "highlighter" ? " is-active" : ""}`}
+                onClick={() => setInkTool("highlighter")}
+                aria-pressed={inkTool === "highlighter"}
+                title="Highlighter"
+              >
+                <Highlighter size={14} />
+                <span>Highlight</span>
+              </button>
+              <button
+                type="button"
+                className={`pdf-ink-btn${inkTool === "eraser" ? " is-active" : ""}`}
+                onClick={() => setInkTool("eraser")}
+                aria-pressed={inkTool === "eraser"}
+                title="Eraser"
+              >
+                <Eraser size={14} />
+                <span>Erase</span>
+              </button>
+            </div>
+
+            <span className="pdf-ink-divider" aria-hidden="true" />
+
+            <div className="pdf-ink-group" role="group" aria-label="Ink color">
+              {INK_COLORS.map((swatch) => {
+                const selected = inkColor.toLowerCase() === swatch.value.toLowerCase();
+                return (
+                  <button
+                    key={swatch.id}
+                    type="button"
+                    className={`pdf-ink-swatch${selected ? " is-selected" : ""}`}
+                    style={{ backgroundColor: swatch.value }}
+                    onClick={() => {
+                      setInkColor(swatch.value);
+                      if (inkTool === "eraser") setInkTool("pen");
+                    }}
+                    aria-label={swatch.label}
+                    aria-pressed={selected}
+                    title={swatch.label}
+                  />
+                );
+              })}
+            </div>
+
+            <span className="pdf-ink-divider" aria-hidden="true" />
+
+            <div className="pdf-ink-group" role="group" aria-label="Stroke thickness">
+              {INK_WIDTH_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`pdf-ink-size${widthPresetId === preset.id ? " is-active" : ""}`}
+                  onClick={() => setWidthPresetId(preset.id)}
+                  aria-pressed={widthPresetId === preset.id}
+                  title={`${preset.label} stroke`}
+                >
+                  <span
+                    className="pdf-ink-dot"
+                    style={{
+                      width: preset.id === "fine" ? 5 : preset.id === "medium" ? 8 : 12,
+                      height: preset.id === "fine" ? 5 : preset.id === "medium" ? 8 : 12,
+                    }}
+                  />
+                </button>
+              ))}
+            </div>
+
+            <span className="pdf-ink-divider" aria-hidden="true" />
+
+            <div className="pdf-ink-group pdf-ink-history">
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                aria-label="Undo stroke"
+                title="Undo (Ctrl+Z)"
+              >
+                <Undo2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                aria-label="Redo stroke"
+                title="Redo (Ctrl+Shift+Z)"
+              >
+                <Redo2 size={14} />
+              </button>
+              <button
+                type="button"
+                className={`pdf-tb-btn${!annotationsVisible ? " is-active" : ""}`}
+                onClick={() => setAnnotationsVisible((v) => !v)}
+                disabled={totalStrokeCount === 0}
+                aria-pressed={!annotationsVisible}
+                aria-label={annotationsVisible ? "Hide annotations" : "Show annotations"}
+                title={annotationsVisible ? "Hide annotations" : "Show annotations"}
+              >
+                {annotationsVisible ? <Eye size={14} /> : <EyeOff size={14} />}
+              </button>
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={handleClearCurrentPage}
+                disabled={currentPageStrokeCount === 0}
+                aria-label="Clear annotations on this page"
+                title="Clear this page"
+              >
+                <Trash2 size={14} />
+              </button>
+              {confirmClearAll ? (
+                <span className="pdf-clear-confirm">
+                  <button
+                    type="button"
+                    className="pdf-clear-all-confirm"
+                    onClick={handleDeleteAllAnnotations}
+                  >
+                    Delete all?
+                  </button>
+                  <button
+                    type="button"
+                    className="pdf-clear-all-cancel"
+                    onClick={() => setConfirmClearAll(false)}
+                    aria-label="Cancel delete all"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="pdf-clear-all-btn"
+                  onClick={() => setConfirmClearAll(true)}
+                  disabled={totalStrokeCount === 0}
+                  title="Delete all annotations across the entire PDF"
+                >
+                  Clear all
+                </button>
+              )}
+              {totalStrokeCount > 0 && (
+                <span className="pdf-ink-count" title="Auto-saved every 15s">
+                  {totalStrokeCount} saved
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Restore session toast with Revert to original (swipeable to dismiss) */}
+      {restoreToast && status === "ready" && (
+        <div
+          ref={restoreToastElRef}
+          className="pdf-restore-toast"
+          role="status"
+          aria-live="polite"
+          onPointerDown={(e) => {
+            const target = e.target instanceof Element ? e.target : null;
+            if (target?.closest("button")) return;
+            restoreToastDragRef.current = {
+              pointerId: e.pointerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              dx: 0,
+              dy: 0,
+            };
+            e.currentTarget.setPointerCapture(e.pointerId);
+            if (restoreToastElRef.current) {
+              restoreToastElRef.current.style.transition = "none";
+            }
+          }}
+          onPointerMove={(e) => {
+            const drag = restoreToastDragRef.current;
+            const el = restoreToastElRef.current;
+            if (!drag || drag.pointerId !== e.pointerId || !el) return;
+            drag.dx = e.clientX - drag.startX;
+            drag.dy = Math.max(-10, e.clientY - drag.startY);
+            const dist = Math.hypot(drag.dx, Math.max(0, drag.dy));
+            const opacity = Math.max(0.18, 1 - dist / 140);
+            el.style.transform = `translate3d(calc(-50% + ${drag.dx}px), ${drag.dy}px, 0)`;
+            el.style.opacity = String(opacity);
+          }}
+          onPointerUp={(e) => {
+            const drag = restoreToastDragRef.current;
+            const el = restoreToastElRef.current;
+            if (!drag || drag.pointerId !== e.pointerId || !el) return;
+            restoreToastDragRef.current = null;
+            if (Math.abs(drag.dx) >= 56 || drag.dy >= 34) {
+              if (restoreToastTimerRef.current !== null) {
+                window.clearTimeout(restoreToastTimerRef.current);
+                restoreToastTimerRef.current = null;
+              }
+              const exitX = Math.abs(drag.dx) >= 56 ? (drag.dx > 0 ? 180 : -180) : 0;
+              const exitY = Math.abs(drag.dx) >= 56 ? drag.dy : 72;
+              el.style.transition = "transform 160ms ease-out, opacity 140ms ease-out";
+              el.style.transform = `translate3d(calc(-50% + ${exitX}px), ${exitY}px, 0)`;
+              el.style.opacity = "0";
+              if (restoreToastDismissTimerRef.current !== null) {
+                window.clearTimeout(restoreToastDismissTimerRef.current);
+              }
+              restoreToastDismissTimerRef.current = window.setTimeout(() => {
+                restoreToastDismissTimerRef.current = null;
+                setRestoreToast(null);
+              }, 160);
+            } else {
+              el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease";
+              el.style.transform = "translate3d(-50%, 0, 0)";
+              el.style.opacity = "1";
+            }
+          }}
+          onPointerCancel={(e) => {
+            const drag = restoreToastDragRef.current;
+            const el = restoreToastElRef.current;
+            if (!drag || drag.pointerId !== e.pointerId) return;
+            restoreToastDragRef.current = null;
+            if (el) {
+              el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease";
+              el.style.transform = "translate3d(-50%, 0, 0)";
+              el.style.opacity = "1";
+            }
+          }}
+        >
+          <span>
+            {restoreToast.message}
+            {restoreToast.storageKind === "persistent" ? " (persistent)" : ""}
+          </span>
+          <button
+            type="button"
+            className="pdf-restore-revert"
+            onClick={() => void handleRevertToOriginal()}
+          >
+            <RotateCcw size={12} /> Revert to original
+          </button>
+        </div>
+      )}
+
+      {/* Viewport */}
+      <div
+        ref={scrollRef}
+        className={`pdf-reader-viewport${isZooming ? " is-zooming" : ""}${drawActive ? " is-drawing" : ""}${layoutPrefs.scrollMode === "horizontal" ? " is-horizontal" : ""}`}
+        onPointerDown={(e) => {
+          activePointersRef.current.add(e.pointerId);
+          // Multi-touch or non-primary button cancels tap tracking.
+          if (activePointersRef.current.size > 1 || e.button !== 0 || drawActive) {
+            tapStateRef.current = null;
+            cancelPendingTapReveal();
+            return;
+          }
+          const target = e.target instanceof Element ? e.target : null;
+          if (target?.closest("button, a, input, select, textarea, [role='button'], [role='menuitem']")) {
+            tapStateRef.current = null;
+            return;
+          }
+          const container = scrollRef.current;
+          tapStateRef.current = {
+            pointerId: e.pointerId,
+            x: e.clientX,
+            y: e.clientY,
+            time: performance.now(),
+            scrollTop: container?.scrollTop ?? 0,
+            scrollLeft: container?.scrollLeft ?? 0,
+            cancelled: false,
+          };
+        }}
+        onPointerMove={(e) => {
+          const state = tapStateRef.current;
+          if (!state || state.pointerId !== e.pointerId || state.cancelled) return;
+          if (Math.hypot(e.clientX - state.x, e.clientY - state.y) > 8) {
+            state.cancelled = true;
+            cancelPendingTapReveal();
+          }
+        }}
+        onPointerCancel={(e) => {
+          activePointersRef.current.delete(e.pointerId);
+          if (tapStateRef.current?.pointerId === e.pointerId) {
+            tapStateRef.current = null;
+          }
+        }}
+        onPointerUp={(e) => {
+          activePointersRef.current.delete(e.pointerId);
+          const state = tapStateRef.current;
+          tapStateRef.current = null;
+          if (!state || state.pointerId !== e.pointerId || state.cancelled || drawActive) return;
+          if (!toolbarHidden) return;
+          const container = scrollRef.current;
+          const elapsed = performance.now() - state.time;
+          const moved = Math.hypot(e.clientX - state.x, e.clientY - state.y);
+          const scrolled =
+            Math.abs((container?.scrollTop ?? 0) - state.scrollTop) +
+            Math.abs((container?.scrollLeft ?? 0) - state.scrollLeft);
+          // Only reveal on a genuine short, stationary tap (never a scroll or drag).
+          if (elapsed > 280 || moved > 8 || scrolled > 4) return;
+          cancelPendingTapReveal();
+          // Brief delay lets a second tap (double-tap zoom) cancel revealing the toolbar.
+          tapRevealTimerRef.current = window.setTimeout(() => {
+            tapRevealTimerRef.current = null;
+            scrollAccumRef.current = 0;
+            setToolbarHidden(false);
+          }, 240);
+        }}
+      >
+        {status === "loading" && (
+          <div className="pdf-reader-loading" role="status" aria-live="polite">
+            <div className="pdf-loading-sheet">
+              <span className="frame-loading-message">
+                <span className="frame-loading-message-text">
+                  {loadProgress > 0 && loadProgress < 100
+                    ? `${loadingStage} ${loadProgress}%`
+                    : loadingStage}
+                </span>
+              </span>
+              <div className="pdf-loading-bar" aria-hidden="true">
+                <span style={{ width: `${Math.max(10, loadProgress)}%` }} />
+              </div>
+              <div className="frame-loading-line is-title" />
+              <div className="frame-loading-line" />
+              <div className="frame-loading-line is-short" />
+              <div className="frame-loading-line" />
+              <div className="frame-loading-line is-short" />
+            </div>
+          </div>
+        )}
+
+        {status === "ready" && pdf && (
+          <div ref={stackRef} className={stackClasses}>
+            {layoutPrefs.scrollMode === "vertical"
+              ? pageRows.map((row) => (
+                  <div
+                    key={`row-${row.join("-")}`}
+                    className={`pdf-page-row${row.length === 2 ? " is-spread" : ""}`}
+                  >
+                    {row.map((pageNum) => renderPageNode(pageNum))}
+                  </div>
+                ))
+              : pageRows.flat().map((pageNum) => renderPageNode(pageNum))}
+          </div>
+        )}
+
+        {status === "fallback" && (
+          <div className="pdf-fallback-wrap">
+            {fallbackReason === "large-file" && (
+              <div className="pdf-fallback-note">
+                Large PDF — showing streamlined preview. Use Download above for offline reading.
+              </div>
+            )}
+            <iframe
+              key={fileId}
+              src={previewSrc}
+              title={title}
+              loading="lazy"
+              allow="autoplay"
+              onLoad={() => setFallbackLoaded(true)}
+              className={inverted ? "resource-pdf-inverted" : undefined}
+            />
+            {!fallbackLoaded && (
+              <div className="pdf-reader-loading pdf-fallback-loading" role="status" aria-live="polite">
+                <div className="pdf-loading-sheet">
+                  <span className="frame-loading-message">
+                    <span className="frame-loading-message-text">Loading PDF preview…</span>
+                  </span>
+                  <div className="frame-loading-line is-title" />
+                  <div className="frame-loading-line" />
+                  <div className="frame-loading-line is-short" />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
