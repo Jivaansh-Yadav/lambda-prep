@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Bookmark, ChevronDown, ChevronUp, Contrast, Download, ExternalLink, Eye, FileText, Flag, Maximize, Minimize, Share2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Bookmark, ChevronDown, ChevronUp, Contrast, Download, Eye, FileText, Flag, Maximize, Minimize, Share2 } from 'lucide-react';
 import { useFullscreen } from '@/hooks/use-fullscreen';
 import { useFrameLoad } from '@/hooks/use-frame-load';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
@@ -20,6 +20,13 @@ import { startResourceTimeSession, trackEngagementResourceOpen } from '@/lib/eng
 import { isBookmarkedAnywhere, recordRecentlyViewed, subscribeStudyStorage } from '@/lib/study-storage';
 import { formatFileSize } from '@/lib/format';
 import { PDF_INVERT_STORAGE_KEY } from '@/lib/viewer-preferences';
+import {
+  TOOLBAR_IDLE_HIDE_MS,
+  TOOLBAR_LEAVE_HIDE_MS,
+  buildResourceDownloadUrl,
+} from '@/lib/download-url';
+import { OnboardingTour, OnboardingTourTrigger } from '@/components/lambda-prep/onboarding-tour';
+import { WATCH_TOUR_STEPS } from '@/components/lambda-prep/onboarding-steps';
 
 interface ResourceWatchProps {
   /** Items grouped by their original folder/section name, in display order. */
@@ -121,13 +128,20 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
 export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWatchProps) {
   const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const toolbarTimerRef = useRef<number | null>(null);
+  const toolbarHoveredRef = useRef(false);
   const { isFullscreen, toggleFullscreen } = useFullscreen(wrapRef);
   const [sideHeight, setSideHeight] = useState<number | undefined>(undefined);
   const [viewCount, setViewCount] = useState<number | null>(null);
   const [shareCount, setShareCount] = useState<number | null>(null);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
+  const [toolbarVisible, setToolbarVisible] = useState(true);
+  const [tourReplay, setTourReplay] = useState(0);
   // Dark-reading toggle for the embedded preview: Drive's PDF/doc viewer is
   // always a bright white page, which can be harsh in low light. There's no
   // same-origin access into the iframe's own document to theme it properly,
@@ -216,9 +230,63 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     return () => { observer.disconnect(); window.removeEventListener('resize', update); };
   }, []);
 
+  const clearToolbarTimer = useCallback(() => {
+    if (toolbarTimerRef.current !== null) {
+      window.clearTimeout(toolbarTimerRef.current);
+      toolbarTimerRef.current = null;
+    }
+  }, []);
+
+  const keepToolbarPinned = bookmarksOpen || shareOpen || frame.isLoading || frame.isSlow;
+
+  const scheduleToolbarHide = useCallback((delayMs: number) => {
+    clearToolbarTimer();
+    if (keepToolbarPinned || toolbarHoveredRef.current) return;
+    toolbarTimerRef.current = window.setTimeout(() => {
+      toolbarTimerRef.current = null;
+      if (toolbarRef.current?.matches(':hover, :focus-within')) return;
+      if (toolbarRef.current?.getAttribute('data-tour-active-target') === 'true') return;
+      setToolbarVisible(false);
+    }, delayMs);
+  }, [clearToolbarTimer, keepToolbarPinned]);
+
+  const wakeToolbar = useCallback((delayMs = TOOLBAR_IDLE_HIDE_MS) => {
+    setToolbarVisible(true);
+    scheduleToolbarHide(delayMs);
+  }, [scheduleToolbarHide]);
+
+  // Synchronize floating toolbar visibility with Google Drive's preview
+  // toolbar auto-hide (~2.8s idle fade). Also listens for `window.blur` while
+  // focus enters the cross-origin iframe so tapping/clicking inside the PDF
+  // wakes both toolbars together.
+  useEffect(() => {
+    if (keepToolbarPinned) {
+      clearToolbarTimer();
+      setToolbarVisible(true);
+      return;
+    }
+    wakeToolbar(TOOLBAR_IDLE_HIDE_MS);
+
+    const handleWindowBlur = () => {
+      window.setTimeout(() => {
+        if (document.activeElement === iframeRef.current) {
+          wakeToolbar(TOOLBAR_IDLE_HIDE_MS);
+        }
+      }, 0);
+    };
+
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur);
+      clearToolbarTimer();
+    };
+  }, [active.id, keepToolbarPinned, clearToolbarTimer, wakeToolbar]);
+
   const previewSrc = `https://drive.google.com/file/d/${active.id}/preview`;
   const openSrc = `https://drive.google.com/file/d/${active.id}/view`;
-  const downloadSrc = `https://drive.google.com/uc?export=download&id=${active.id}`;
+  // Same-origin streaming attachment proxy prevents Android from intercepting
+  // `drive.google.com` download links and opening the Google Drive app.
+  const downloadSrc = buildResourceDownloadUrl(active.id);
 
   const formatDate = (value?: string | null) => {
     if (!value) return null;
@@ -250,14 +318,27 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   return (
     <div className="content-watch resource-watch">
       <div className="content-watch-main">
-        <div className="content-sandbox-frame resource-pdf-frame" ref={wrapRef}>
+        <div
+          className="content-sandbox-frame resource-pdf-frame"
+          ref={wrapRef}
+          onPointerEnter={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
+          onPointerMove={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
+          onPointerDown={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
+          onTouchStart={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
+          onPointerLeave={() => scheduleToolbarHide(TOOLBAR_LEAVE_HIDE_MS)}
+          onFocusCapture={() => wakeToolbar(TOOLBAR_IDLE_HIDE_MS)}
+        >
           <iframe
+            ref={iframeRef}
             key={active.id}
             src={previewSrc}
             title={active.name}
             loading="lazy"
             allow="autoplay"
-            onLoad={frame.handleLoad}
+            onLoad={(e) => {
+              frame.handleLoad(e);
+              wakeToolbar(TOOLBAR_IDLE_HIDE_MS);
+            }}
             className={inverted ? 'resource-pdf-inverted' : undefined}
           />
           <FrameStatus
@@ -266,7 +347,20 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             openHref={openSrc}
             openLabel={t('resources.watch.openInDrive')}
           />
-          <div className="resource-pdf-toolbar">
+          <div
+            ref={toolbarRef}
+            className={toolbarVisible || keepToolbarPinned ? 'resource-pdf-toolbar' : 'resource-pdf-toolbar is-hidden'}
+            data-tour="watch-toolbar"
+            onPointerEnter={() => {
+              toolbarHoveredRef.current = true;
+              clearToolbarTimer();
+              setToolbarVisible(true);
+            }}
+            onPointerLeave={() => {
+              toolbarHoveredRef.current = false;
+              scheduleToolbarHide(TOOLBAR_IDLE_HIDE_MS);
+            }}
+          >
             <button
               type="button"
               className={inverted ? 'content-sandbox-fullscreen is-active' : 'content-sandbox-fullscreen'}
@@ -280,10 +374,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             <button type="button" className="content-sandbox-fullscreen" onClick={toggleFullscreen} aria-label={isFullscreen ? t('resources.watch.exitFullscreen') : t('resources.watch.fullscreen')} title={isFullscreen ? t('resources.watch.exitFullscreen') : t('resources.watch.fullscreen')}>
               {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
             </button>
-            <a className="content-sandbox-fullscreen" href={openSrc} target="_blank" rel="noreferrer" aria-label={t('resources.watch.openInDrive')} title={t('resources.watch.openInDrive')}>
-              <ExternalLink size={16} />
-            </a>
-            <a className="content-sandbox-fullscreen" href={downloadSrc} target="_blank" rel="noreferrer" aria-label={t('resources.watch.download')} title={t('resources.watch.download')}>
+            <a className="content-sandbox-fullscreen" href={downloadSrc} download={active.name} aria-label={t('resources.watch.download')} title={t('resources.watch.download')}>
               <Download size={16} />
             </a>
             <button
@@ -295,22 +386,13 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             >
               <Bookmark size={16} fill={bookmarked ? 'currentColor' : 'none'} />
             </button>
-            <button
-              type="button"
-              className="content-sandbox-fullscreen"
-              onClick={() => setReportOpen(true)}
-              aria-label="Report an issue"
-              title="Report an issue"
-            >
-              <Flag size={16} />
-            </button>
-            <ShareWidget compact url={shareUrl} title={active.name} onShare={handleShare} />
+            <ShareWidget compact url={shareUrl} title={active.name} onShare={handleShare} onOpenChange={setShareOpen} />
           </div>
         </div>
         <h2 className="content-watch-title">{active.name}</h2>
         <p className="content-watch-kind">{getGroupLabel(active.group)}</p>
         {(lastUpdatedLabel || sizeLabel || viewCount !== null || shareCount !== null) && (
-          <div className="resource-watch-meta">
+          <div className="resource-watch-meta" data-tour="watch-meta">
             {lastUpdatedLabel && (
               <span className="resource-watch-meta-item">
                 <span className="resource-watch-meta-label">{t('resources.watch.lastUpdated')}:</span> {lastUpdatedLabel}
@@ -334,32 +416,32 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
           </div>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setBookmarksOpen(true)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-              bookmarked
-                ? 'border-primary/40 bg-[var(--blue-soft)] text-primary'
-                : 'border-border bg-card text-foreground hover:border-primary/40 hover:text-primary'
-            }`}
-          >
-            <Bookmark size={13} fill={bookmarked ? 'currentColor' : 'none'} />
-            {bookmarked ? 'Bookmarked' : 'Bookmark'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setReportOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:border-[var(--amber-ink)]/45 hover:text-[var(--amber-ink)]"
-          >
-            <Flag size={13} />
-            Report an issue
-          </button>
+          <div className="flex flex-wrap items-center gap-2" data-tour="watch-actions">
+            <button
+              type="button"
+              onClick={() => setReportOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:border-[var(--amber-ink)]/45 hover:text-[var(--amber-ink)]"
+            >
+              <Flag size={13} />
+              Report an issue
+            </button>
+          </div>
+          <OnboardingTourTrigger onClick={() => setTourReplay(n => n + 1)} className="h-8 px-2.5 text-xs" />
         </div>
-        <ResourceRatingControl key={active.id} fileId={active.id} />
-        <ResourceCommentsControl key={`${active.id}-comments`} fileId={active.id} />
+        <div data-tour="watch-ratings">
+          <ResourceRatingControl key={active.id} fileId={active.id} />
+        </div>
+        <div data-tour="watch-comments">
+          <ResourceCommentsControl key={`${active.id}-comments`} fileId={active.id} />
+        </div>
       </div>
 
-      <aside className="content-watch-side" aria-label={t('resources.watch.fileList')} style={sideHeight ? { height: sideHeight, maxHeight: sideHeight } : undefined}>
+      <aside
+        className="content-watch-side"
+        data-tour="watch-sidebar"
+        aria-label={t('resources.watch.fileList')}
+        style={sideHeight ? { height: sideHeight, maxHeight: sideHeight } : undefined}
+      >
         {groups.map(section => (
           <SidebarSection key={section.group} group={section.group} items={section.items} active={active} onSelect={onSelect} />
         ))}
@@ -382,6 +464,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
         fileName={active.name}
         classLabel={getGroupLabel(active.group)}
       />
+      <OnboardingTour tourId="watch" steps={WATCH_TOUR_STEPS} replaySignal={tourReplay} />
     </div>
   );
 }

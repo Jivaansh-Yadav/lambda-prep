@@ -2,6 +2,8 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { runWithDbEnv } from "./lib/db";
+import { RESOURCE_DOWNLOAD_ENDPOINT } from "./lib/download-url";
+import { handleResourceDownload } from "./lib/download-server";
 import { BEACON_ENDPOINT, RESOURCE_TIME_ENDPOINT } from "./lib/engagement-metrics";
 import { handleEngagementBeacon, handleResourceTimeBeacon } from "./lib/engagement-server";
 import { renderErrorPage } from "./lib/error-page";
@@ -204,6 +206,10 @@ export default {
 
     if (url.pathname === RESOURCE_TIME_ENDPOINT) {
       return withSecurityHeaders(await handleResourceTimeBeacon(request, runtimeEnv), url.pathname);
+    }
+
+    if (url.pathname === RESOURCE_DOWNLOAD_ENDPOINT) {
+      return withSecurityHeaders(await handleResourceDownload(request), url.pathname);
     }
 
     try {

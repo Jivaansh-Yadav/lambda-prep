@@ -1,90 +1,89 @@
 import type { OnboardingStep } from '@/components/lambda-prep/onboarding-tour';
 
 /**
- * Curated onboarding guide for the Resource Library (`/resources`).
- * Every step maps directly to real controls and capabilities present in the app.
+ * Curated onboarding guide for the PDF Resource Watch view
+ * (`src/components/lambda-prep/resource-watch.tsx`).
+ * Every step highlights real controls present inside the viewer.
  */
-export const RESOURCES_TOUR_STEPS: readonly OnboardingStep[] = [
+export const WATCH_TOUR_STEPS: readonly OnboardingStep[] = [
   {
-    id: 'resources-welcome',
-    eyebrow: 'Resource Library Guide',
-    title: 'Find any ICSE or ISC paper in seconds',
+    id: 'watch-welcome',
+    eyebrow: 'PDF Viewer Guide',
+    title: 'Everything built into this viewer',
     description:
-      'Explore thousands of indexed notes, specimen papers, previous year questions, syllabi, and school prelims across Classes 9 to 12 — completely free with no login.',
+      'Read papers comfortably in place, switch between files in the same subject, save notes into custom labels, and share or report issues — all without leaving the page.',
     highlights: [
-      { label: 'Two curated libraries', detail: 'Switch between Community uploads and Official CISCE publications.' },
-      { label: 'Live preview & tools', detail: 'Read PDFs right in the browser with dark mode, bookmarks, ratings, and sharing.' },
+      { label: 'Persistent study tools', detail: 'Your reading time is tracked locally in Trending and your dark-reading toggle stays saved.' },
+      { label: 'Zero account needed', detail: 'Bookmarks, ratings, comments, and reports work directly from this browser.' },
     ],
     placement: 'center',
-    tip: 'Use arrow keys to step through, or press Escape to close anytime.',
+    tip: 'Use arrow keys to move through steps, or press Escape to close anytime.',
   },
   {
-    id: 'resources-search',
-    eyebrow: 'Global Search',
-    title: 'Search every filename at once',
+    id: 'watch-toolbar',
+    eyebrow: 'Viewer Toolbar',
+    title: 'Five quick controls over the PDF',
     description:
-      'Type subjects, school names, exam years, or keywords to search across both Community and Official CISCE files simultaneously.',
+      'Use the floating icon row in the top-right corner of the preview frame to read, download, save, or share this exact file. It fades out with the PDF controls and reappears when you hover or tap the preview.',
     highlights: [
-      { label: 'Smart abbreviations', detail: 'Try "phy", "sol", "sqp", exact "quotes", * wildcards, or -solution to exclude.' },
-      { label: 'Recent searches', detail: 'Press Down arrow to recall your last 5 searches right inside the bar.' },
+      { label: 'Dark mode & Fullscreen', detail: 'Invert bright white PDFs for night reading, or expand the preview full screen.' },
+      { label: 'Direct Download', detail: 'Save an offline PDF copy straight to your device without opening the Drive app.' },
+      { label: 'Bookmark & Share', detail: 'Save to custom labels, or copy a share link and QR code.' },
     ],
-    target: '[data-tour="resources-search-input"]',
-    placement: 'bottom',
-    padding: 8,
-    tip: 'Shortcut: press / or Ctrl/⌘ + K anywhere on the site to jump straight to search.',
-  },
-  {
-    id: 'resources-filters',
-    eyebrow: 'Filter & Sort',
-    title: 'Narrow results with structured facets',
-    description:
-      'Open Filters to slice the library by Source, Class, Subject, Category, Year, and File type — or sort by best match, newest year, or file size.',
-    highlights: [
-      { label: 'Shareable URLs', detail: 'Every search term and filter updates the address bar so links can be shared directly.' },
-      { label: 'Match modes', detail: 'Switch between Smart, Exact phrase, Starts with, and Regex patterns.' },
-    ],
-    target: '[data-tour="resources-filters-toggle"]',
+    target: '[data-tour="watch-toolbar"]',
     placement: 'bottom',
     padding: 8,
   },
   {
-    id: 'resources-quick-searches',
-    eyebrow: 'Quick Examples',
-    title: 'One-tap queries to test the index',
+    id: 'watch-actions',
+    eyebrow: 'Report an Issue',
+    title: 'Flag broken or misplaced files',
     description:
-      'Not sure what the filename index matches best? Tap any starter query to see live results immediately — including exclusion terms like -solution.',
-    target: '[data-tour="resources-quick-searches"]',
+      'Tap Report an issue if a link is broken, duplicated, or uploaded to the wrong subject. Bookmarking lives in the top-right toolbar above the preview.',
+    target: '[data-tour="watch-actions"]',
     placement: 'bottom',
     padding: 8,
   },
   {
-    id: 'resources-sources',
-    eyebrow: 'Choose a Source',
-    title: 'Browse Community or Official CISCE',
+    id: 'watch-meta',
+    eyebrow: 'File Details',
+    title: 'Check freshness, size, and activity',
     description:
-      'Prefer exploring folder by folder? Open either library card to pick your class, stream (ISC Science / Commerce / Humanities), and subject.',
-    highlights: [
-      { label: 'Community Resources', detail: 'Notes, prelim papers, and revision packs contributed by students and schools.' },
-      { label: 'Official CISCE', detail: 'Syllabi, circulars, specimen papers, and publications sourced from cisce.org.' },
-    ],
-    target: '[data-tour="resources-sources"]',
+      'See when this file was last updated, its exact download size, and live view/share counts before spending time on a large download.',
+    target: '[data-tour="watch-meta"]',
+    placement: 'bottom',
+    padding: 8,
+  },
+  {
+    id: 'watch-ratings',
+    eyebrow: 'Community Ratings',
+    title: 'Rate usefulness for other students',
+    description:
+      'Tap 1 to 5 stars to rate how helpful this paper or note was. Aggregate star ratings also appear as badges on cards in the library and sidebar.',
+    target: '[data-tour="watch-ratings"]',
     placement: 'top',
-    padding: 10,
+    padding: 8,
   },
   {
-    id: 'resources-viewer-tools',
-    eyebrow: 'Inside Every File',
-    title: 'Tools built into the resource viewer',
+    id: 'watch-comments',
+    eyebrow: 'Discussion',
+    title: 'Ask questions or leave study tips',
     description:
-      'Whenever you open a file inside a class or subject, the viewer gives you everything you need to study comfortably and stay organized.',
-    highlights: [
-      { label: 'Bookmark with labels', detail: 'Save files into custom study lists stored privately on your device.' },
-      { label: 'Dark-reading mode', detail: 'Invert bright white PDF previews for comfortable late-night revision.' },
-      { label: 'Share & QR code', detail: 'Copy a deep link straight to any file or scan a QR code on your phone.' },
-      { label: 'Ratings, comments & reports', detail: 'Check peer ratings, discuss tricky papers, or flag broken links in one tap.' },
-    ],
-    placement: 'center',
-    tip: 'Click the Guide button near the top of the page anytime to replay this tour.',
+      'Post notes, errata, or chapter pointers tied directly to this file so classmates revising the same paper benefit immediately.',
+    target: '[data-tour="watch-comments"]',
+    placement: 'top',
+    padding: 8,
+  },
+  {
+    id: 'watch-sidebar',
+    eyebrow: 'Subject Playlist',
+    title: 'Jump between related files fast',
+    description:
+      'Switch to another paper, note, or solution in the same folder without going back. Long lists collapse cleanly — tap View all to expand them.',
+    target: '[data-tour="watch-sidebar"]',
+    placement: 'left',
+    padding: 8,
+    tip: 'Tap the Guide button below the file title anytime to replay this tour.',
   },
 ];
 

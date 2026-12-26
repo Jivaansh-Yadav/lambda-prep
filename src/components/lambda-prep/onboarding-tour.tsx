@@ -17,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { Button } from '@/components/ui/button';
 import {
   TIMETABLE_POPUP_EVENT,
+  computeAutoScrollTop,
   computeBackdropCutoutPanels,
   computeSpotlightRect,
   computeTooltipPlacement,
@@ -138,6 +139,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
   const [cardSize, setCardSize] = useState<TourSize>({ width: 392, height: 280 });
   const [stepAnimKey, setStepAnimKey] = useState(0);
   const cardRef = useRef<HTMLDivElement>(null);
+  const cardSizeRef = useRef<TourSize>({ width: 392, height: 280 });
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const pendingAutoStartRef = useRef(false);
   const lastReplayRef = useRef(replaySignal);
@@ -235,6 +237,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
 
     let rafId: number | null = null;
     let scrollTimer: number | undefined;
+    let settleTimer: number | undefined;
     let activeEl: HTMLElement | null = null;
 
     const measureNow = () => {
@@ -278,20 +281,35 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     const initialEl = resolveTargetElement(currentStep.target);
     activeEl = initialEl;
     if (initialEl) {
+      initialEl.setAttribute('data-tour-active-target', 'true');
       const rect = initialEl.getBoundingClientRect();
-      const vpHeight = window.innerHeight;
-      const comfortMargin = 88;
-      const needsScroll = rect.top < comfortMargin || rect.bottom > vpHeight - comfortMargin;
-      if (needsScroll) {
+      const targetScrollY = computeAutoScrollTop({
+        targetRect: {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        },
+        currentScrollY: window.scrollY,
+        viewportHeight: window.innerHeight,
+        viewportWidth: window.innerWidth,
+        docScrollHeight: Math.max(
+          document.documentElement.scrollHeight,
+          document.body.scrollHeight,
+        ),
+        cardHeight: cardSizeRef.current.height,
+      });
+
+      if (targetScrollY !== null) {
         const reduced =
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        initialEl.scrollIntoView({
+        window.scrollTo({
+          top: targetScrollY,
           behavior: reduced ? 'auto' : 'smooth',
-          block: 'center',
-          inline: 'nearest',
         });
-        scrollTimer = window.setTimeout(scheduleMeasure, reduced ? 40 : 320);
+        scrollTimer = window.setTimeout(scheduleMeasure, reduced ? 40 : 280);
+        settleTimer = window.setTimeout(scheduleMeasure, reduced ? 80 : 620);
       }
     }
 
@@ -310,6 +328,8 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (scrollTimer !== undefined) window.clearTimeout(scrollTimer);
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      if (activeEl) activeEl.removeAttribute('data-tour-active-target');
       observer?.disconnect();
       window.removeEventListener('resize', scheduleMeasure);
       window.removeEventListener('scroll', scheduleMeasure, true);
@@ -323,6 +343,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     const width = Math.round(rect.width);
     const height = Math.round(rect.height);
     if (width > 0 && height > 0) {
+      cardSizeRef.current = { width, height };
       setCardSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
     }
   }, [open, stepIndex, viewport.width]);

@@ -1,12 +1,12 @@
 /**
  * Pure persistence, low-end capability detection, and viewport geometry
- * helpers for the lightweight spotlight onboarding tour (Resources & Bookmarks).
+ * helpers for the lightweight spotlight onboarding tour (PDF Watch & Bookmarks).
  *
  * Kept UI- and framework-free so every calculation can be unit-tested
  * deterministically and reused without heavy third-party tour libraries.
  */
 
-export type OnboardingTourId = 'resources' | 'bookmarks';
+export type OnboardingTourId = 'watch' | 'bookmarks';
 
 export type TourPlacement = 'top' | 'bottom' | 'left' | 'right' | 'center';
 
@@ -46,7 +46,7 @@ export interface StorageLike {
 }
 
 export const ONBOARDING_STORAGE_KEYS: Record<OnboardingTourId, string> = {
-  resources: 'lambda-prep:tour:resources:v1',
+  watch: 'lambda-prep:tour:watch:v1',
   bookmarks: 'lambda-prep:tour:bookmarks:v1',
 };
 
@@ -329,4 +329,70 @@ export function shouldUseTourBlur(hints: DeviceCapabilityHints): boolean {
 export function isTimetablePopupOpen(): boolean {
   if (typeof document === 'undefined') return false;
   return document.documentElement.dataset['timetablePopupOpen'] === 'true';
+}
+
+/**
+ * Pure scroll target calculation ensuring mobile and desktop onboarding steps
+ * reliably autoscroll spotlighted controls into view with breathing room for
+ * the floating tooltip card.
+ *
+ * Returns the desired `window.scrollY` offset, or `null` when the target is
+ * already comfortably positioned inside the visible safe zone.
+ */
+export function computeAutoScrollTop(options: {
+  targetRect: TourRect;
+  currentScrollY: number;
+  viewportHeight: number;
+  viewportWidth: number;
+  docScrollHeight: number;
+  cardHeight?: number | undefined;
+}): number | null {
+  const {
+    targetRect,
+    currentScrollY,
+    viewportHeight,
+    viewportWidth,
+    docScrollHeight,
+    cardHeight = 250,
+  } = options;
+
+  const isMobile = viewportWidth <= 640;
+  const maxScroll = Math.max(0, docScrollHeight - viewportHeight);
+  if (maxScroll <= 0) return null;
+
+  const topSafe = isMobile ? 20 : 72;
+  const bottomSafe = isMobile
+    ? Math.min(viewportHeight * 0.42, Math.max(120, cardHeight * 0.55))
+    : 120;
+
+  const docTop = targetRect.top + currentScrollY;
+  const docBottom = docTop + targetRect.height;
+  const targetIsTall = targetRect.height > viewportHeight * 0.45;
+
+  if (targetIsTall) {
+    // Tall sections (e.g. Labels list, Comments, Sidebar file list) must align their
+    // heading near the top edge rather than centering past the top fold.
+    const desiredTop = clamp(docTop - topSafe, 0, maxScroll);
+    if (Math.abs(desiredTop - currentScrollY) <= 18) return null;
+    if (targetRect.top >= topSafe && targetRect.top <= topSafe + 48) return null;
+    return Math.round(desiredTop);
+  }
+
+  const comfortablyVisible =
+    targetRect.top >= topSafe &&
+    targetRect.top + targetRect.height <= viewportHeight - bottomSafe;
+
+  if (comfortablyVisible) return null;
+
+  // Position shorter elements near the upper third on mobile so the floating tour card
+  // always has clear space below it without obscuring the focused button/section.
+  const desiredScreenTop = isMobile
+    ? Math.max(topSafe, Math.round(viewportHeight * 0.14))
+    : Math.max(topSafe, Math.round((viewportHeight - targetRect.height) * 0.32));
+
+  const desiredTop = clamp(docTop - desiredScreenTop, 0, maxScroll);
+  if (Math.abs(desiredTop - currentScrollY) <= 12 && docBottom <= currentScrollY + viewportHeight) {
+    return null;
+  }
+  return Math.round(desiredTop);
 }

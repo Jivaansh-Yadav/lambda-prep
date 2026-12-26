@@ -27,6 +27,8 @@ interface ShareWidgetProps {
    * counter; omitted entirely where there's no resource to attribute the
    * share to. */
   onShare?: () => void;
+  /** Optional callback fired when the share dialog opens or closes. */
+  onOpenChange?: ((open: boolean) => void) | undefined;
 }
 
 /** Transient "Copied!" / "Link copied — paste it into Discord" hint shown
@@ -111,9 +113,13 @@ function ShareTile({ target, onShare, children }: { target: ShareTarget; onShare
   );
 }
 
-export function ShareWidget({ url, title, compact = false, onShare }: ShareWidgetProps) {
+export function ShareWidget({ url, title, compact = false, onShare, onOpenChange }: ShareWidgetProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
   const { hint, show } = useTransientHint();
   const [canNativeShare, setCanNativeShare] = useState(false);
 
@@ -209,7 +215,7 @@ export function ShareWidget({ url, title, compact = false, onShare }: ShareWidge
 
   return (
     <div className="share-widget">
-      <ModalRoot open={open} onOpenChange={setOpen}>
+      <ModalRoot open={open} onOpenChange={handleOpenChange}>
         <ModalTrigger asChild>
           {compact ? (
             <button type="button" className="content-sandbox-fullscreen" aria-label={t('share.button')} title={t('share.button')}>

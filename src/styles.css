@@ -1412,12 +1412,42 @@
 .pseudo-fullscreen .content-sandbox-fullscreen { z-index: 10; }
 /* Applied to <body> only to stop the page behind the overlay scrolling. */
 body.pseudo-fullscreen-open { overflow: hidden; }
-.resource-pdf-toolbar { position: absolute; top: 10px; right: 10px; z-index: 5; display: flex; gap: 8px; }
+.resource-pdf-toolbar {
+  position: absolute;
+  top: 12px;
+  right: 62px;
+  z-index: 5;
+  display: flex;
+  gap: 8px;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  will-change: opacity, transform;
+}
+.resource-pdf-toolbar.is-hidden {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+  pointer-events: none;
+}
+.resource-pdf-toolbar:hover,
+.resource-pdf-toolbar:focus-within,
+.resource-pdf-toolbar[data-tour-active-target="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
 .resource-pdf-toolbar .content-sandbox-fullscreen { position: static; }
 .resource-pdf-toolbar a.content-sandbox-fullscreen { text-decoration: none; }
 
 @media (max-width: 800px) {
-  .resource-pdf-toolbar { top: 8px; right: 8px; gap: 6px; }
+  .resource-pdf-toolbar { top: 12px; right: 58px; gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .resource-pdf-toolbar,
+  .resource-pdf-toolbar.is-hidden {
+    transform: none;
+    transition: opacity 0.12s linear;
+  }
 }
 
 .content-watch-side { display: flex; flex-direction: column; gap: 20px; max-height: calc(100vh - 160px); overflow-y: auto; padding-right: 4px; min-width: 0; }

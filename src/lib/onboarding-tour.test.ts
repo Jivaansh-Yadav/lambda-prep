@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ONBOARDING_STORAGE_KEYS,
+  computeAutoScrollTop,
   computeBackdropCutoutPanels,
   computeSpotlightRect,
   computeTooltipPlacement,
@@ -23,28 +24,28 @@ function createMemoryStorage(): StorageLike {
 describe('onboarding tour persistence', () => {
   it('shows on first visit and persists completion per tour id', () => {
     const storage = createMemoryStorage();
-    expect(shouldShowOnboardingTour(storage, 'resources')).toBe(true);
+    expect(shouldShowOnboardingTour(storage, 'watch')).toBe(true);
     expect(shouldShowOnboardingTour(storage, 'bookmarks')).toBe(true);
 
-    markOnboardingTourCompleted(storage, 'resources');
-    expect(storage.getItem(ONBOARDING_STORAGE_KEYS.resources)).toBe('done');
-    expect(shouldShowOnboardingTour(storage, 'resources')).toBe(false);
+    markOnboardingTourCompleted(storage, 'watch');
+    expect(storage.getItem(ONBOARDING_STORAGE_KEYS.watch)).toBe('done');
+    expect(shouldShowOnboardingTour(storage, 'watch')).toBe(false);
     expect(shouldShowOnboardingTour(storage, 'bookmarks')).toBe(true);
 
-    resetOnboardingTour(storage, 'resources');
-    expect(shouldShowOnboardingTour(storage, 'resources')).toBe(true);
+    resetOnboardingTour(storage, 'watch');
+    expect(shouldShowOnboardingTour(storage, 'watch')).toBe(true);
   });
 
   it('handles missing or throwing storage gracefully', () => {
-    expect(shouldShowOnboardingTour(null, 'resources')).toBe(false);
+    expect(shouldShowOnboardingTour(null, 'watch')).toBe(false);
     const broken: StorageLike = {
       getItem: () => { throw new Error('blocked'); },
       setItem: () => { throw new Error('blocked'); },
       removeItem: () => { throw new Error('blocked'); },
     };
-    expect(shouldShowOnboardingTour(broken, 'resources')).toBe(false);
-    expect(() => markOnboardingTourCompleted(broken, 'resources')).not.toThrow();
-    expect(() => resetOnboardingTour(broken, 'resources')).not.toThrow();
+    expect(shouldShowOnboardingTour(broken, 'watch')).toBe(false);
+    expect(() => markOnboardingTourCompleted(broken, 'watch')).not.toThrow();
+    expect(() => resetOnboardingTour(broken, 'watch')).not.toThrow();
   });
 });
 
@@ -138,5 +139,45 @@ describe('shouldUseTourBlur', () => {
     expect(shouldUseTourBlur({ saveData: true })).toBe(false);
     expect(shouldUseTourBlur({ hardwareConcurrency: 2 })).toBe(false);
     expect(shouldUseTourBlur({ deviceMemory: 2 })).toBe(false);
+  });
+});
+
+describe('computeAutoScrollTop', () => {
+  it('scrolls down on mobile when target is below safe zone so card fits underneath', () => {
+    const scrollTop = computeAutoScrollTop({
+      targetRect: { left: 16, top: 760, width: 358, height: 60 },
+      currentScrollY: 0,
+      viewportHeight: 844,
+      viewportWidth: 390,
+      docScrollHeight: 2200,
+      cardHeight: 260,
+    });
+    expect(scrollTop).not.toBeNull();
+    expect(scrollTop!).toBeGreaterThan(500);
+    expect(scrollTop!).toBeLessThan(700);
+  });
+
+  it('returns null when mobile target is already in the upper comfortable zone', () => {
+    const scrollTop = computeAutoScrollTop({
+      targetRect: { left: 16, top: 140, width: 358, height: 48 },
+      currentScrollY: 0,
+      viewportHeight: 844,
+      viewportWidth: 390,
+      docScrollHeight: 2200,
+      cardHeight: 260,
+    });
+    expect(scrollTop).toBeNull();
+  });
+
+  it('aligns tall mobile sections near top edge instead of centering past the fold', () => {
+    const scrollTop = computeAutoScrollTop({
+      targetRect: { left: 16, top: 680, width: 358, height: 520 },
+      currentScrollY: 100,
+      viewportHeight: 844,
+      viewportWidth: 390,
+      docScrollHeight: 2400,
+      cardHeight: 260,
+    });
+    expect(scrollTop).toBe(760);
   });
 });
