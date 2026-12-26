@@ -1,5 +1,5 @@
 {
-  "grandTotal": 6921,
+  "grandTotal": 6923,
   "bySource": {
     "cisce": {
       "icse-9": {
@@ -110,7 +110,7 @@
         "subjects": {
           "Featured": 6,
           "Biology": 430,
-          "Chemistry": 496,
+          "Chemistry": 497,
           "Commercial Applications": 21,
           "Commercial Studies": 36,
           "Computer Applications": 137,
@@ -122,10 +122,10 @@
           "History & Civics": 506,
           "Literature in English": 598,
           "Mathematics": 756,
-          "Physics": 448
+          "Physics": 449
         },
         "misc": 293,
-        "total": 5245
+        "total": 5247
       },
       "isc-11": {
         "subjects": {
