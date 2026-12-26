@@ -169,6 +169,9 @@ export function AdvancedSearchBar({
   const inputRef = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
   const lastTrackedTermRef = useRef<string>('');
+  const hasTypedQueryRef = useRef(false);
+  const latestQueryRef = useRef(filters.query);
+  latestQueryRef.current = filters.query;
   const listboxId = useId();
 
   const structuredFilterCount = countActiveStructuredFilters(filters);
@@ -189,30 +192,41 @@ export function AdvancedSearchBar({
     };
   }, []);
 
-  // Record meaningful queries to D1 only after a 2-second pause in typing
-  // so slow typing doesn't trigger unnecessary writes or pollute analytics.
+  // Track reset when the query is cleared so re-searching the same term works cleanly.
   useEffect(() => {
-    const trimmed = filters.query.trim();
-    if (trimmed.length < 2) {
+    if (filters.query.trim().length < 2) {
       lastTrackedTermRef.current = '';
-      return;
+      if (!filters.query.trim()) hasTypedQueryRef.current = false;
     }
-    const timer = setTimeout(() => {
+  }, [filters.query]);
+
+  const commitQuery = (value: string) => {
+    const trimmed = value.trim();
+    hasTypedQueryRef.current = false;
+    if (trimmed.length >= 2) {
       setRecentSearches(prev => saveRecentSearch(trimmed, prev));
       const key = trimmed.toLowerCase();
       if (lastTrackedTermRef.current !== key) {
         lastTrackedTermRef.current = key;
         trackEngagementSearch(trimmed);
       }
-    }, 2000);
-    return () => clearTimeout(timer);
-  }, [filters.query]);
+    }
+  };
 
-  // Close Recent Searches dropdown on outside pointer click.
+  // Close Recent Searches dropdown and commit any typed query when clicking outside the search bar.
   useEffect(() => {
-    if (!recentOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (shellRef.current && !shellRef.current.contains(target)) {
+        if (hasTypedQueryRef.current) {
+          commitQuery(latestQueryRef.current);
+        }
+        if (recentOpen) {
+          setRecentOpen(false);
+          setRecentsPinned(false);
+          setHighlightedIdx(-1);
+        }
+      } else if (recentOpen && anchorRef.current && !anchorRef.current.contains(target)) {
         setRecentOpen(false);
         setRecentsPinned(false);
         setHighlightedIdx(-1);
@@ -257,26 +271,8 @@ export function AdvancedSearchBar({
     onChange({ ...filters, ...patch });
   };
 
-  const saveRecentLocal = (value: string) => {
-    const trimmed = value.trim();
-    if (trimmed.length >= 2) {
-      setRecentSearches(prev => saveRecentSearch(trimmed, prev));
-    }
-  };
-
-  const commitQuery = (value: string) => {
-    const trimmed = value.trim();
-    if (trimmed.length >= 2) {
-      setRecentSearches(prev => saveRecentSearch(trimmed, prev));
-      const key = trimmed.toLowerCase();
-      if (lastTrackedTermRef.current !== key) {
-        lastTrackedTermRef.current = key;
-        trackEngagementSearch(trimmed);
-      }
-    }
-  };
-
   const selectRecent = (value: string) => {
+    hasTypedQueryRef.current = false;
     setRecentSearches(prev => saveRecentSearch(value, prev));
     const key = value.trim().toLowerCase();
     if (key.length >= 2 && lastTrackedTermRef.current !== key) {
@@ -443,10 +439,14 @@ export function AdvancedSearchBar({
                 setRecentOpen(true);
                 setRecentsPinned(false);
               }}
-              onBlur={() => {
-                saveRecentLocal(filters.query);
+              onBlur={e => {
+                const nextFocus = e.relatedTarget as Node | null;
+                if (hasTypedQueryRef.current && (!nextFocus || !shellRef.current?.contains(nextFocus))) {
+                  commitQuery(latestQueryRef.current);
+                }
               }}
               onChange={e => {
+                hasTypedQueryRef.current = true;
                 update({ query: e.target.value });
                 setRecentOpen(true);
                 setRecentsPinned(false);

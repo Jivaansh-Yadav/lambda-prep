@@ -92,10 +92,21 @@ export interface SubjectBreakdownRow {
   delta: number | null;
 }
 
+export interface ClassSubjectChangeSummary {
+  changedSubjects: number;
+  subjectAddedResources: number;
+  subjectRemovedResources: number;
+  miscDelta: number;
+  addedResources: number;
+  removedResources: number;
+  netResources: number;
+}
+
 export interface ClassSubjectBreakdown {
   rows: SubjectBreakdownRow[];
   misc: { cisce: number; community: number; total: number; delta: number | null };
   totals: { cisce: number; community: number; total: number; delta: number | null };
+  changes: ClassSubjectChangeSummary | null;
 }
 
 function toNonNegativeInt(value: unknown): number {
@@ -339,6 +350,8 @@ export function getClassSubjectBreakdown(
   const subjectNames = new Set<string>([
     ...Object.keys(cisceBucket.subjects),
     ...Object.keys(communityBucket.subjects),
+    ...(prevCisce ? Object.keys(prevCisce.subjects) : []),
+    ...(prevCommunity ? Object.keys(prevCommunity.subjects) : []),
   ]);
 
   const sortedNames = Array.from(subjectNames).sort((a, b) => {
@@ -366,11 +379,37 @@ export function getClassSubjectBreakdown(
 
   const miscTotal = cisceBucket.misc + communityBucket.misc;
   const prevMiscTotal = prevCisce && prevCommunity ? prevCisce.misc + prevCommunity.misc : null;
+  const miscDelta = prevMiscTotal !== null ? miscTotal - prevMiscTotal : null;
 
   const classCisceTotal = cisceBucket.total;
   const classCommunityTotal = communityBucket.total;
   const classTotal = classCisceTotal + classCommunityTotal;
   const prevClassTotal = prevCisce && prevCommunity ? prevCisce.total + prevCommunity.total : null;
+
+  let changes: ClassSubjectChangeSummary | null = null;
+  if (prevCisce && prevCommunity) {
+    let changedSubjects = 0;
+    let subjectAddedResources = 0;
+    let subjectRemovedResources = 0;
+    for (const row of rows) {
+      if (row.delta === null || row.delta === 0) continue;
+      changedSubjects += 1;
+      if (row.delta > 0) subjectAddedResources += row.delta;
+      else subjectRemovedResources += Math.abs(row.delta);
+    }
+    const md = miscDelta ?? 0;
+    const addedResources = subjectAddedResources + (md > 0 ? md : 0);
+    const removedResources = subjectRemovedResources + (md < 0 ? Math.abs(md) : 0);
+    changes = {
+      changedSubjects,
+      subjectAddedResources,
+      subjectRemovedResources,
+      miscDelta: md,
+      addedResources,
+      removedResources,
+      netResources: addedResources - removedResources,
+    };
+  }
 
   return {
     rows,
@@ -378,7 +417,7 @@ export function getClassSubjectBreakdown(
       cisce: cisceBucket.misc,
       community: communityBucket.misc,
       total: miscTotal,
-      delta: prevMiscTotal !== null ? miscTotal - prevMiscTotal : null,
+      delta: miscDelta,
     },
     totals: {
       cisce: classCisceTotal,
@@ -386,6 +425,7 @@ export function getClassSubjectBreakdown(
       total: classTotal,
       delta: prevClassTotal !== null ? classTotal - prevClassTotal : null,
     },
+    changes,
   };
 }
 

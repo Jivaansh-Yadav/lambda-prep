@@ -73,16 +73,27 @@ function DeltaLabel({ delta, compact = false }: { delta: number | null; compact?
 function SummaryStrip({
   label,
   counts,
+  previousCounts,
   delta,
 }: {
   label: string;
   counts: ResourceCountsSummary;
+  previousCounts: ResourceCountsSummary | null;
   delta: number | null;
 }) {
   const cisceIcse = counts.bySource.cisce['icse-9'].total + counts.bySource.cisce['icse-10'].total;
   const cisceIsc = counts.bySource.cisce['isc-11'].total + counts.bySource.cisce['isc-12'].total;
   const commIcse = counts.bySource.community['icse-9'].total + counts.bySource.community['icse-10'].total;
   const commIsc = counts.bySource.community['isc-11'].total + counts.bySource.community['isc-12'].total;
+  const subjectsDelta = previousCounts ? counts.subjectsTotal - previousCounts.subjectsTotal : null;
+  const miscDelta = previousCounts ? counts.miscTotal - previousCounts.miscTotal : null;
+
+  const inlineDelta = (value: number | null) => {
+    if (value === null || value === 0) return null;
+    const tone = value > 0 ? 'text-[var(--green-ink)]' : 'text-[var(--rose-ink)]';
+    const sign = value > 0 ? '+' : '';
+    return <span className={`ml-0.5 font-mono font-medium ${tone}`}>({sign}{formatNum(value)})</span>;
+  };
 
   return (
     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -95,7 +106,7 @@ function SummaryStrip({
           {delta !== null && <DeltaLabel delta={delta} compact />}
         </div>
         <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-          Subjects {formatNum(counts.subjectsTotal)} · Misc {formatNum(counts.miscTotal)}
+          Subjects {formatNum(counts.subjectsTotal)}{inlineDelta(subjectsDelta)} · Misc {formatNum(counts.miscTotal)}{inlineDelta(miscDelta)}
         </p>
       </div>
 
@@ -302,10 +313,7 @@ function RunDiffViewer({
     return getClassSubjectBreakdown(targetRun.counts, baseRun?.counts ?? null, selectedClass);
   }, [targetRun, baseRun, selectedClass]);
 
-  const changedRows = useMemo(
-    () => (breakdown ? breakdown.rows.filter((r) => r.delta !== 0 && r.delta !== null) : []),
-    [breakdown],
-  );
+  const changes = breakdown?.changes ?? null;
 
   if (completedRuns.length < 2 || !baseRun?.counts || !targetRun?.counts) {
     return (
@@ -401,9 +409,10 @@ function RunDiffViewer({
       {/* Per-class subject diff table */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 rounded-md border bg-background p-0.5" role="tablist">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-md border bg-background p-0.5" role="tablist">
             {RESOURCE_CLASSES.map((cls) => {
               const active = selectedClass === cls;
+              const classDelta = targetRun.counts!.classSums[cls] - baseRun.counts!.classSums[cls];
               return (
                 <button
                   key={cls}
@@ -411,19 +420,53 @@ function RunDiffViewer({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSelectedClass(cls)}
-                  className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
                     active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  {RESOURCE_CLASS_LABELS[cls]}
+                  <span>{RESOURCE_CLASS_LABELS[cls]}</span>
+                  {classDelta !== 0 && (
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        active
+                          ? 'opacity-90'
+                          : classDelta > 0
+                            ? 'text-[var(--green-ink)]'
+                            : 'text-[var(--rose-ink)]'
+                      }`}
+                    >
+                      {classDelta > 0 ? `+${formatNum(classDelta)}` : formatNum(classDelta)}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
-          <span className="text-xs text-muted-foreground">
-            {changedRows.length === 0
-              ? 'No subject count changes in this class'
-              : `${changedRows.length} subject${changedRows.length === 1 ? '' : 's'} changed`}
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {!changes || (changes.changedSubjects === 0 && changes.miscDelta === 0) ? (
+              'No subject count changes in this class'
+            ) : (
+              <>
+                <span>
+                  {changes.changedSubjects === 0
+                    ? 'Misc updated'
+                    : `${changes.changedSubjects} subject${changes.changedSubjects === 1 ? '' : 's'} changed`}
+                </span>
+                {changes.addedResources > 0 && (
+                  <span className="font-mono font-medium tabular-nums text-[var(--green-ink)]">
+                    +{formatNum(changes.addedResources)} added
+                  </span>
+                )}
+                {changes.removedResources > 0 && (
+                  <span className="font-mono font-medium tabular-nums text-[var(--rose-ink)]">
+                    −{formatNum(changes.removedResources)} removed
+                  </span>
+                )}
+                {changes.addedResources > 0 && changes.removedResources > 0 && (
+                  <ResourceDeltaBadge delta={changes.netResources} size="xs" />
+                )}
+              </>
+            )}
           </span>
         </div>
 
@@ -684,6 +727,9 @@ export function ResourceCatalogueModal({
             <SummaryStrip
               label={summaryLabel}
               counts={summaryCounts}
+              previousCounts={
+                latestCompletedRun ? (previousCountsByRunId.get(latestCompletedRun.runId) ?? null) : null
+              }
               delta={latestCompletedRun?.deltaFromPrevious ?? null}
             />
           )}

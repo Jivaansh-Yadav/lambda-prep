@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   computeAvailableFacets,
   createDefaultFilters,
+  createSearchFuseIndex,
   detectCategories,
   enrichSearchableFiles,
   executeAdvancedSearch,
@@ -216,5 +217,24 @@ describe('advanced-search engine', () => {
   it('highlights matched filename terms', () => {
     const segs = getHighlightSegments('DAIS_Prelims_Physics_2025.pdf', ['dais', '2025'], 'smart', 'dais 2025');
     expect(segs.filter(s => s.match).map(s => s.text)).toEqual(['DAIS', '2025']);
+  });
+
+  it('invokes lazy Fuse index getter only when strict matching returns zero hits', () => {
+    const getFuse = vi.fn(() => createSearchFuseIndex(enriched, 'all'));
+    const strictHit = executeAdvancedSearch(
+      enriched,
+      { ...createDefaultFilters(), query: 'Physics' },
+      getFuse,
+    );
+    expect(strictHit.results.length).toBeGreaterThan(0);
+    expect(getFuse).not.toHaveBeenCalled();
+
+    const fuzzyHit = executeAdvancedSearch(
+      enriched,
+      { ...createDefaultFilters(), query: 'physiks' },
+      getFuse,
+    );
+    expect(getFuse).toHaveBeenCalledTimes(1);
+    expect(fuzzyHit.results.map(r => r.item.id)).toContain('1');
   });
 });

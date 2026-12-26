@@ -15,7 +15,6 @@ import {
 } from '@/lib/advanced-search';
 import { formatFileSize } from '@/lib/format';
 import { usePersistedFilters } from '@/lib/search-state';
-import { trackEngagementSearch } from '@/lib/engagement-tracker';
 
 import {
   FILE_KIND_LABEL,
@@ -163,10 +162,6 @@ function HitFileCard({
       to={sourcePath}
       search={{ class: entry.classSlug, subject: subjectLabel, file: entry.item.id, stream }}
       className={`resource-file-card tone-${meta.tone}`}
-      onClick={() => {
-        const q = rawQuery.trim();
-        if (q.length >= 2) trackEngagementSearch(q);
-      }}
     >
       <FileRatingBadge fileId={entry.item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
@@ -500,7 +495,7 @@ export function SourceClassPicker({ source, classSlug, subject, file, stream, on
     })),
     [sourceHits, source]
   );
-  const sourceSearch = useAdvancedFileSearch(rawSourceFiles, sourceFilters, 110);
+  const sourceSearch = useAdvancedFileSearch(rawSourceFiles, sourceFilters, 120);
 
   const rawClassFiles = useMemo<RawSearchableFile[]>(() => {
     const hits = classHits ?? [];
@@ -515,7 +510,7 @@ export function SourceClassPicker({ source, classSlug, subject, file, stream, on
       folderPath: h.folderPath,
     }));
   }, [classHits, activeStream, source]);
-  const classSearch = useAdvancedFileSearch(rawClassFiles, classFilters, 90);
+  const classSearch = useAdvancedFileSearch(rawClassFiles, classFilters, 120);
 
   const subjectItems = useMemo(
     () => (subject === MISC_LABEL ? miscItems ?? [] : subjectEntry?.items ?? []),
@@ -540,7 +535,7 @@ export function SourceClassPicker({ source, classSlug, subject, file, stream, on
     );
     return [...loose, ...nested];
   }, [subjectItems, editorFolders, classSlug, subject, source]);
-  const fileSearch = useAdvancedFileSearch(rawSubjectFiles, fileFilters, 50);
+  const fileSearch = useAdvancedFileSearch(rawSubjectFiles, fileFilters, 120);
 
   const groups = groupItems(subjectItems);
   const editorFoldersGroup = subjectEntry?.editorFoldersGroup ?? 'General';

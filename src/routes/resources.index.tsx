@@ -20,7 +20,6 @@ import {
 import { formatFileSize } from '@/lib/format';
 
 import { useAdvancedFileSearch } from '@/hooks/use-advanced-file-search';
-import { trackEngagementSearch } from '@/lib/engagement-tracker';
 import { AdvancedSearchBar, HighlightedFilename } from '@/components/lambda-prep/advanced-search-bar';
 import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
 import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
@@ -87,10 +86,6 @@ function GlobalHitCard({
       search={{ class: entry.classSlug, subject: entry.subject, file: entry.item.id }}
       title={entry.item.name}
       className={`resource-file-card tone-${meta.tone}`}
-      onClick={() => {
-        const q = rawQuery.trim();
-        if (q.length >= 2) trackEngagementSearch(q);
-      }}
     >
       <FileRatingBadge fileId={entry.item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
@@ -207,11 +202,14 @@ function Resources() {
   // and the router on the same page without adding Back-stack entries (ten
   // keystrokes must not become ten stops on the way out).
   useEffect(() => {
-    const url = new URL(window.location.href);
-    applyFiltersToParams(url.searchParams, filters);
-    if (url.href !== window.location.href) {
-      router.history.replace(`${url.pathname}${url.search}${url.hash}`, window.history.state);
-    }
+    const timer = window.setTimeout(() => {
+      const url = new URL(window.location.href);
+      applyFiltersToParams(url.searchParams, filters);
+      if (url.href !== window.location.href) {
+        router.history.replace(`${url.pathname}${url.search}${url.hash}`, window.history.state);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [filters, router]);
 
   return (

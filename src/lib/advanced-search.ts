@@ -11,6 +11,9 @@ import { checkPatternSafety } from "./regex-guard";
 /** How long the regex scan may run before it is abandoned (GH #4). */
 const REGEX_SCAN_BUDGET_MS = 150;
 
+/** Reused ICU collator avoids re-initializing locale rules on every comparison inside `.sort()`. */
+const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 export type MatchMode = 'smart' | 'exact' | 'startsWith' | 'regex';
 export type SearchScope = 'all' | 'filename';
 export type SortOption = 'relevance' | 'name-asc' | 'name-desc' | 'newest' | 'largest' | 'smallest';
@@ -624,7 +627,7 @@ export interface AdvancedSearchOutput {
 export function executeAdvancedSearch(
   items: readonly EnrichedSearchableFile[],
   filters: AdvancedSearchFilters,
-  fuseIndex?: Fuse<EnrichedSearchableFile>
+  fuseIndex?: Fuse<EnrichedSearchableFile> | (() => Fuse<EnrichedSearchableFile>)
 ): AdvancedSearchOutput {
   // 1. Apply structured facet filters first (fast linear pass)
   const fileKindSet = filters.fileKinds.length ? new Set(filters.fileKinds) : null;
@@ -781,7 +784,10 @@ export function executeAdvancedSearch(
           pool = strictMatches;
         } else {
           const allowedSet = new Set(pool);
-          const fuse = fuseIndex ?? createSearchFuseIndex(pool, filters.searchScope);
+          const fuse =
+            typeof fuseIndex === 'function'
+              ? fuseIndex()
+              : (fuseIndex ?? createSearchFuseIndex(pool, filters.searchScope));
           const fuseHits = fuse.search(rawQuery);
           const fuzzyMatches: EnrichedSearchableFile[] = [];
           for (const hit of fuseHits) {
@@ -799,10 +805,10 @@ export function executeAdvancedSearch(
   const sorted = [...pool];
   switch (filters.sortBy) {
     case 'name-asc':
-      sorted.sort((a, b) => a.item.name.localeCompare(b.item.name, undefined, { numeric: true, sensitivity: 'base' }));
+      sorted.sort((a, b) => NAME_COLLATOR.compare(a.item.name, b.item.name));
       break;
     case 'name-desc':
-      sorted.sort((a, b) => b.item.name.localeCompare(a.item.name, undefined, { numeric: true, sensitivity: 'base' }));
+      sorted.sort((a, b) => NAME_COLLATOR.compare(b.item.name, a.item.name));
       break;
     case 'newest':
       sorted.sort((a, b) => {
@@ -812,7 +818,7 @@ export function executeAdvancedSearch(
         const ma = a.modifiedMs ?? 0;
         const mb = b.modifiedMs ?? 0;
         if (mb !== ma) return mb - ma;
-        return a.item.name.localeCompare(b.item.name, undefined, { numeric: true, sensitivity: 'base' });
+        return NAME_COLLATOR.compare(a.item.name, b.item.name);
       });
       break;
     case 'largest':
@@ -831,7 +837,7 @@ export function executeAdvancedSearch(
         sorted.sort((a, b) => {
           const diff = (scores.get(b) ?? 0) - (scores.get(a) ?? 0);
           if (diff !== 0) return diff;
-          return a.item.name.localeCompare(b.item.name, undefined, { numeric: true, sensitivity: 'base' });
+          return NAME_COLLATOR.compare(a.item.name, b.item.name);
         });
       } else {
         // When filtering by facets only (no text query), sort newest year first then name A-Z
@@ -839,7 +845,7 @@ export function executeAdvancedSearch(
           const ya = a.primaryYear ? Number(a.primaryYear) : 0;
           const yb = b.primaryYear ? Number(b.primaryYear) : 0;
           if (yb !== ya) return yb - ya;
-          return a.item.name.localeCompare(b.item.name, undefined, { numeric: true, sensitivity: 'base' });
+          return NAME_COLLATOR.compare(a.item.name, b.item.name);
         });
       }
       break;

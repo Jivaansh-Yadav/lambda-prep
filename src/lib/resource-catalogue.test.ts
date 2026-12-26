@@ -186,6 +186,43 @@ describe('getClassSubjectBreakdown', () => {
     });
     expect(breakdown.misc).toEqual({ cisce: 3, community: 14, total: 17, delta: 0 });
     expect(breakdown.totals).toEqual({ cisce: 25, community: 80, total: 105, delta: 5 });
+    expect(breakdown.changes).toEqual({
+      changedSubjects: 1,
+      subjectAddedResources: 5,
+      subjectRemovedResources: 0,
+      miscDelta: 0,
+      addedResources: 5,
+      removedResources: 0,
+      netResources: 5,
+    });
+  });
+
+  it('tracks added, removed, misc, and completely deleted subjects in change totals', () => {
+    const prevRaw = structuredClone(SAMPLE_RAW_COUNTS);
+    prevRaw.bySource.community['icse-10'].subjects.Physics = 35;
+    (prevRaw.bySource.community['icse-10'].subjects as Record<string, number>)['Legacy'] = 4;
+    prevRaw.bySource.community['icse-10'].misc = 16;
+    const previous = summarizeResourceCounts(prevRaw)!;
+    const current = summarizeResourceCounts(SAMPLE_RAW_COUNTS)!;
+
+    const breakdown = getClassSubjectBreakdown(current, previous, 'icse-10');
+    const legacyRow = breakdown.rows.find((r) => r.subject === 'Legacy');
+    expect(legacyRow).toEqual({
+      subject: 'Legacy',
+      cisce: 0,
+      community: 0,
+      total: 0,
+      delta: -4,
+    });
+    expect(breakdown.changes).toEqual({
+      changedSubjects: 2,
+      subjectAddedResources: 5,
+      subjectRemovedResources: 4,
+      miscDelta: -2,
+      addedResources: 5,
+      removedResources: 6,
+      netResources: -1,
+    });
   });
 });
 
