@@ -250,16 +250,17 @@ describe("download-proxy & files-list helpers", () => {
       expect(spanBytes[spanBytes.length - 1]).toBe(spanEnd % 251);
       await Promise.all(pendingWaitUntil);
 
-      // 5) Thundering herd deduplication on uncached Block 2: 2 concurrent calls -> 1 Drive call
+      // 5) Concurrent requests for uncached Block 2 each run isolated request-scoped I/O
+      //    (never sharing unresolved Promises across requests, which throws 502 on Cloudflare Workers)
       const b2Start = 2 * EDGE_BLOCK_BYTES;
-      const beforeHerd = upstreamRanges.length;
       const [h1, h2] = await Promise.all([
         handleResourceDownload(makeReq(`bytes=${b2Start}-${b2Start + 100}`, "10.0.0.2"), ctx),
         handleResourceDownload(makeReq(`bytes=${b2Start + 50}-${b2Start + 150}`, "10.0.0.3"), ctx),
       ]);
       expect(h1.status).toBe(206);
       expect(h2.status).toBe(206);
-      expect(upstreamRanges.length - beforeHerd).toBe(1);
+      expect((await h1.arrayBuffer()).byteLength).toBe(101);
+      expect((await h2.arrayBuffer()).byteLength).toBe(101);
       await Promise.all(pendingWaitUntil);
 
       // 6) Zero cache poisoning on Drive 429 or truncated response for uncached Block 3 & Block 4

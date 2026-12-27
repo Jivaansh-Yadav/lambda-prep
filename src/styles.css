@@ -1043,7 +1043,8 @@
 .content-watch { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; align-items: start; margin-top: 8px; min-width: 0; }
 .content-watch-loading { aspect-ratio: 16 / 9; width: 100%; margin-top: 8px; border-radius: 14px; background: linear-gradient(100deg, var(--card) 30%, color-mix(in oklch, var(--card) 60%, var(--muted)) 50%, var(--card) 70%); background-size: 200% 100%; animation: skeleton-shimmer 1.3s ease-in-out infinite; }
 .content-watch-main { min-width: 0; }
-.content-watch-title { margin-top: 16px; font-size: 20px; font-weight: 700; }
+.content-watch-title-row { margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.content-watch-title { margin-top: 0; font-size: 20px; font-weight: 700; }
 .content-watch-kind { margin-top: 4px; font-size: 14px; color: var(--muted-foreground); }
 .resource-watch-meta { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted-foreground); }
 .resource-watch-meta-item { display: inline-flex; gap: 4px; }
@@ -1253,7 +1254,7 @@
 .content-sandbox-fullscreen:hover { background: oklch(0 0 0 / 0.75); }
 
 /* Resources PDF viewer — reuses .content-watch grid; adds multi-button toolbar */
-.resource-pdf-frame { aspect-ratio: auto; height: clamp(580px, 72vh, 780px); background: var(--muted); }
+.resource-pdf-frame { aspect-ratio: auto; height: clamp(640px, 78vh, 860px); background: var(--muted); }
 .resource-pdf-frame:fullscreen { height: 100vh; height: 100dvh; }
 .resource-pdf-frame iframe { background: #fff; transition: filter .2s ease; }
 /* "Dark reading mode" for the embedded Drive preview. There's no same-origin
@@ -1486,12 +1487,11 @@ body.pseudo-fullscreen-open { overflow: hidden; }
   will-change: transform;
 }
 
-/* Scroll-to-hide toolbar wrapper (overlay so hiding causes zero layout/scroll jump) */
+/* Toolbar wrapper sits in normal flex flow above the scroll container so the
+   scrollbar starts cleanly below the toolbar (overlay only in fullscreen auto-hide). */
 .pdf-chrome-wrap {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  position: relative;
+  flex: 0 0 auto;
   z-index: 12;
   transform: translate3d(0, 0, 0);
   opacity: 1;
@@ -1499,6 +1499,12 @@ body.pseudo-fullscreen-open { overflow: hidden; }
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 140ms ease;
   will-change: transform, opacity;
+}
+.pdf-reader-shell.is-fullscreen .pdf-chrome-wrap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
 }
 .pdf-chrome-wrap.is-hidden {
   transform: translate3d(0, -100%, 0);
@@ -2087,10 +2093,11 @@ body.pseudo-fullscreen-open { overflow: hidden; }
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x pan-y;
-  padding: calc(var(--pdf-toolbar-offset, 48px) + 14px) 12px 26px;
+  padding: 14px 12px 26px;
   background: color-mix(in oklch, var(--muted) 88%, var(--foreground) 12%);
 }
 .pdf-reader-shell.is-fullscreen .pdf-reader-viewport {
+  padding-top: calc(var(--pdf-toolbar-offset, 48px) + 14px);
   background: oklch(0.14 0.01 260);
 }
 .pdf-reader-viewport.is-zooming {
@@ -2309,28 +2316,6 @@ body.pseudo-fullscreen-open { overflow: hidden; }
   0% { transform: translate3d(-380px, 0, 0); }
   100% { transform: translate3d(380px, 0, 0); }
 }
-.pdf-cache-status-note {
-  position: absolute;
-  left: 12px;
-  bottom: 10px;
-  z-index: 6;
-  max-width: calc(100% - 24px);
-  padding: 4px 10px;
-  border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: 0.01em;
-  color: var(--muted-foreground);
-  background: color-mix(in oklch, var(--card) 86%, transparent);
-  border: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  pointer-events: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 .pdf-fallback-wrap {
   position: absolute;
@@ -2366,8 +2351,8 @@ body.pseudo-fullscreen-open { overflow: hidden; }
 @media (max-width: 720px) {
   .resource-pdf-frame {
     aspect-ratio: auto;
-    height: clamp(420px, 64dvh, 540px);
-    min-height: 400px;
+    height: clamp(460px, 69dvh, 600px);
+    min-height: 440px;
   }
   .pdf-reader-toolbar {
     flex-wrap: wrap;
@@ -2421,7 +2406,10 @@ body.pseudo-fullscreen-open { overflow: hidden; }
     font-size: 11.5px;
   }
   .pdf-reader-viewport {
-    padding: calc(var(--pdf-toolbar-offset, 88px) + 12px) 8px 24px;
+    padding: 12px 8px 24px;
+  }
+  .pdf-reader-shell.is-fullscreen .pdf-reader-viewport {
+    padding-top: calc(var(--pdf-toolbar-offset, 88px) + 12px);
   }
   .pdf-pages-stack {
     gap: 10px;

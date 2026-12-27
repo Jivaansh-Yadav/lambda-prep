@@ -5,6 +5,7 @@ import {
   PDF_A4_ASPECT,
   computeCappedRenderScale,
   type InkStroke,
+  type InkStrokeStyle,
   type InkTool,
 } from "@/lib/pdf-viewer";
 import type { PdfRenderQueue } from "@/lib/pdf-render-queue";
@@ -31,6 +32,7 @@ interface PdfPageProps {
   inkColor: string;
   penWidth: number;
   highlighterWidth: number;
+  inkStyle: InkStrokeStyle;
   strokes: readonly InkStroke[];
   /** Device-tuned DPR cap so low-end phones don't allocate huge bitmaps. */
   dprCap?: number | undefined;
@@ -60,7 +62,7 @@ interface PdfPageProps {
       ) => () => void)
     | undefined;
   onStrokeCommit: (pageNumber: number, stroke: InkStroke) => void;
-  onStrokeErase: (pageNumber: number, strokeIds: string[]) => void;
+  onStrokesReplace: (pageNumber: number, nextStrokes: InkStroke[]) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
 
@@ -88,6 +90,7 @@ export const PdfPage = memo(function PdfPage({
   inkColor,
   penWidth,
   highlighterWidth,
+  inkStyle,
   strokes,
   dprCap = 1.75,
   maxCanvasPixels = DEFAULT_MAX_CANVAS_PIXELS,
@@ -101,7 +104,7 @@ export const PdfPage = memo(function PdfPage({
   searchMatchCount = 0,
   isActiveSearchPage = false,
   onStrokeCommit,
-  onStrokeErase,
+  onStrokesReplace,
   registerPageElement,
   registerVisibilityHandlers,
 }: PdfPageProps) {
@@ -496,12 +499,13 @@ export const PdfPage = memo(function PdfPage({
           color={inkColor}
           penWidth={penWidth}
           highlighterWidth={highlighterWidth}
+          inkStyle={inkStyle}
           inverted={inverted}
           width={settledWidth}
           height={settledHeight}
           dprCap={dprCap}
           onStrokeCommit={onStrokeCommit}
-          onStrokeErase={onStrokeErase}
+          onStrokesReplace={onStrokesReplace}
         />
       )}
       {searchMatchCount > 0 && (

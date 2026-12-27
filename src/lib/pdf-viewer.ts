@@ -27,7 +27,11 @@ export type InkTool = "pen" | "highlighter" | "eraser";
 export interface InkPoint {
   x: number;
   y: number;
+  /** Optional relative width multiplier (0.45..1.65) for stroke-relative ink. */
+  w?: number | undefined;
 }
+
+export type InkStrokeStyle = "uniform" | "relative";
 
 export interface InkStroke {
   id: string;
@@ -35,6 +39,8 @@ export interface InkStroke {
   color: string;
   /** Normalized stroke width relative to page width (e.g. 0.0032 for fine pen). */
   width: number;
+  /** Optional rendering style: `"uniform"` (classic) or `"relative"` (Excalidraw-like taper). */
+  inkStyle?: InkStrokeStyle | undefined;
   points: InkPoint[];
 }
 
@@ -233,6 +239,291 @@ export function hitTestStroke(
     }
   }
   return false;
+}
+
+/**
+ * Computes a lightweight, smoothed width multiplier for Excalidraw-style
+ * stroke-relative ink from stylus pressure (when available) or pointer speed.
+ */
+export function computeRelativePointWidth(
+  prev: InkPoint | undefined,
+  curr: InkPoint,
+  dtMs: number,
+  pressure?: number,
+): number {
+  let target: number;
+  if (typeof pressure === "number" && pressure > 0 && pressure < 1) {
+    target = Math.min(1.55, Math.max(0.45, 0.42 + pressure * 1.15));
+  } else if (!prev) {
+    target = 1.05;
+  } else {
+    const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const speed = dist / Math.max(dtMs, 4);
+    target = Math.min(1.38, Math.max(0.48, 1.38 - speed * 420));
+  }
+  const prevW = prev?.w ?? 1;
+  const smoothed = prevW * 0.55 + target * 0.45;
+  return Number(smoothed.toFixed(2));
+}
+
+function interpolatePoint(a: InkPoint, b: InkPoint, t: number): InkPoint {
+  const x = Number((a.x + (b.x - a.x) * t).toFixed(5));
+  const y = Number((a.y + (b.y - a.y) * t).toFixed(5));
+  if (a.w !== undefined || b.w !== undefined) {
+    const aw = a.w ?? 1;
+    const bw = b.w ?? 1;
+    return { x, y, w: Number((aw + (bw - aw) * t).toFixed(2)) };
+  }
+  return { x, y };
+}
+
+/**
+ * Returns the parameter interval `[t0, t1]` within `[0, 1]` where line segment
+ * `a -> b` lies inside the circle centered at `p` with radius `r`, or `null`.
+ */
+function segmentCircleOverlap(
+  a: InkPoint,
+  b: InkPoint,
+  p: InkPoint,
+  r: number,
+): [number, number] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const fx = a.x - p.x;
+  const fy = a.y - p.y;
+  const qa = dx * dx + dy * dy;
+  const rSq = r * r;
+  if (qa <= 1e-12) {
+    return fx * fx + fy * fy <= rSq ? [0, 1] : null;
+  }
+  const qb = 2 * (fx * dx + fy * dy);
+  const qc = fx * fx + fy * fy - rSq;
+  const disc = qb * qb - 4 * qa * qc;
+  if (disc < 0) return null;
+  const sqrtDisc = Math.sqrt(disc);
+  const t0 = Math.max(0, (-qb - sqrtDisc) / (2 * qa));
+  const t1 = Math.min(1, (-qb + sqrtDisc) / (2 * qa));
+  if (t1 < t0 || t1 <= 0 || t0 >= 1) return null;
+  return [t0, t1];
+}
+
+/**
+ * Lightweight pixel/segment-level eraser: clips and splits strokes precisely
+ * around the circular eraser brush instead of deleting entire strokes.
+ * Uses a bounding-box pre-check so pages with hundreds of strokes stay fast.
+ */
+export function eraseStrokeAtPoint(
+  stroke: InkStroke,
+  eraserPt: InkPoint,
+  tolerance = 0.018,
+): { changed: boolean; remaining: InkStroke[] } {
+  const pts = stroke.points;
+  if (pts.length === 0) return { changed: false, remaining: [] };
+
+  const effectiveRadius = Math.max(tolerance, stroke.width * 0.7);
+  const rSq = effectiveRadius * effectiveRadius;
+
+  // O(N) fast bounding-box reject before any squared distance / root math.
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < pts.length; i += 1) {
+    const pt = pts[i];
+    if (!pt) continue;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  if (
+    eraserPt.x < minX - effectiveRadius ||
+    eraserPt.x > maxX + effectiveRadius ||
+    eraserPt.y < minY - effectiveRadius ||
+    eraserPt.y > maxY + effectiveRadius
+  ) {
+    return { changed: false, remaining: [stroke] };
+  }
+
+  if (pts.length === 1) {
+    const only = pts[0]!;
+    const dx = eraserPt.x - only.x;
+    const dy = eraserPt.y - only.y;
+    if (dx * dx + dy * dy <= rSq) {
+      return { changed: true, remaining: [] };
+    }
+    return { changed: false, remaining: [stroke] };
+  }
+
+  const pieces: InkPoint[][] = [];
+  let current: InkPoint[] = [];
+  let changed = false;
+
+  const isInside = (p: InkPoint) => {
+    const dx = p.x - eraserPt.x;
+    const dy = p.y - eraserPt.y;
+    return dx * dx + dy * dy <= rSq;
+  };
+
+  const first = pts[0]!;
+  const firstInside = isInside(first);
+  if (firstInside) {
+    changed = true;
+  } else {
+    current.push(first);
+  }
+
+  for (let i = 1; i < pts.length; i += 1) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    const overlap = segmentCircleOverlap(a, b, eraserPt, effectiveRadius);
+    if (!overlap) {
+      if (current.length === 0) {
+        current.push(a);
+      }
+      current.push(b);
+      continue;
+    }
+
+    changed = true;
+    const [t0, t1] = overlap;
+
+    // Preserve the segment entry before the eraser circle.
+    if (t0 > 0.001) {
+      if (current.length === 0) current.push(a);
+      current.push(interpolatePoint(a, b, t0));
+    }
+    if (current.length > 0) {
+      pieces.push(current);
+      current = [];
+    }
+
+    // Resume after the eraser circle exits the segment.
+    if (t1 < 0.999) {
+      current.push(interpolatePoint(a, b, t1));
+      current.push(b);
+    }
+  }
+
+  if (current.length > 0) {
+    pieces.push(current);
+  }
+
+  if (!changed) {
+    return { changed: false, remaining: [stroke] };
+  }
+
+  const remaining: InkStroke[] = pieces
+    .filter((piece) => piece.length >= 2 || (piece.length === 1 && !isInside(piece[0]!)))
+    .map((piece, idx) => ({
+      ...stroke,
+      id: idx === 0 ? stroke.id : createInkStrokeId(),
+      points: piece,
+    }));
+
+  return { changed: true, remaining };
+}
+
+/**
+ * Traces a single closed polygon ribbon for Excalidraw-style variable-width
+ * ink so the caller renders an entire tapered stroke in one fast `ctx.fill()`
+ * call instead of hundreds of individual strokes.
+ */
+export function traceRelativeRibbonPath(
+  ctx: CanvasRenderingContext2D,
+  points: readonly InkPoint[],
+  baseWidthPx: number,
+  cssWidth: number,
+  cssHeight: number,
+): void {
+  const count = points.length;
+  if (count === 0) return;
+
+  const first = points[0]!;
+  if (count === 1) {
+    const r = Math.max(0.75, baseWidthPx * 0.5 * (first.w ?? 1));
+    ctx.beginPath();
+    ctx.arc(first.x * cssWidth, first.y * cssHeight, r, 0, Math.PI * 2);
+    return;
+  }
+
+  const leftX = new Float32Array(count);
+  const leftY = new Float32Array(count);
+  const rightX = new Float32Array(count);
+  const rightY = new Float32Array(count);
+
+  let lastNx = 0;
+  let lastNy = -1;
+
+  for (let i = 0; i < count; i += 1) {
+    const pt = points[i]!;
+    const prev = points[Math.max(0, i - 1)]!;
+    const next = points[Math.min(count - 1, i + 1)]!;
+    let tx = (next.x - prev.x) * cssWidth;
+    let ty = (next.y - prev.y) * cssHeight;
+    const len = Math.hypot(tx, ty);
+    let nx = lastNx;
+    let ny = lastNy;
+    if (len > 1e-4) {
+      tx /= len;
+      ty /= len;
+      nx = -ty;
+      ny = tx;
+      lastNx = nx;
+      lastNy = ny;
+    }
+
+    // Gentle start/end taper matching Excalidraw's organic pen feel.
+    const edgeTaper =
+      count >= 4
+        ? i === 0 || i === count - 1
+          ? 0.58
+          : i === 1 || i === count - 2
+            ? 0.82
+            : 1
+        : 1;
+    const halfW = Math.max(0.65, baseWidthPx * 0.5 * (pt.w ?? 1) * edgeTaper);
+    const px = pt.x * cssWidth;
+    const py = pt.y * cssHeight;
+    leftX[i] = px + nx * halfW;
+    leftY[i] = py + ny * halfW;
+    rightX[i] = px - nx * halfW;
+    rightY[i] = py - ny * halfW;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(leftX[0]!, leftY[0]!);
+  for (let i = 1; i < count - 1; i += 1) {
+    const midX = (leftX[i]! + leftX[i + 1]!) * 0.5;
+    const midY = (leftY[i]! + leftY[i + 1]!) * 0.5;
+    ctx.quadraticCurveTo(leftX[i]!, leftY[i]!, midX, midY);
+  }
+  ctx.lineTo(leftX[count - 1]!, leftY[count - 1]!);
+
+  // Rounded tip at stroke end.
+  const endPt = points[count - 1]!;
+  const endR = Math.max(0.65, baseWidthPx * 0.5 * (endPt.w ?? 1) * (count >= 4 ? 0.58 : 1));
+  const endAngle = Math.atan2(
+    leftY[count - 1]! - endPt.y * cssHeight,
+    leftX[count - 1]! - endPt.x * cssWidth,
+  );
+  ctx.arc(endPt.x * cssWidth, endPt.y * cssHeight, endR, endAngle, endAngle + Math.PI, true);
+
+  for (let i = count - 2; i >= 1; i -= 1) {
+    const midX = (rightX[i]! + rightX[i - 1]!) * 0.5;
+    const midY = (rightY[i]! + rightY[i - 1]!) * 0.5;
+    ctx.quadraticCurveTo(rightX[i]!, rightY[i]!, midX, midY);
+  }
+  ctx.lineTo(rightX[0]!, rightY[0]!);
+
+  // Rounded cap at stroke start.
+  const startR = Math.max(0.65, baseWidthPx * 0.5 * (first.w ?? 1) * (count >= 4 ? 0.58 : 1));
+  const startAngle = Math.atan2(
+    rightY[0]! - first.y * cssHeight,
+    rightX[0]! - first.x * cssWidth,
+  );
+  ctx.arc(first.x * cssWidth, first.y * cssHeight, startR, startAngle, startAngle + Math.PI, true);
+  ctx.closePath();
 }
 
 /**

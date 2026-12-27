@@ -59,8 +59,9 @@ export const DEFAULT_INLINE_RANGE_END = 512 * 1024 - 1;
 /** Maximum individual byte-range chunk size stored in Cloudflare Edge Cache (16 MiB). */
 export const MAX_EDGE_CHUNK_CACHE_BYTES = 16 * 1024 * 1024;
 
-/** Per-isolate in-flight deduplication map (thundering herd protection for 2 MB blocks). */
-const inFlightBlocks = new Map<string, Promise<ArrayBuffer>>();
+// Note: never cache unresolved fetch Promises in module scope — Cloudflare Workers
+// forbids sharing I/O across request contexts and throws "Cannot perform I/O on
+// behalf of a different request", surfacing as an immediate HTTP 502.
 
 export interface ParsedByteRangeResult {
   ok: true;
@@ -519,6 +520,12 @@ export async function handleResourceDownload(
     const blockEtag = effectiveVersion ? `"${effectiveVersion}"` : undefined;
     const contentType = inferDownloadContentType(resolvedFilename, "application/pdf");
 
+    // Per-request dedup only (strictly within the same Worker request I/O context).
+    const requestInFlightBlocks = new Map<
+      string,
+      Promise<{ data: ArrayBuffer; hit: boolean; errorStatus?: number }>
+    >();
+
     const fetchOrGetBlock = async (
       blockIndex: number,
       awaitCachePut = false,
@@ -532,108 +539,112 @@ export async function handleResourceDownload(
         effectiveVersion,
         blockIndex,
       );
-      const blockCacheReq = new Request(blockKeyUrl, { method: "GET" });
 
-      // 1) Check Cloudflare Edge Cache first (recovering silently from any corrupt/truncated entry).
-      if (cache) {
-        try {
-          const cachedBlock = await cache.match(blockCacheReq);
-          if (cachedBlock) {
-            const cachedBuf = await cachedBlock.arrayBuffer();
-            if (cachedBuf.byteLength === expectedLen) {
-              return { data: cachedBuf, hit: true };
+      const sameReq = requestInFlightBlocks.get(blockKeyUrl);
+      if (sameReq) {
+        return sameReq;
+      }
+
+      const work = (async (): Promise<{ data: ArrayBuffer; hit: boolean; errorStatus?: number }> => {
+        const blockCacheReq = new Request(blockKeyUrl, { method: "GET" });
+
+        // 1) Check Cloudflare Edge Cache first (recovering silently from any corrupt/truncated entry).
+        if (cache) {
+          try {
+            const cachedBlock = await cache.match(blockCacheReq);
+            if (cachedBlock) {
+              const cachedBuf = await cachedBlock.arrayBuffer();
+              if (cachedBuf.byteLength === expectedLen) {
+                return { data: cachedBuf, hit: true };
+              }
+              const deletable = cache as EdgeCacheLike & {
+                delete?: (req: Request | string) => Promise<boolean>;
+              };
+              await deletable.delete?.(blockCacheReq)?.catch(() => {});
             }
-            const deletable = cache as EdgeCacheLike & {
-              delete?: (req: Request | string) => Promise<boolean>;
+          } catch {
+            // Fall through cleanly to Drive origin.
+          }
+        }
+
+        // 2) Fetch the exact 2 MB aligned block from Drive (isolated to this request context).
+        try {
+          const { upstream, quotaHit } = await fetchUpstreamRange(
+            `bytes=${blockStart}-${blockEnd}`,
+            "GET",
+          );
+          if (quotaHit) {
+            return { data: new ArrayBuffer(0), hit: false, errorStatus: 503 };
+          }
+          if (!upstream) {
+            return { data: new ArrayBuffer(0), hit: false, errorStatus: 502 };
+          }
+          if (upstream.status === 404) {
+            return { data: new ArrayBuffer(0), hit: false, errorStatus: 404 };
+          }
+          if (upstream.status === 416) {
+            return { data: new ArrayBuffer(0), hit: false, errorStatus: 416 };
+          }
+          const okFullSmallFile =
+            upstream.status === 200 && blockStart === 0 && knownTotalSize <= EDGE_BLOCK_BYTES;
+          if (upstream.status !== 206 && !okFullSmallFile) {
+            const errText = (await upstream.text().catch(() => "")).slice(0, 500);
+            if (isDriveQuotaError(upstream.status, errText)) {
+              return { data: new ArrayBuffer(0), hit: false, errorStatus: 503 };
+            }
+            return {
+              data: new ArrayBuffer(0),
+              hit: false,
+              errorStatus: upstream.status >= 400 ? upstream.status : 502,
             };
-            await deletable.delete?.(blockCacheReq)?.catch(() => {});
           }
-        } catch {
-          // Fall through cleanly to Drive origin.
-        }
-      }
-
-      // 2) Thundering herd deduplication within the same isolate.
-      const existingInFlight = inFlightBlocks.get(blockKeyUrl);
-      if (existingInFlight) {
-        const sharedBuf = await existingInFlight;
-        return { data: sharedBuf, hit: false };
-      }
-
-      const work = (async (): Promise<ArrayBuffer> => {
-        const { upstream, quotaHit } = await fetchUpstreamRange(
-          `bytes=${blockStart}-${blockEnd}`,
-          "GET",
-        );
-        if (quotaHit) {
-          throw { status: 503 };
-        }
-        if (!upstream) {
-          throw { status: 502 };
-        }
-        if (upstream.status === 404) {
-          throw { status: 404 };
-        }
-        if (upstream.status === 416) {
-          throw { status: 416 };
-        }
-        const okFullSmallFile =
-          upstream.status === 200 && blockStart === 0 && knownTotalSize <= EDGE_BLOCK_BYTES;
-        if (upstream.status !== 206 && !okFullSmallFile) {
-          const errText = (await upstream.text().catch(() => "")).slice(0, 500);
-          if (isDriveQuotaError(upstream.status, errText)) {
-            throw { status: 503 };
+          if (isDriveHtmlInterstitial(upstream.headers.get("content-type"), resolvedFilename)) {
+            return { data: new ArrayBuffer(0), hit: false, errorStatus: 502 };
           }
-          throw { status: upstream.status >= 400 ? upstream.status : 502 };
-        }
-        if (isDriveHtmlInterstitial(upstream.headers.get("content-type"), resolvedFilename)) {
-          throw { status: 502 };
-        }
 
-        const rawBuf = await upstream.arrayBuffer();
-        const finalBuf =
-          upstream.status === 200 && okFullSmallFile && rawBuf.byteLength >= expectedLen
-            ? rawBuf.slice(0, expectedLen)
-            : rawBuf;
+          const rawBuf = await upstream.arrayBuffer();
+          const finalBuf =
+            upstream.status === 200 && okFullSmallFile && rawBuf.byteLength >= expectedLen
+              ? rawBuf.slice(0, expectedLen)
+              : rawBuf;
 
-        // Only populate caches.default when exact expected length matches (zero cache poisoning).
-        if (cache && finalBuf.byteLength === expectedLen) {
-          const headers = new Headers({
-            "Content-Type": contentType,
-            "Content-Length": String(expectedLen),
-            "Cache-Control": blockCacheControl,
-            "Accept-Ranges": "bytes",
-            "X-Content-Type-Options": "nosniff",
-          });
-          if (blockEtag) headers.set("ETag", blockEtag);
-          const putPromise = cache
-            .put(blockCacheReq, new Response(finalBuf.slice(0), { status: 200, headers }))
-            .catch(() => {});
-          if (awaitCachePut) {
-            await putPromise;
-          } else if (ctx?.waitUntil) {
-            ctx.waitUntil(putPromise);
+          if (finalBuf.byteLength !== expectedLen) {
+            return { data: finalBuf, hit: false, errorStatus: 502 };
           }
+
+          // Only populate caches.default when exact expected length matches (zero cache poisoning).
+          if (cache) {
+            const headers = new Headers({
+              "Content-Type": contentType,
+              "Content-Length": String(expectedLen),
+              "Cache-Control": blockCacheControl,
+              "Accept-Ranges": "bytes",
+              "X-Content-Type-Options": "nosniff",
+            });
+            if (blockEtag) headers.set("ETag", blockEtag);
+            const putPromise = cache
+              .put(blockCacheReq, new Response(finalBuf.slice(0), { status: 200, headers }))
+              .catch(() => {});
+            if (awaitCachePut) {
+              await putPromise;
+            } else if (ctx?.waitUntil) {
+              ctx.waitUntil(putPromise);
+            }
+          }
+          return { data: finalBuf, hit: false };
+        } catch (err) {
+          const statusCode =
+            err && typeof err === "object" && "status" in err
+              ? Number((err as { status: unknown }).status)
+              : 502;
+          return { data: new ArrayBuffer(0), hit: false, errorStatus: statusCode };
+        } finally {
+          requestInFlightBlocks.delete(blockKeyUrl);
         }
-        return finalBuf;
       })();
 
-      inFlightBlocks.set(blockKeyUrl, work);
-      try {
-        const fetchedBuf = await work;
-        if (fetchedBuf.byteLength !== expectedLen) {
-          return { data: fetchedBuf, hit: false, errorStatus: 502 };
-        }
-        return { data: fetchedBuf, hit: false };
-      } catch (err) {
-        const statusCode =
-          err && typeof err === "object" && "status" in err
-            ? Number((err as { status: unknown }).status)
-            : 502;
-        return { data: new ArrayBuffer(0), hit: false, errorStatus: statusCode };
-      } finally {
-        inFlightBlocks.delete(blockKeyUrl);
-      }
+      requestInFlightBlocks.set(blockKeyUrl, work);
+      return work;
     };
 
     try {

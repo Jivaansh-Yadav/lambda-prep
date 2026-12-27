@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import {
   INK_COLORS,
+  computeRelativePointWidth,
   createInkStrokeId,
-  hitTestStroke,
+  eraseStrokeAtPoint,
   normalizePointerPoint,
+  traceRelativeRibbonPath,
   traceSmoothStrokePath,
   type InkPoint,
   type InkStroke,
+  type InkStrokeStyle,
   type InkTool,
 } from "@/lib/pdf-viewer";
 
@@ -18,12 +21,13 @@ interface PdfInkLayerProps {
   color: string;
   penWidth: number;
   highlighterWidth: number;
+  inkStyle: InkStrokeStyle;
   inverted: boolean;
   width: number;
   height: number;
   dprCap?: number | undefined;
   onStrokeCommit: (pageNumber: number, stroke: InkStroke) => void;
-  onStrokeErase: (pageNumber: number, strokeIds: string[]) => void;
+  onStrokesReplace: (pageNumber: number, nextStrokes: InkStroke[]) => void;
 }
 
 function getHighlighterAlpha(color: string): number {
@@ -33,35 +37,48 @@ function getHighlighterAlpha(color: string): number {
 
 function drawStroke(
   ctx: CanvasRenderingContext2D,
-  stroke: Pick<InkStroke, "tool" | "color" | "width" | "points">,
+  stroke: Pick<InkStroke, "tool" | "color" | "width" | "inkStyle" | "points">,
   cssWidth: number,
   cssHeight: number,
   inverted: boolean,
 ): void {
   if (stroke.points.length === 0) return;
   ctx.save();
-  ctx.lineCap = stroke.tool === "highlighter" ? "square" : "round";
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = stroke.color;
-  ctx.lineWidth = Math.max(1.25, stroke.width * cssWidth);
+  const baseWidthPx = Math.max(1.25, stroke.width * cssWidth);
   if (stroke.tool === "highlighter") {
     ctx.globalAlpha = getHighlighterAlpha(stroke.color);
     // Keep highlighter translucent and legible over both white and dark-inverted pages.
     ctx.globalCompositeOperation = inverted ? "screen" : "multiply";
+    ctx.lineCap = "square";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = baseWidthPx;
+    traceSmoothStrokePath(ctx, stroke.points, cssWidth, cssHeight);
+    ctx.stroke();
+  } else if (stroke.inkStyle === "relative") {
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = stroke.color;
+    traceRelativeRibbonPath(ctx, stroke.points, baseWidthPx, cssWidth, cssHeight);
+    ctx.fill();
   } else {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = baseWidthPx;
+    traceSmoothStrokePath(ctx, stroke.points, cssWidth, cssHeight);
+    ctx.stroke();
   }
-  traceSmoothStrokePath(ctx, stroke.points, cssWidth, cssHeight);
-  ctx.stroke();
   ctx.restore();
 }
 
 /**
- * Transparent per-page ink annotation overlay styled after Firefox PDF.js.
- * Renders committed strokes using smooth quadratic Bézier paths and streams
- * live strokes directly to canvas at 60fps without triggering React renders
- * per pointer move.
+ * Transparent per-page ink annotation overlay.
+ * - Supports lightweight single-fill Excalidraw-style stroke-relative pen ink
+ * - Uses bounding-box-accelerated pixel/segment erasing so partial strokes split cleanly
+ * - Throttles live redraws to `requestAnimationFrame` to stay smooth on low-end devices
  */
 export function PdfInkLayer({
   pageNumber,
@@ -71,26 +88,30 @@ export function PdfInkLayer({
   color,
   penWidth,
   highlighterWidth,
+  inkStyle,
   inverted,
   width,
   height,
   dprCap = 1.75,
   onStrokeCommit,
-  onStrokeErase,
+  onStrokesReplace,
 }: PdfInkLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const livePointsRef = useRef<InkPoint[] | null>(null);
+  const lastSampleTimeRef = useRef<number>(0);
   const activePointerIdRef = useRef<number | null>(null);
-  const erasedIdsRef = useRef<Set<string>>(new Set());
+  const workingStrokesRef = useRef<InkStroke[] | null>(null);
+  const eraseDirtyRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
 
   const redraw = useCallback(
     (previewPoints?: readonly InkPoint[] | null) => {
       const canvas = canvasRef.current;
       if (!canvas || width <= 0 || height <= 0) return;
 
-      // Skip allocating multi-MB GPU backing buffers when there is nothing to draw.
+      const activeList = workingStrokesRef.current ?? strokes;
       const hasPreview = Boolean(previewPoints && previewPoints.length > 0 && tool !== "eraser");
-      if (!active && strokes.length === 0 && !hasPreview) {
+      if (!active && activeList.length === 0 && !hasPreview) {
         if (canvas.width !== 0 || canvas.height !== 0) {
           canvas.width = 0;
           canvas.height = 0;
@@ -110,8 +131,7 @@ export function PdfInkLayer({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      for (const stroke of strokes) {
-        if (erasedIdsRef.current.has(stroke.id)) continue;
+      for (const stroke of activeList) {
         drawStroke(ctx, stroke, width, height, inverted);
       }
 
@@ -122,6 +142,7 @@ export function PdfInkLayer({
             tool,
             color,
             width: tool === "highlighter" ? highlighterWidth : penWidth,
+            inkStyle: tool === "pen" ? inkStyle : "uniform",
             points: previewPoints as InkPoint[],
           },
           width,
@@ -130,8 +151,25 @@ export function PdfInkLayer({
         );
       }
     },
-    [active, color, dprCap, height, highlighterWidth, inverted, penWidth, strokes, tool, width],
+    [active, color, dprCap, height, highlighterWidth, inkStyle, inverted, penWidth, strokes, tool, width],
   );
+
+  const scheduleRedraw = useCallback(() => {
+    if (rafRef.current !== null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      redraw(livePointsRef.current);
+    });
+  }, [redraw]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     redraw(livePointsRef.current);
@@ -139,19 +177,25 @@ export function PdfInkLayer({
 
   const eraseAtPoint = useCallback(
     (pt: InkPoint) => {
-      const newlyErased: string[] = [];
-      for (const stroke of strokes) {
-        if (erasedIdsRef.current.has(stroke.id)) continue;
-        if (hitTestStroke(stroke, pt, 0.02)) {
-          erasedIdsRef.current.add(stroke.id);
-          newlyErased.push(stroke.id);
+      const currentList = workingStrokesRef.current ?? strokes;
+      let anyChanged = false;
+      const nextList: InkStroke[] = [];
+      for (const stroke of currentList) {
+        const res = eraseStrokeAtPoint(stroke, pt, 0.018);
+        if (res.changed) {
+          anyChanged = true;
+          nextList.push(...res.remaining);
+        } else {
+          nextList.push(stroke);
         }
       }
-      if (newlyErased.length > 0) {
-        redraw(null);
+      if (anyChanged) {
+        workingStrokesRef.current = nextList;
+        eraseDirtyRef.current = true;
+        scheduleRedraw();
       }
     },
-    [redraw, strokes],
+    [scheduleRedraw, strokes],
   );
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -165,13 +209,21 @@ export function PdfInkLayer({
 
     const pt = normalizePointerPoint(e.clientX, e.clientY, canvas.getBoundingClientRect());
     if (tool === "eraser") {
-      erasedIdsRef.current = new Set();
+      workingStrokesRef.current = [...strokes];
+      eraseDirtyRef.current = false;
       eraseAtPoint(pt);
       return;
     }
 
-    livePointsRef.current = [pt];
-    redraw(livePointsRef.current);
+    const now = performance.now();
+    lastSampleTimeRef.current = now;
+    if (tool === "pen" && inkStyle === "relative") {
+      const w = computeRelativePointWidth(undefined, pt, 16, e.pressure);
+      livePointsRef.current = [{ ...pt, w }];
+    } else {
+      livePointsRef.current = [pt];
+    }
+    scheduleRedraw();
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -191,11 +243,19 @@ export function PdfInkLayer({
     if (!pts) return;
     const last = pts[pts.length - 1];
     // Thin out micro-jitter points so saved strokes stay compact and smooth.
-    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.0022) {
+    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.0024) {
       return;
     }
-    pts.push(pt);
-    redraw(pts);
+    const now = performance.now();
+    const dt = now - lastSampleTimeRef.current;
+    lastSampleTimeRef.current = now;
+    if (tool === "pen" && inkStyle === "relative") {
+      const w = computeRelativePointWidth(last, pt, dt, e.pressure);
+      pts.push({ ...pt, w });
+    } else {
+      pts.push(pt);
+    }
+    scheduleRedraw();
   };
 
   const finishPointer = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -207,10 +267,14 @@ export function PdfInkLayer({
     activePointerIdRef.current = null;
 
     if (tool === "eraser") {
-      const ids = Array.from(erasedIdsRef.current);
-      erasedIdsRef.current = new Set();
-      if (ids.length > 0) {
-        onStrokeErase(pageNumber, ids);
+      const next = workingStrokesRef.current;
+      const didChange = eraseDirtyRef.current;
+      workingStrokesRef.current = null;
+      eraseDirtyRef.current = false;
+      if (didChange && next) {
+        onStrokesReplace(pageNumber, next);
+      } else {
+        redraw(null);
       }
       return;
     }
@@ -223,6 +287,7 @@ export function PdfInkLayer({
         tool,
         color,
         width: tool === "highlighter" ? highlighterWidth : penWidth,
+        ...(tool === "pen" && inkStyle === "relative" ? { inkStyle: "relative" } : {}),
         points: pts,
       };
       onStrokeCommit(pageNumber, stroke);

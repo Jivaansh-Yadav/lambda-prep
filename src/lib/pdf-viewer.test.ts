@@ -8,6 +8,8 @@ import {
   clampZoom,
   computeCappedRenderScale,
   computeFitWidthZoom,
+  computeRelativePointWidth,
+  eraseStrokeAtPoint,
   formatZoomPercent,
   getInkStorageKey,
   hitTestStroke,
@@ -126,6 +128,51 @@ describe("pdf-viewer ink helpers", () => {
         0.015,
       ),
     ).toBe(true);
+  });
+
+  it("modulates Excalidraw-style stroke-relative widths from velocity and pressure", () => {
+    const start = { x: 0.1, y: 0.2, w: 1 };
+    const slow = computeRelativePointWidth(start, { x: 0.102, y: 0.2 }, 40);
+    const fast = computeRelativePointWidth(start, { x: 0.35, y: 0.2 }, 16);
+    expect(slow).toBeGreaterThan(fast);
+
+    const lightPen = computeRelativePointWidth(start, { x: 0.15, y: 0.2 }, 16, 0.1);
+    const heavyPen = computeRelativePointWidth(start, { x: 0.15, y: 0.2 }, 16, 0.9);
+    expect(heavyPen).toBeGreaterThan(lightPen);
+  });
+
+  it("splits strokes cleanly at erased pixels instead of deleting the whole stroke", () => {
+    const longStroke: InkStroke = {
+      id: "stk_long",
+      tool: "pen",
+      color: "#2563eb",
+      width: 0.0046,
+      inkStyle: "relative",
+      points: [
+        { x: 0.1, y: 0.5, w: 0.8 },
+        { x: 0.9, y: 0.5, w: 1.2 },
+      ],
+    };
+
+    // Erasing far away changes nothing (fast bounding-box reject).
+    const miss = eraseStrokeAtPoint(longStroke, { x: 0.5, y: 0.9 }, 0.02);
+    expect(miss.changed).toBe(false);
+    expect(miss.remaining).toHaveLength(1);
+
+    // Erasing in the middle splits cleanly into two crisp fragments!
+    const split = eraseStrokeAtPoint(longStroke, { x: 0.5, y: 0.5 }, 0.04);
+    expect(split.changed).toBe(true);
+    expect(split.remaining).toHaveLength(2);
+    expect(split.remaining[0]!.points.at(-1)!.x).toBeCloseTo(0.46, 2);
+    expect(split.remaining[1]!.points[0]!.x).toBeCloseTo(0.54, 2);
+    expect(split.remaining[0]!.inkStyle).toBe("relative");
+    expect(split.remaining[0]!.points.at(-1)!.w).toBeDefined();
+
+    // Erasing a single dot deletes it entirely.
+    const dot: InkStroke = { ...longStroke, id: "stk_dot", points: [{ x: 0.5, y: 0.5 }] };
+    const dotResult = eraseStrokeAtPoint(dot, { x: 0.505, y: 0.505 }, 0.02);
+    expect(dotResult.changed).toBe(true);
+    expect(dotResult.remaining).toHaveLength(0);
   });
 
   describe("localStorage persistence", () => {

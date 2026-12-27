@@ -11,6 +11,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  Feather,
   FileCheck2,
   FileText,
   Highlighter,
@@ -46,6 +47,7 @@ import {
   formatZoomPercent,
   type InkDocumentMap,
   type InkStroke,
+  type InkStrokeStyle,
   type InkTool,
 } from "@/lib/pdf-viewer";
 import { detectDevicePerf } from "@/lib/device-perf";
@@ -93,6 +95,7 @@ interface PdfReaderProps {
   shareUrl: string;
   onShare: () => void;
   onShareOpenChange?: ((open: boolean) => void) | undefined;
+  onCacheSourceChange?: ((source: PdfCacheSource | null) => void) | undefined;
   labels: {
     darkModeOn: string;
     darkModeOff: string;
@@ -142,6 +145,7 @@ export function PdfReader({
   shareUrl,
   onShare,
   onShareOpenChange,
+  onCacheSourceChange,
   labels,
 }: PdfReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -203,7 +207,6 @@ export function PdfReader({
   // Toolbar visibility (auto-hides on scroll down only in fullscreen mode).
   const [toolbarHidden, setToolbarHidden] = useState(false);
   const [isEdgeCached, setIsEdgeCached] = useState(false);
-  const [cacheSource, setCacheSource] = useState<PdfCacheSource | null>(null);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
@@ -244,6 +247,7 @@ export function PdfReader({
   const [annotationsVisible, setAnnotationsVisible] = useState(true);
   const [inkTool, setInkTool] = useState<InkTool>("pen");
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]?.value ?? "#2563eb");
+  const [inkStyle, setInkStyle] = useState<InkStrokeStyle>("relative");
   const [widthPresetId, setWidthPresetId] = useState<"fine" | "medium" | "thick">("medium");
   const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
   const [undoStack, setUndoStack] = useState<InkHistoryEntry[]>([]);
@@ -536,7 +540,7 @@ export function PdfReader({
           signal: abortController.signal,
           onProgress: (snap) => {
             if (cancelled) return;
-            setCacheSource(snap.cacheSource);
+            onCacheSourceChange?.(snap.cacheSource);
             if (docReady) return;
             chunkPhaseStarted = true;
             window.clearTimeout(earlyStreamTimer);
@@ -574,7 +578,7 @@ export function PdfReader({
         chunkSessionRef.current = chunkSession;
         lastModePageRef.current = 1;
         setIsEdgeCached(chunkSession.isEdgeCached);
-        setCacheSource(chunkSession.cacheSource);
+        onCacheSourceChange?.(chunkSession.cacheSource);
 
         if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
           setLoadingPhase("rendering");
@@ -971,15 +975,11 @@ export function PdfReader({
     [commitPageStrokes, inkDoc],
   );
 
-  const handleStrokeErase = useCallback(
-    (pageNumber: number, strokeIds: string[]) => {
-      const idSet = new Set(strokeIds);
-      const existing = inkDoc[pageNumber] ?? [];
-      const remaining = existing.filter((stroke) => !idSet.has(stroke.id));
-      if (remaining.length === existing.length) return;
-      commitPageStrokes(pageNumber, remaining);
+  const handleStrokesReplace = useCallback(
+    (pageNumber: number, nextStrokes: InkStroke[]) => {
+      commitPageStrokes(pageNumber, nextStrokes);
     },
-    [commitPageStrokes, inkDoc],
+    [commitPageStrokes],
   );
 
   const handleClearCurrentPage = useCallback(() => {
@@ -1336,6 +1336,7 @@ export function PdfReader({
       inkColor={inkColor}
       penWidth={widthPreset.penWidth}
       highlighterWidth={widthPreset.highlighterWidth}
+      inkStyle={inkStyle}
       strokes={annotationsVisible ? (inkDoc[pageNum] ?? EMPTY_STROKES) : EMPTY_STROKES}
       dprCap={perf.dprCap}
       maxCanvasPixels={perf.maxCanvasPixels}
@@ -1356,7 +1357,7 @@ export function PdfReader({
       isActiveSearchPage={activeSearchPage === pageNum}
       registerVisibilityHandlers={registerVisibilityHandlers}
       onStrokeCommit={handleStrokeCommit}
-      onStrokeErase={handleStrokeErase}
+      onStrokesReplace={handleStrokesReplace}
       registerPageElement={registerPageElement}
     />
   );
@@ -1865,6 +1866,19 @@ export function PdfReader({
                   />
                 </button>
               ))}
+              <button
+                type="button"
+                className={`pdf-ink-btn${inkStyle === "relative" ? " is-active" : ""}`}
+                onClick={() =>
+                  setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))
+                }
+                aria-pressed={inkStyle === "relative"}
+                title="Stroke-relative ink (Excalidraw-style tapered pen)"
+                data-testid="pdf-ink-relative-toggle"
+              >
+                <Feather size={14} />
+                <span>Taper</span>
+              </button>
             </div>
 
             <span className="pdf-ink-divider" aria-hidden="true" />
@@ -2205,20 +2219,6 @@ export function PdfReader({
           </div>
         )}
       </div>
-      {cacheSource && status !== "error" && (
-        <div
-          className="pdf-cache-status-note"
-          data-testid="pdf-cache-status-note"
-          data-cache-source={cacheSource}
-          aria-live="polite"
-        >
-          {cacheSource === "browser"
-            ? "Loaded from device"
-            : cacheSource === "hit"
-              ? "Instant edge cache"
-              : "Loading from Drive — caching for nearby students"}
-        </div>
-      )}
     </div>
   );
 }

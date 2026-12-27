@@ -6,6 +6,8 @@ import { useI18n } from '@/lib/i18n';
 import { getGroupLabel, type ResourceItem } from '@/lib/resources-data';
 import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
 import { PdfReader } from '@/components/lambda-prep/pdf-reader';
+import { CacheSourceBadge } from '@/components/lambda-prep/cache-source-badge';
+import type { PdfCacheSource } from '@/lib/pdf-range-transport';
 import { ResourceRatingControl } from '@/components/lambda-prep/resource-rating';
 import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
 import { ResourceCommentsControl } from '@/components/lambda-prep/resource-comments';
@@ -128,10 +130,15 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
+  const [cacheSource, setCacheSource] = useState<PdfCacheSource | null>(null);
   const [tourReplay, setTourReplay] = useState(0);
   // Persisted dark-reading toggle: applies soft luminance inversion to the
   // PDF page canvas only (never to the chrome toolbar or user ink strokes).
   const [inverted, toggleInverted] = usePersistedFlag(PDF_INVERT_STORAGE_KEY);
+
+  useEffect(() => {
+    setCacheSource(null);
+  }, [active.id]);
 
   // Build relative link for local study-storage lists so links remain valid across origins.
   const studyHref = (() => {
@@ -288,6 +295,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             onOpenBookmarks={() => setBookmarksOpen(true)}
             shareUrl={shareUrl}
             onShare={handleShare}
+            onCacheSourceChange={setCacheSource}
             labels={{
               darkModeOn: t('resources.watch.darkModeOn'),
               darkModeOff: t('resources.watch.darkModeOff'),
@@ -297,7 +305,10 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             }}
           />
         </div>
-        <h2 className="content-watch-title">{active.name}</h2>
+        <div className="content-watch-title-row">
+          <h2 className="content-watch-title">{active.name}</h2>
+          <CacheSourceBadge source={cacheSource} />
+        </div>
         <p className="content-watch-kind">{getGroupLabel(active.group)}</p>
         {(lastUpdatedLabel || sizeLabel || viewCount !== null || shareCount !== null) && (
           <div className="resource-watch-meta" data-tour="watch-meta">
