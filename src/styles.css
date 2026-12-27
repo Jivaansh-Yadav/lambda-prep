@@ -2303,11 +2303,11 @@ body.pseudo-fullscreen-open { overflow: hidden; }
 }
 .pdf-shimmer-mask-rect {
   will-change: transform;
-  animation: pdf-shimmer-sweep-512 1.5s ease-in-out infinite;
+  animation: pdf-shimmer-sweep-512 0.9s ease-in-out infinite alternate;
 }
 @keyframes pdf-shimmer-sweep-512 {
-  0% { transform: translate3d(-340px, 0, 0); }
-  100% { transform: translate3d(340px, 0, 0); }
+  0% { transform: translate3d(-380px, 0, 0); }
+  100% { transform: translate3d(380px, 0, 0); }
 }
 
 .pdf-fallback-wrap {

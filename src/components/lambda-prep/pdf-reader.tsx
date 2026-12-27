@@ -198,8 +198,9 @@ export function PdfReader({
   const [retryCount, setRetryCount] = useState(0);
   const [containerWidth, setContainerWidth] = useState(720);
 
-  // Toolbar visibility (auto-hides on scroll down, progress bar stays pinned).
+  // Toolbar visibility (auto-hides on scroll down only in fullscreen mode).
   const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [isEdgeCached, setIsEdgeCached] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
@@ -282,6 +283,7 @@ export function PdfReader({
   const totalStrokeCount = useMemo(() => countInkStrokes(inkDoc), [inkDoc]);
   const currentPageStrokeCount = (inkDoc[currentPage] ?? []).length;
   const chromePinned =
+    !isFullscreen ||
     drawActive ||
     searchOpen ||
     zoomMenuOpen ||
@@ -563,6 +565,7 @@ export function PdfReader({
         }
         chunkSessionRef.current = chunkSession;
         lastModePageRef.current = 1;
+        setIsEdgeCached(chunkSession.isEdgeCached);
 
         if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
           setLoadingPhase("rendering");
@@ -1301,6 +1304,12 @@ export function PdfReader({
     };
   }, [currentPage, numPages, pdf, perf.prefetchAhead, perf.prefetchBehind, renderQueue]);
 
+  const handlePagePreviewReady = useCallback((pageNum: number) => {
+    if (pageNum === 1) {
+      chunkSessionRef.current?.startBackgroundPrefetch();
+    }
+  }, []);
+
   const renderPageNode = (pageNum: number) => (
     <PdfPage
       key={`${fileId}-p-${pageNum}`}
@@ -1323,7 +1332,8 @@ export function PdfReader({
       maxCanvasPixels={perf.maxCanvasPixels}
       mountMargin={perf.mountMargin}
       releaseMargin={perf.releaseMargin}
-      progressiveFirstPass={pageNum === 1}
+      progressiveFirstPass={!isEdgeCached}
+      onPreviewReady={handlePagePreviewReady}
       prefetchActive={isPageInPrefetchWindow(
         pageNum,
         currentPage,

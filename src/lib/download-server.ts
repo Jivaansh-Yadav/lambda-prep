@@ -301,6 +301,7 @@ export async function handleResourceDownload(
         const cachedChunk = await cache.match(rangeCacheKey);
         if (cachedChunk) {
           const headers = buildClientHeaders(cachedChunk.headers, fallbackFilename, mode);
+          headers.set("X-Lambda-Cache", "HIT");
           return new Response(cachedChunk.body, {
             status: 206,
             headers,
@@ -314,6 +315,7 @@ export async function handleResourceDownload(
       const cached = await cache.match(lookupReq);
       if (cached) {
         const headers = buildClientHeaders(cached.headers, fallbackFilename, mode);
+        headers.set("X-Lambda-Cache", "HIT");
         return new Response(request.method === "HEAD" ? null : cached.body, {
           status: cached.status,
           headers,
@@ -458,6 +460,7 @@ export async function handleResourceDownload(
       effectiveVersion,
     );
     const clientHeaders = buildClientHeaders(baseHeaders, resolvedFilename, mode);
+    clientHeaders.set("X-Lambda-Cache", "MISS");
     if (status === 206) {
       const contentRange = upstream.headers.get("content-range");
       if (contentRange) clientHeaders.set("Content-Range", contentRange);

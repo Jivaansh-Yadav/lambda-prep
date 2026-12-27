@@ -40,6 +40,8 @@ interface PdfPageProps {
   releaseMargin?: string | undefined;
   /** Enable 0.5x fast first-pass cover render with Lambda ghost overlay until HiDPI completes. */
   progressiveFirstPass?: boolean | undefined;
+  /** Called right after Pass 1 (low-DPI preview) paints so background chunk prefetch can begin. */
+  onPreviewReady?: ((pageNumber: number) => void) | undefined;
   /** True when this page sits in the active RAM prefetch window around the current page. */
   prefetchActive?: boolean | undefined;
   /** Normalized in-page search highlight rectangles for this page. */
@@ -92,6 +94,7 @@ export const PdfPage = memo(function PdfPage({
   mountMargin = "650px 0px",
   releaseMargin = "2000px 0px",
   progressiveFirstPass = false,
+  onPreviewReady,
   prefetchActive = false,
   searchHighlights,
   activeMatchIndex = null,
@@ -306,6 +309,7 @@ export const PdfPage = memo(function PdfPage({
                   prevVisCtx.drawImage(offscreen, 0, 0);
                 }
                 setPreviewRendered(true);
+                onPreviewReady?.(pageNumber);
               }
             }
           }
@@ -376,6 +380,7 @@ export const PdfPage = memo(function PdfPage({
     baseWidth,
     dprCap,
     maxCanvasPixels,
+    onPreviewReady,
     pageNumber,
     pdf,
     progressiveFirstPass,
