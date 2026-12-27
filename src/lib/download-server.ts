@@ -48,6 +48,10 @@ export function buildPdfCacheControlHeader(
 }
 
 const STORED_FILENAME_HEADER = "X-Lambda-Prep-Filename";
+const STORED_CONTENT_RANGE_HEADER = "X-Lambda-Prep-Content-Range";
+
+/** Maximum individual byte-range chunk size stored in Cloudflare Edge Cache (16 MiB). */
+export const MAX_EDGE_CHUNK_CACHE_BYTES = 16 * 1024 * 1024;
 
 function readRequestIp(request: Request): string {
   const cfIp = request.headers.get("cf-connecting-ip");
@@ -94,6 +98,22 @@ export function buildCanonicalPdfCacheUrl(
   if (normalizedVersion) {
     url.searchParams.set("v", normalizedVersion);
   }
+  return url.toString();
+}
+
+/**
+ * Builds the canonical Edge Cache URL for an individual byte-range chunk so
+ * `caches.default` caches only the requested PDF slices (`206` converted to
+ * `200` internally) without pulling or caching unread parts of the document.
+ */
+export function buildCanonicalPdfRangeCacheUrl(
+  origin: string,
+  fileId: string,
+  version: string | null | undefined,
+  rangeHeader: string,
+): string {
+  const url = new URL(buildCanonicalPdfCacheUrl(origin, fileId, version));
+  url.searchParams.set("range", rangeHeader.trim().toLowerCase());
   return url.toString();
 }
 
@@ -153,17 +173,22 @@ function buildClientHeaders(
     }
     headers.delete(STORED_FILENAME_HEADER);
   }
+  const storedRange = headers.get(STORED_CONTENT_RANGE_HEADER);
+  if (storedRange) {
+    headers.set("Content-Range", storedRange);
+    headers.delete(STORED_CONTENT_RANGE_HEADER);
+  }
   headers.set("Content-Disposition", buildContentDisposition(resolvedName, mode));
   headers.set("X-Content-Type-Options", "nosniff");
   return headers;
 }
 
-function isCacheableByteLength(headers: Headers): boolean {
+function isCacheableByteLength(headers: Headers, maxBytes = MAX_EDGE_CACHE_BYTES): boolean {
   const raw = headers.get("content-length");
-  if (!raw) return true;
+  if (!raw) return maxBytes === MAX_EDGE_CACHE_BYTES;
   if (!/^\d+$/.test(raw)) return false;
   const bytes = Number(raw);
-  return Number.isFinite(bytes) && bytes > 0 && bytes <= MAX_EDGE_CACHE_BYTES;
+  return Number.isFinite(bytes) && bytes > 0 && bytes <= maxBytes;
 }
 
 /**
@@ -208,8 +233,6 @@ async function fetchPublicDriveStream(
   return upstream;
 }
 
-const warmingCacheKeys = new Set<string>();
-
 /**
  * Handles `GET`/`HEAD /api/resources/download?id=<driveId>[&v=<md5>][&mode=inline]`
  * directly in `src/server.ts`.
@@ -217,9 +240,9 @@ const warmingCacheKeys = new Set<string>();
  * Streams raw bytes directly from a **restricted (private)** Google Drive v3
  * folder using D1 `drive_integration` credentials and a zero-dependency Web
  * Crypto `RS256` token (`drive.readonly`), backed by Cloudflare's Edge Cache
- * (`caches.default`). Only full `200 OK` responses are cached — never `206`
- * byte ranges or error responses — and `upstream.body` is piped/tee'd without
- * ever buffering the PDF in Worker RAM.
+ * (`caches.default`). Individual `206` byte-range chunks are cached per range
+ * only when requested, and full `200 OK` downloads are cached only when
+ * requested directly — without ever buffering the PDF in Worker RAM.
  */
 export async function handleResourceDownload(
   request: Request,
@@ -263,10 +286,27 @@ export async function handleResourceDownload(
   const cache = getEdgeCache();
   const canonicalUrl = buildCanonicalPdfCacheUrl(url.origin, rawId, canonicalVersion);
   const cacheKey = new Request(canonicalUrl, { method: "GET" });
+  const rangeCacheKey =
+    request.method === "GET" && rangeHeader
+      ? new Request(buildCanonicalPdfRangeCacheUrl(url.origin, rawId, canonicalVersion, rangeHeader), {
+          method: "GET",
+        })
+      : null;
 
   // Fast path: serve straight from Cloudflare Edge Cache before touching D1 or Drive.
+  // Range requests check their dedicated chunk entry first so only accessed PDF parts are cached.
   if (cache) {
     try {
+      if (rangeCacheKey) {
+        const cachedChunk = await cache.match(rangeCacheKey);
+        if (cachedChunk) {
+          const headers = buildClientHeaders(cachedChunk.headers, fallbackFilename, mode);
+          return new Response(cachedChunk.body, {
+            status: 206,
+            headers,
+          });
+        }
+      }
       const lookupReq =
         request.method === "GET" && rangeHeader
           ? new Request(canonicalUrl, { method: "GET", headers: { Range: rangeHeader } })
@@ -433,41 +473,29 @@ export async function handleResourceDownload(
     const writeCacheKey = new Request(writeCacheKeyUrl, { method: "GET" });
 
     if (status === 206) {
-      // On Cloudflare Workers (where ctx.waitUntil is provided), warm the full
-      // 200 OK canonical edge entry once in the background when the first chunk
-      // (bytes=0-...) misses cache so repeat exam visitors hit caches.default.
-      if (
-        cache &&
-        ctx?.waitUntil &&
-        rangeHeader?.toLowerCase().startsWith("bytes=0-") &&
-        !warmingCacheKeys.has(writeCacheKeyUrl)
-      ) {
-        warmingCacheKeys.add(writeCacheKeyUrl);
-        const warmPromise = (async () => {
-          try {
-            const fullRes = config
-              ? await streamDriveFileReadOnly(config, rawId, "GET")
-              : catalogMeta
-                ? await fetchPublicDriveStream(rawId, "GET", resolvedFilename)
-                : null;
-            if (fullRes && fullRes.status === 200 && fullRes.body) {
-              const fullHeaders = buildCacheableHeaders(
-                resolvedFilename,
-                fullRes.headers,
-                edgeCacheControl,
-                effectiveVersion,
-              );
-              if (isCacheableByteLength(fullHeaders)) {
-                await cache.put(writeCacheKey, new Response(fullRes.body, { status: 200, headers: fullHeaders }));
-              }
-            }
-          } catch {
-            // Background cache warm is best-effort only.
-          } finally {
-            warmingCacheKeys.delete(writeCacheKeyUrl);
-          }
-        })();
-        ctx.waitUntil(warmPromise);
+      const contentRange = upstream.headers.get("content-range");
+      const shouldCacheChunk =
+        cache !== null &&
+        rangeHeader !== null &&
+        contentRange !== null &&
+        isCacheableByteLength(baseHeaders, MAX_EDGE_CHUNK_CACHE_BYTES);
+
+      if (shouldCacheChunk) {
+        const [clientBody, cacheBody] = upstream.body.tee();
+        const chunkHeaders = new Headers(baseHeaders);
+        chunkHeaders.set("Cache-Control", clientCacheControl);
+        chunkHeaders.set(STORED_CONTENT_RANGE_HEADER, contentRange);
+        const writeChunkKey = new Request(
+          buildCanonicalPdfRangeCacheUrl(url.origin, rawId, effectiveVersion, rangeHeader),
+          { method: "GET" },
+        );
+        const putPromise = cache
+          .put(writeChunkKey, new Response(cacheBody, { status: 200, headers: chunkHeaders }))
+          .catch(() => {});
+        if (ctx?.waitUntil) {
+          ctx.waitUntil(putPromise);
+        }
+        return new Response(clientBody, { status: 206, headers: clientHeaders });
       }
       return new Response(upstream.body, { status: 206, headers: clientHeaders });
     }

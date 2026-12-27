@@ -5,6 +5,7 @@ import {
   IMMUTABLE_CACHE_CONTROL,
   MAX_EDGE_CACHE_BYTES,
   buildCanonicalPdfCacheUrl,
+  buildCanonicalPdfRangeCacheUrl,
   buildPdfCacheControlHeader,
   isDriveQuotaError,
 } from "./download-server";
@@ -20,6 +21,16 @@ describe("download-proxy & files-list helpers", () => {
     );
     expect(key).toBe(
       "https://lambda-prep.pages.dev/api/resources/download?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh&v=0123456789abcdef0123456789abcdef",
+    );
+
+    const chunkKey = buildCanonicalPdfRangeCacheUrl(
+      "https://lambda-prep.pages.dev",
+      "10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh",
+      hash,
+      "BYTES=0-262143",
+    );
+    expect(chunkKey).toBe(
+      "https://lambda-prep.pages.dev/api/resources/download?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh&v=0123456789abcdef0123456789abcdef&range=bytes%3D0-262143",
     );
 
     const noVersion = buildCanonicalPdfCacheUrl(

@@ -328,13 +328,13 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             <button
               type="button"
               onClick={() => setReportOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:border-[var(--amber-ink)]/45 hover:text-[var(--amber-ink)]"
+              className="resource-watch-action-btn is-report"
             >
-              <Flag size={13} />
-              Report an issue
+              <Flag size={14} aria-hidden="true" />
+              <span>Report an issue</span>
             </button>
           </div>
-          <OnboardingTourTrigger onClick={() => setTourReplay(n => n + 1)} className="h-8 px-2.5 text-xs" />
+          <OnboardingTourTrigger onClick={() => setTourReplay(n => n + 1)} className="resource-watch-action-btn" />
         </div>
         <div data-tour="watch-ratings">
           <ResourceRatingControl key={active.id} fileId={active.id} />

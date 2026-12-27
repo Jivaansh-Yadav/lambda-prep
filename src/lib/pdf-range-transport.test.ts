@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatCompactBytes,
+  openChunkedPdfSession,
+  parseContentRangeHeader,
+  PdfRangeHttpError,
+} from "./pdf-range-transport";
+
+describe("pdf-range-transport", () => {
+  it("parses Content-Range headers strictly", () => {
+    expect(parseContentRangeHeader("bytes 0-262143/146605313")).toEqual({
+      start: 0,
+      end: 262143,
+      total: 146605313,
+    });
+    expect(parseContentRangeHeader("bytes */146605313")).toBeNull();
+    expect(parseContentRangeHeader("bytes 100-50/1000")).toBeNull();
+    expect(parseContentRangeHeader(null)).toBeNull();
+  });
+
+  it("formats compact byte telemetry labels", () => {
+    expect(formatCompactBytes(0)).toBe("0 B");
+    expect(formatCompactBytes(512)).toBe("512 B");
+    expect(formatCompactBytes(256 * 1024)).toBe("256 KB");
+    expect(formatCompactBytes(14.5 * 1024 * 1024)).toBe("14.5 MB");
+  });
+
+  it("fetches only the requested Range chunks and serves overlapping slices from RAM", async () => {
+    const fullBuffer = new Uint8Array(1024 * 1024);
+    for (let i = 0; i < fullBuffer.length; i++) {
+      fullBuffer[i] = i % 251;
+    }
+
+    const recordedRanges: Array<string | null> = [];
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      const range = headers.get("range");
+      recordedRanges.push(range);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
+      if (!match) {
+        return new Response(fullBuffer, { status: 200 });
+      }
+      const start = Number.parseInt(match[1]!, 10);
+      const end = Math.min(fullBuffer.length - 1, Number.parseInt(match[2]!, 10));
+      const slice = fullBuffer.slice(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${start}-${end}/${fullBuffer.length}`,
+          "Content-Length": String(slice.byteLength),
+        },
+      });
+    };
+
+    const progressUpdates: number[] = [];
+    const session = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
+      chunkSize: 256 * 1024,
+      fetchImpl: mockFetch,
+      onProgress: (snap) => progressUpdates.push(snap.chunksLoaded),
+    });
+
+    expect(session.totalBytes).toBe(1024 * 1024);
+    expect(session.initialData.byteLength).toBe(256 * 1024);
+    expect(session.progressiveDone).toBe(false);
+    expect(recordedRanges).toEqual(["bytes=0-262143"]);
+
+    // Overlapping read inside initial chunk hits RAM with zero network call.
+    const cachedSlice = await session.fetchRange(1024, 2048);
+    expect(cachedSlice.byteLength).toBe(1024);
+    expect(cachedSlice[0]).toBe(fullBuffer[1024]);
+    expect(recordedRanges).toEqual(["bytes=0-262143"]);
+
+    // Trailer/EOF read fetches only the tail chunk.
+    const tailSlice = await session.fetchRange(768 * 1024, 1024 * 1024);
+    expect(tailSlice.byteLength).toBe(256 * 1024);
+    expect(tailSlice[0]).toBe(fullBuffer[768 * 1024]);
+    expect(recordedRanges).toEqual(["bytes=0-262143", "bytes=786432-1048575"]);
+    expect(progressUpdates).toEqual([1, 2]);
+  });
+
+  it("throws PdfRangeHttpError on non-200/206 status", async () => {
+    const mockFetch: typeof fetch = async () => new Response("Not found", { status: 404 });
+    await expect(
+      openChunkedPdfSession({
+        url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
+        fetchImpl: mockFetch,
+      }),
+    ).rejects.toBeInstanceOf(PdfRangeHttpError);
+  });
+});

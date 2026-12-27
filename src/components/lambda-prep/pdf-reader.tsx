@@ -68,6 +68,15 @@ import {
   type PdfSpreadMode,
 } from "@/lib/pdf-session";
 import { exportAnnotatedPdf } from "@/lib/pdf-export";
+import {
+  DEFAULT_PDF_CHUNK_SIZE,
+  PdfRangeHttpError,
+  buildPdfDataRangeTransport,
+  formatCompactBytes,
+  openChunkedPdfSession,
+  type ChunkProgressSnapshot,
+  type ChunkedPdfSession,
+} from "@/lib/pdf-range-transport";
 
 interface PdfReaderProps {
   fileId: string;
@@ -107,6 +116,15 @@ interface CachedPageText {
 }
 
 type ReaderStatus = "loading" | "ready" | "error";
+type LoadingPhase = "worker" | "checksum" | "chunks" | "xref" | "canvas";
+
+const LOADING_PHASE_ORDER: readonly LoadingPhase[] = [
+  "worker",
+  "checksum",
+  "chunks",
+  "xref",
+  "canvas",
+];
 
 const MAX_UNDO_STEPS = 30;
 const PAGE_TURN_UNLOCK_MS = 20;
@@ -120,6 +138,7 @@ function easeOutCubic(t: number): number {
 export function PdfReader({
   fileId,
   title,
+  fileSizeBytes,
   md5Checksum,
   inverted,
   onToggleInverted,
@@ -179,8 +198,10 @@ export function PdfReader({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [status, setStatus] = useState<ReaderStatus>("loading");
-  const [loadingStage, setLoadingStage] = useState("Connecting to document…");
-  const [loadProgress, setLoadProgress] = useState(0);
+  const [loadingPhase, setLoadingPhase] = useState<LoadingPhase>("worker");
+  const [loadingStage, setLoadingStage] = useState("Initializing PDF.js worker & session…");
+  const [loadProgress, setLoadProgress] = useState(8);
+  const [chunkTelemetry, setChunkTelemetry] = useState<ChunkProgressSnapshot | null>(null);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -447,16 +468,20 @@ export function PdfReader({
     [layoutPrefs.scrollMode, layoutPrefs.spreadMode, numPages],
   );
 
-  // Load PDF document + restore prior session & annotations.
+  // Load PDF document strictly via 206 byte-range chunks + restore prior session & annotations.
   useEffect(() => {
     let cancelled = false;
+    let docReady = false;
     let activeTask: { destroy: () => Promise<void> } | null = null;
+    let chunkSession: ChunkedPdfSession | null = null;
+    const abortController = new AbortController();
 
     pageTextCacheRef.current.clear();
     setPdf(null);
     setNumPages(0);
     setCurrentPage(1);
-    setLoadProgress(0);
+    setLoadProgress(10);
+    setChunkTelemetry(null);
     setScrollProgress(0);
     setLoadError(null);
     setRestoreToast(null);
@@ -470,7 +495,8 @@ export function PdfReader({
     dirtyRef.current = false;
 
     setStatus("loading");
-    setLoadingStage("Connecting to document…");
+    setLoadingPhase("worker");
+    setLoadingStage("Initializing PDF.js worker & session…");
 
     const boot = async () => {
       try {
@@ -480,46 +506,105 @@ export function PdfReader({
         ]);
         if (cancelled) return;
 
-        setLoadingStage("Restoring your session…");
         if (session && Object.keys(session.ink).length > 0) {
-          setLoadingStage("Loading saved annotations…");
           setInkDoc(session.ink);
         }
 
         pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 
-        setLoadingStage("Streaming PDF bytes…");
-        const loadingTask = pdfjsLib.getDocument({
+        setLoadingPhase("checksum");
+        setLoadingStage(
+          md5Checksum
+            ? `Verifying MD5 checksum (${md5Checksum.slice(0, 8)}…) & range headers…`
+            : "Verifying MD5 / ETag & byte-range headers…",
+        );
+        setLoadProgress(24);
+
+        let rejectChunkLoad: ((err: unknown) => void) | null = null;
+        const chunkFailurePromise = new Promise<never>((_resolve, reject) => {
+          rejectChunkLoad = reject;
+        });
+        // Prevent unhandled rejection if boot completes before any late chunk error.
+        chunkFailurePromise.catch(() => {});
+
+        chunkSession = await openChunkedPdfSession({
           url: inlineSrc,
+          chunkSize: DEFAULT_PDF_CHUNK_SIZE,
+          knownTotalBytes: fileSizeBytes,
+          signal: abortController.signal,
+          onProgress: (snap) => {
+            if (cancelled || docReady) return;
+            setChunkTelemetry(snap);
+            if (snap.chunksLoaded === 1) {
+              if (snap.bytesLoaded >= snap.totalBytes) {
+                setLoadingPhase("xref");
+                setLoadingStage("Parsing XRef trailer & page tree…");
+                setLoadProgress((prev) => Math.max(prev, 72));
+              } else {
+                setLoadingPhase("chunks");
+                setLoadingStage("Streaming initial 256 KB byte-range chunk…");
+                setLoadProgress((prev) => Math.max(prev, 42));
+              }
+            } else if (snap.chunksLoaded === 2) {
+              setLoadingPhase("chunks");
+              setLoadingStage("Fetching tail XRef & sparse page chunks…");
+              setLoadProgress((prev) => Math.max(prev, 62));
+            } else {
+              setLoadingPhase("xref");
+              setLoadingStage("Parsing XRef trailer & page tree…");
+              setLoadProgress((prev) => Math.max(prev, Math.min(88, 62 + snap.chunksLoaded * 6)));
+            }
+          },
+          onError: (err) => {
+            if (cancelled) return;
+            if (!docReady) {
+              rejectChunkLoad?.(err);
+            } else {
+              console.warn("Background PDF byte-range fetch failed:", err);
+            }
+          },
+        });
+        if (cancelled) {
+          chunkSession.abort();
+          return;
+        }
+
+        if (chunkSession.totalBytes <= DEFAULT_PDF_CHUNK_SIZE) {
+          setLoadingPhase("xref");
+          setLoadingStage("Parsing XRef trailer & page tree…");
+          setLoadProgress((prev) => Math.max(prev, 72));
+        }
+
+        const rangeTransport = buildPdfDataRangeTransport(
+          pdfjsLib.PDFDataRangeTransport,
+          chunkSession,
+          title,
+        );
+
+        const loadingTask = pdfjsLib.getDocument({
+          range: rangeTransport,
           cMapUrl: "/pdfjs/cmaps/",
           cMapPacked: true,
           standardFontDataUrl: "/pdfjs/standard_fonts/",
           wasmUrl: "/pdfjs/wasm/",
           withCredentials: false,
-          rangeChunkSize: 512 * 1024,
+          rangeChunkSize: DEFAULT_PDF_CHUNK_SIZE,
           disableAutoFetch: true,
           disableStream: true,
+          disableRange: false,
         });
         activeTask = loadingTask;
 
-        loadingTask.onProgress = (progress: { loaded: number; total?: number }) => {
-          if (cancelled) return;
-          if (progress.total && progress.total > 0) {
-            const pct = Math.min(100, Math.round((progress.loaded / progress.total) * 100));
-            setLoadProgress(pct);
-            if (pct >= 85) {
-              setLoadingStage("Preparing canvas pages…");
-            }
-          }
-        };
-
-        const doc = await loadingTask.promise;
+        const doc = await Promise.race([loadingTask.promise, chunkFailurePromise]);
         if (cancelled) {
           await loadingTask.destroy();
           return;
         }
 
-        setLoadingStage("Preparing canvas pages…");
+        docReady = true;
+        setLoadingPhase("canvas");
+        setLoadingStage("Allocating canvas & RAM page prefetch…");
+        setLoadProgress(100);
         setPdf(doc);
         setNumPages(doc.numPages);
         setStatus("ready");
@@ -549,9 +634,11 @@ export function PdfReader({
         if (cancelled) return;
         console.warn("PDF.js failed to load document:", err);
         const status =
-          err && typeof err === "object" && "status" in err
-            ? Number((err as { status: unknown }).status)
-            : null;
+          err instanceof PdfRangeHttpError
+            ? err.status
+            : err && typeof err === "object" && "status" in err
+              ? Number((err as { status: unknown }).status)
+              : null;
         const message = err instanceof Error ? err.message : "";
         if (status === 503 || status === 429 || message.includes("429") || message.includes("503")) {
           setLoadError("This PDF is temporarily busy on Google Drive. Please wait a moment and retry.");
@@ -568,6 +655,8 @@ export function PdfReader({
 
     return () => {
       cancelled = true;
+      abortController.abort();
+      chunkSession?.abort();
       if (restoreToastTimerRef.current !== null) {
         window.clearTimeout(restoreToastTimerRef.current);
         restoreToastTimerRef.current = null;
@@ -581,7 +670,7 @@ export function PdfReader({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId, inlineSrc, retryCount]);
+  }, [fileId, fileSizeBytes, inlineSrc, md5Checksum, retryCount]);
 
   // Once pages mount after restore, jump instantly to the restored page.
   useEffect(() => {
@@ -1977,27 +2066,99 @@ export function PdfReader({
           }, 240);
         }}
       >
-        {status === "loading" && (
-          <div className="pdf-reader-loading" role="status" aria-live="polite">
-            <div className="pdf-loading-sheet">
-              <span className="frame-loading-message">
-                <span className="frame-loading-message-text">
-                  {loadProgress > 0 && loadProgress < 100
-                    ? `${loadingStage} ${loadProgress}%`
-                    : loadingStage}
-                </span>
-              </span>
-              <div className="pdf-loading-bar" aria-hidden="true">
-                <span style={{ width: `${Math.max(10, loadProgress)}%` }} />
+        {status === "loading" && (() => {
+          const activePhaseIdx = LOADING_PHASE_ORDER.indexOf(loadingPhase);
+          const steps = [
+            { id: "worker", label: "Worker & session", detail: "isolated thread" },
+            {
+              id: "checksum",
+              label: md5Checksum ? "Verifying MD5 checksum" : "Verifying MD5 / ETag",
+              detail: md5Checksum ? `md5:${md5Checksum.slice(0, 8)}` : "206 byte-range lock",
+            },
+            {
+              id: "chunks",
+              label: "Byte chunks",
+              detail: chunkTelemetry
+                ? `${chunkTelemetry.chunksLoaded} chunk${chunkTelemetry.chunksLoaded === 1 ? "" : "s"} · ${formatCompactBytes(chunkTelemetry.bytesLoaded)}`
+                : "256 KB window",
+            },
+            { id: "xref", label: "XRef & page tree", detail: "catalog" },
+            { id: "canvas", label: "RAM canvas", detail: "neighbor prefetch" },
+          ] as const;
+
+          return (
+            <div className="pdf-reader-loading" role="status" aria-live="polite">
+              <div className="pdf-loading-sheet">
+                <div className="pdf-loading-head">
+                  <span className="frame-loading-message">
+                    <span className="frame-loading-message-text">{loadingStage}</span>
+                  </span>
+                  <span className="pdf-loading-pct">{loadProgress}%</span>
+                </div>
+                <div className="pdf-loading-bar" aria-hidden="true">
+                  <span style={{ width: `${Math.max(8, loadProgress)}%` }} />
+                </div>
+                <ul className="pdf-loading-steps" aria-hidden="true">
+                  {steps.map((step, idx) => {
+                    const state =
+                      idx < activePhaseIdx
+                        ? "done"
+                        : idx === activePhaseIdx
+                          ? "active"
+                          : "pending";
+                    return (
+                      <li key={step.id} className={`pdf-loading-step is-${state}`}>
+                        <span className="pdf-loading-step-dot" />
+                        <span className="pdf-loading-step-label">{step.label}</span>
+                        <span className="pdf-loading-step-detail">{step.detail}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="pdf-loading-silhouette-stage" aria-hidden="true">
+                  <div className="pdf-loading-logo-skeleton">
+                    <svg viewBox="0 0 512 512" className="pdf-loading-logo-svg" focusable="false">
+                      <circle
+                        cx="256"
+                        cy="256"
+                        r="225"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="22"
+                        strokeLinecap="round"
+                      />
+                      <g transform="translate(256, 256) scale(1.67) translate(-88.26, -96.5)">
+                        <path
+                          d="M47.243238 12.929372v25.907582h21.335657l8.762858 27.050564-65.14995 100.963372h32.003485l46.48125-68.578894 30.479512 76.960764 48.00522-15.23976-7.61987-23.62162-22.09765 6.85789L87.628587 12.929372H47.243238z"
+                          fill="currentColor"
+                        />
+                      </g>
+                    </svg>
+                    <div className="pdf-loading-portrait-ring">
+                      <div className="pdf-loading-portrait-crop">
+                        <img
+                          src="/assets/aistudio/image_7784b6d5.png"
+                          alt=""
+                          decoding="async"
+                          loading="eager"
+                          className="pdf-loading-portrait-img"
+                        />
+                      </div>
+                    </div>
+                    <span className="pdf-loading-logo-sheen" />
+                  </div>
+                  <span className="pdf-loading-silhouette-caption">
+                    {chunkTelemetry
+                      ? `${chunkTelemetry.lastRangeLabel} · ${formatCompactBytes(chunkTelemetry.bytesLoaded)} / ${formatCompactBytes(chunkTelemetry.totalBytes)}`
+                      : fileSizeBytes && fileSizeBytes > 0
+                        ? `Preparing ${formatCompactBytes(fileSizeBytes)} chunked stream`
+                        : "Preparing chunked byte-range stream"}
+                  </span>
+                </div>
               </div>
-              <div className="frame-loading-line is-title" />
-              <div className="frame-loading-line" />
-              <div className="frame-loading-line is-short" />
-              <div className="frame-loading-line" />
-              <div className="frame-loading-line is-short" />
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {status === "ready" && pdf && (
           <div ref={stackRef} className={stackClasses}>
