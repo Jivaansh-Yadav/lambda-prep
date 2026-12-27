@@ -1565,6 +1565,19 @@ body.pseudo-fullscreen-open { overflow: hidden; }
   gap: 3px;
   min-width: 0;
 }
+.pdf-toolbar-title {
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
 .pdf-toolbar-zoom {
   position: relative;
   padding: 2px;
@@ -2146,6 +2159,37 @@ body.pseudo-fullscreen-open { overflow: hidden; }
   display: block;
   width: 100%;
   height: 100%;
+  transition: filter 220ms ease-out;
+}
+.pdf-page-canvas.is-preview-blur {
+  filter: blur(2.2px);
+}
+.pdf-page-hidpi-ghost {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in oklch, var(--card) 30%, transparent);
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+}
+.pdf-page-ghost-mark {
+  width: 96px;
+  height: 96px;
+  padding: 12px;
+  border-radius: 9999px;
+  background: color-mix(in oklch, var(--card) 78%, transparent);
+  border: 1px solid color-mix(in oklch, var(--border) 70%, transparent);
+  box-shadow: 0 4px 20px oklch(0 0 0 / 0.08);
+  color: var(--muted);
+}
+.pdf-reader-shell.is-perf-lite .pdf-page-canvas.is-preview-blur {
+  filter: none;
+}
+.pdf-reader-shell.is-perf-lite .pdf-page-hidpi-ghost {
+  background: transparent;
 }
 .pdf-page-skeleton {
   position: absolute;
@@ -2226,6 +2270,10 @@ body.pseudo-fullscreen-open { overflow: hidden; }
 .pdf-frame-loading {
   padding-top: calc(var(--pdf-toolbar-offset, 64px) + 28px);
 }
+.pdf-frame-loading .frame-loading-sheet {
+  align-items: center;
+  text-align: center;
+}
 .pdf-loading-silhouette-stage {
   margin-top: 12px;
   min-height: 220px;
@@ -2304,6 +2352,14 @@ body.pseudo-fullscreen-open { overflow: hidden; }
     justify-content: space-between;
     padding: 8px 8px 6px;
     gap: 5px;
+  }
+  .pdf-toolbar-title {
+    order: 10;
+    flex: 1 0 100%;
+    max-width: none;
+    padding: 2px 4px 0;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
   }
   .pdf-toolbar-actions {
     width: 100%;

@@ -72,6 +72,7 @@ import {
   DEFAULT_PDF_CHUNK_SIZE,
   PdfRangeHttpError,
   buildPdfDataRangeTransport,
+  classifyPageNavigation,
   openChunkedPdfSession,
   type ChunkedPdfSession,
 } from "@/lib/pdf-range-transport";
@@ -151,6 +152,8 @@ export function PdfReader({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const pageTextCacheRef = useRef<Map<number, CachedPageText>>(new Map());
+  const chunkSessionRef = useRef<ChunkedPdfSession | null>(null);
+  const lastModePageRef = useRef<number>(1);
 
   const pageTurnRafRef = useRef<number | null>(null);
   const pageTurnLockRef = useRef(false);
@@ -521,7 +524,6 @@ export function PdfReader({
 
         chunkSession = await openChunkedPdfSession({
           url: inlineSrc,
-          chunkSize: DEFAULT_PDF_CHUNK_SIZE,
           knownTotalBytes: fileSizeBytes,
           signal: abortController.signal,
           onProgress: (snap) => {
@@ -559,8 +561,10 @@ export function PdfReader({
           chunkSession.abort();
           return;
         }
+        chunkSessionRef.current = chunkSession;
+        lastModePageRef.current = 1;
 
-        if (chunkSession.totalBytes <= DEFAULT_PDF_CHUNK_SIZE) {
+        if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
           setLoadingPhase("rendering");
           setLoadingStage("Rendering…");
         }
@@ -578,7 +582,9 @@ export function PdfReader({
           standardFontDataUrl: "/pdfjs/standard_fonts/",
           wasmUrl: "/pdfjs/wasm/",
           withCredentials: false,
-          rangeChunkSize: DEFAULT_PDF_CHUNK_SIZE,
+          // Keep PDF.js request size aligned to the tight jump size so
+          // random seeks stay small while cover/sequential reads expand dynamically.
+          rangeChunkSize: chunkSession.rangeChunkSize,
           disableAutoFetch: true,
           disableStream: true,
           disableRange: false,
@@ -592,20 +598,18 @@ export function PdfReader({
         }
 
         docReady = true;
-        setLoadingPhase("almost");
-        setLoadingStage("Almost there…");
-        // Warm page 1 in worker before mounting PdfPage so canvas draws immediately.
-        await doc.getPage(1).catch(() => null);
-        if (cancelled) {
-          await loadingTask.destroy();
-          return;
-        }
+        // Mount PdfPage immediately so Page 1 renders its fast 0.5x cover pass
+        // with the Lambda ghost overlay while HiDPI upgrades in the background.
         setPdf(doc);
         setNumPages(doc.numPages);
         setStatus("ready");
 
         if (session && hasRestorableSession(session)) {
           const targetPage = clampPageNumber(session.page, doc.numPages);
+          if (targetPage > 2) {
+            chunkSession.setNavigationMode("jump", targetPage);
+            lastModePageRef.current = targetPage;
+          }
           setCurrentPage(targetPage);
           if (Math.abs(session.zoom - 1) > 0.02) {
             zoomTo(session.zoom, true);
@@ -844,6 +848,9 @@ export function PdfReader({
     (target: number, instant = false) => {
       if (numPages <= 0 || pageTurnLockRef.current) return;
       const page = clampPageNumber(target, numPages);
+      const navMode = classifyPageNavigation(lastModePageRef.current, page);
+      chunkSessionRef.current?.setNavigationMode(navMode, page);
+      lastModePageRef.current = page;
       const el = pageElementsRef.current.get(page);
       const container = scrollRef.current;
 
@@ -1263,6 +1270,11 @@ export function PdfReader({
   useEffect(() => {
     if (!pdf || numPages <= 0) return;
     renderQueue.setActivePage(currentPage);
+    if (currentPage !== lastModePageRef.current) {
+      const mode = classifyPageNavigation(lastModePageRef.current, currentPage);
+      chunkSessionRef.current?.setNavigationMode(mode, currentPage);
+      lastModePageRef.current = currentPage;
+    }
 
     let cancelled = false;
     const windowPages = computePrefetchWindow({
@@ -1311,6 +1323,7 @@ export function PdfReader({
       maxCanvasPixels={perf.maxCanvasPixels}
       mountMargin={perf.mountMargin}
       releaseMargin={perf.releaseMargin}
+      progressiveFirstPass={pageNum === 1}
       prefetchActive={isPageInPrefetchWindow(
         pageNum,
         currentPage,
@@ -1384,6 +1397,15 @@ export function PdfReader({
               <ChevronRight size={16} />
             </button>
           </div>
+
+          {/* Interactive title preview (stays live during loading so workspace feels responsive) */}
+          <span
+            className="pdf-toolbar-title"
+            data-testid="pdf-toolbar-title"
+            title={title}
+          >
+            {title}
+          </span>
 
           {/* Center: Precision zoom controls */}
           <div className="pdf-toolbar-group pdf-toolbar-zoom" ref={zoomMenuRef} aria-label="Zoom controls">

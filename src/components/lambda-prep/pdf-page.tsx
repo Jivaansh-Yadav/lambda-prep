@@ -38,6 +38,8 @@ interface PdfPageProps {
   maxCanvasPixels?: number | undefined;
   mountMargin?: string | undefined;
   releaseMargin?: string | undefined;
+  /** Enable 0.5x fast first-pass cover render with Lambda ghost overlay until HiDPI completes. */
+  progressiveFirstPass?: boolean | undefined;
   /** True when this page sits in the active RAM prefetch window around the current page. */
   prefetchActive?: boolean | undefined;
   /** Normalized in-page search highlight rectangles for this page. */
@@ -63,6 +65,7 @@ interface PdfPageProps {
 /**
  * Renders one PDF.js page onto a double-buffered HTML `<canvas>` with:
  * - True ISO A4 placeholder ratio (`sqrt(2)`) until real proportions load
+ * - Optional progressive 0.5x low-res first pass (blur-to-sharp reveal + Lambda ghost overlay while HiDPI upgrades)
  * - Shared priority render queue (visible page first, bounded concurrency)
  * - Hard `maxCanvasPixels` cap matching Firefox PDF.js
  * - Pooled offscreen buffer canvas reused across zooms and freed on release
@@ -88,6 +91,7 @@ export const PdfPage = memo(function PdfPage({
   maxCanvasPixels = DEFAULT_MAX_CANVAS_PIXELS,
   mountMargin = "650px 0px",
   releaseMargin = "2000px 0px",
+  progressiveFirstPass = false,
   prefetchActive = false,
   searchHighlights,
   activeMatchIndex = null,
@@ -107,6 +111,7 @@ export const PdfPage = memo(function PdfPage({
   prefetchActiveRef.current = prefetchActive;
   const [aspectRatio, setAspectRatio] = useState(PDF_A4_ASPECT);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2 || prefetchActive);
+  const [previewRendered, setPreviewRendered] = useState(false);
   const [rendered, setRendered] = useState(false);
 
   const targetWidth = Math.max(120, Math.round(baseWidth * zoom));
@@ -148,6 +153,7 @@ export const PdfPage = memo(function PdfPage({
       renderTaskRef.current?.cancel();
       renderTaskRef.current = null;
       setShouldRender(false);
+      setPreviewRendered(false);
       setRendered(false);
       lastRasterSizeRef.current = { w: 0, h: 0 };
       const canvas = canvasRef.current;
@@ -251,6 +257,61 @@ export const PdfPage = memo(function PdfPage({
           offscreen = document.createElement("canvas");
           offscreenRef.current = offscreen;
         }
+
+        // Pass 1 (Cover/Page 1 progressive reveal): fast 0.5x CSS-scale draw so
+        // readable cover text appears quickly with a subtle blur + Lambda ghost sheen
+        // while Pass 2 renders crisp HiDPI right underneath.
+        const shouldRunPreview =
+          progressiveFirstPass &&
+          lastRasterSizeRef.current.w === 0 &&
+          baseViewport.width > 0;
+        if (shouldRunPreview) {
+          const lowResCssWidth = Math.max(180, Math.round(cssWidth * 0.5));
+          const lowResScale = lowResCssWidth / baseViewport.width;
+          const lowResViewport = page.getViewport({ scale: lowResScale });
+          const lowW = Math.max(1, Math.floor(lowResViewport.width));
+          const lowH = Math.max(1, Math.floor(lowResViewport.height));
+
+          if (lowW < targetW) {
+            offscreen.width = lowW;
+            offscreen.height = lowH;
+            const lowCtx = offscreen.getContext("2d", { alpha: false });
+            if (lowCtx) {
+              lowCtx.fillStyle = "#ffffff";
+              lowCtx.fillRect(0, 0, lowW, lowH);
+              let previewTask: RenderTask | null = null;
+              renderTaskRef.current?.cancel();
+              const pTask = page.render({
+                canvas: offscreen,
+                canvasContext: lowCtx,
+                viewport: lowResViewport,
+              });
+              previewTask = pTask;
+              renderTaskRef.current = pTask;
+              try {
+                await pTask.promise;
+              } finally {
+                if (renderTaskRef.current === previewTask) {
+                  renderTaskRef.current = null;
+                }
+              }
+              if (isAborted()) return;
+
+              const targetPreview = canvasRef.current;
+              if (targetPreview) {
+                targetPreview.width = lowW;
+                targetPreview.height = lowH;
+                const prevVisCtx = targetPreview.getContext("2d", { alpha: false });
+                if (prevVisCtx) {
+                  prevVisCtx.drawImage(offscreen, 0, 0);
+                }
+                setPreviewRendered(true);
+              }
+            }
+          }
+        }
+
+        // Pass 2: Full crisp HiDPI render into pooled offscreen buffer, then atomic swap.
         if (offscreen.width !== targetW || offscreen.height !== targetH) {
           offscreen.width = targetW;
           offscreen.height = targetH;
@@ -291,6 +352,7 @@ export const PdfPage = memo(function PdfPage({
         }
         lastRasterSizeRef.current = { w: targetW, h: targetH };
         setRendered(true);
+        setPreviewRendered(false);
       } catch (err) {
         if ((err as { name?: string })?.name !== "RenderingCancelledException") {
           console.warn("PDF page render failed:", pageNumber, err);
@@ -310,12 +372,25 @@ export const PdfPage = memo(function PdfPage({
       dispose?.();
       renderTaskRef.current?.cancel();
     };
-  }, [baseWidth, dprCap, maxCanvasPixels, pageNumber, pdf, renderQueue, settledZoom, shouldRender]);
+  }, [
+    baseWidth,
+    dprCap,
+    maxCanvasPixels,
+    pageNumber,
+    pdf,
+    progressiveFirstPass,
+    renderQueue,
+    settledZoom,
+    shouldRender,
+  ]);
 
+  const showHidpiGhost = previewRendered && !rendered;
+  const pageState = rendered ? "hidpi" : previewRendered ? "preview" : "skeleton";
   const className = [
     "pdf-page-shell",
     isCurrentPage ? "is-current" : "",
     rendered ? "is-rendered" : "",
+    showHidpiGhost ? "is-preview" : "",
     isActiveSearchPage ? "is-search-active" : "",
   ]
     .filter(Boolean)
@@ -325,6 +400,7 @@ export const PdfPage = memo(function PdfPage({
     <div
       ref={wrapperRef}
       data-page-number={pageNumber}
+      data-page-state={pageState}
       className={className}
       style={{
         width: `${targetWidth}px`,
@@ -336,11 +412,59 @@ export const PdfPage = memo(function PdfPage({
           ref={canvasRef}
           width={0}
           height={0}
-          className={`pdf-page-canvas${inverted ? " resource-pdf-inverted" : ""}`}
+          className={`pdf-page-canvas${inverted ? " resource-pdf-inverted" : ""}${showHidpiGhost ? " is-preview-blur" : ""}`}
           aria-label={`Page ${pageNumber}`}
         />
       )}
-      {!rendered && <div className="pdf-page-skeleton" aria-hidden="true" />}
+      {!rendered && !previewRendered && <div className="pdf-page-skeleton" aria-hidden="true" />}
+      {showHidpiGhost && (
+        <div className="pdf-page-hidpi-ghost" aria-hidden="true">
+          <div className="pdf-page-ghost-mark">
+            <svg viewBox="0 0 512 512" className="pdf-silhouette-svg" focusable="false">
+              <defs>
+                <g id={`pdf-ghost-lambda-${pageNumber}`}>
+                  <circle
+                    cx="256"
+                    cy="256"
+                    r="225"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="22"
+                    strokeLinecap="round"
+                  />
+                  <g transform="translate(256, 256) scale(1.67) translate(-88.26, -96.5)">
+                    <path
+                      d="M47.243238 12.929372v25.907582h21.335657l8.762858 27.050564-65.14995 100.963372h32.003485l46.48125-68.578894 30.479512 76.960764 48.00522-15.23976-7.61987-23.62162-22.09765 6.85789L87.628587 12.929372H47.243238z"
+                      fill="currentColor"
+                    />
+                  </g>
+                </g>
+                <linearGradient id={`pdf-ghost-grad-${pageNumber}`} x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="black" />
+                  <stop offset="32%" stopColor="black" />
+                  <stop offset="50%" stopColor="white" />
+                  <stop offset="68%" stopColor="black" />
+                  <stop offset="100%" stopColor="black" />
+                </linearGradient>
+                <mask id={`pdf-ghost-mask-${pageNumber}`}>
+                  <rect
+                    x="-512"
+                    y="-64"
+                    width="1536"
+                    height="640"
+                    fill={`url(#pdf-ghost-grad-${pageNumber})`}
+                    className="pdf-shimmer-mask-rect"
+                  />
+                </mask>
+              </defs>
+              <use href={`#pdf-ghost-lambda-${pageNumber}`} className="pdf-silhouette-base" />
+              <g mask={`url(#pdf-ghost-mask-${pageNumber})`}>
+                <use href={`#pdf-ghost-lambda-${pageNumber}`} className="pdf-silhouette-wave" />
+              </g>
+            </svg>
+          </div>
+        </div>
+      )}
       {searchHighlights && searchHighlights.length > 0 && (
         <div className="pdf-search-highlights" aria-hidden="true">
           {searchHighlights.map((box) => (
