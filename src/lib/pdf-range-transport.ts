@@ -1,7 +1,10 @@
 import type { PDFDataRangeTransport } from "pdfjs-dist";
 
-/** Default byte range chunk size (256 KiB) for fast first-page rendering without downloading the whole PDF. */
-export const DEFAULT_PDF_CHUNK_SIZE = 256 * 1024;
+/** Default byte range chunk size (64 KiB, matching PDF.js 2^16 default) to avoid 4x amplification on non-linearized PDFs. */
+export const DEFAULT_PDF_CHUNK_SIZE = 64 * 1024;
+
+/** Cap simultaneous byte-range fetches so large flat-page-tree PDFs do not flood browser/Drive sockets. */
+export const MAX_CONCURRENT_RANGE_FETCHES = 8;
 
 export interface ParsedContentRange {
   start: number;
@@ -107,8 +110,30 @@ export async function openChunkedPdfSession({
 
   const cachedRanges: Array<{ start: number; end: number; data: Uint8Array }> = [];
   const inFlight = new Map<string, Promise<Uint8Array>>();
+  const waitQueue: Array<() => void> = [];
+  let activeRequests = 0;
   let chunksLoaded = 0;
   let bytesLoaded = 0;
+
+  const withConcurrencySlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (activeRequests >= MAX_CONCURRENT_RANGE_FETCHES) {
+      await new Promise<void>((resolve) => {
+        waitQueue.push(resolve);
+      });
+    }
+    activeRequests += 1;
+    try {
+      return await fn();
+    } finally {
+      activeRequests -= 1;
+      // Serve the most recently queued request next (LIFO): PDF.js pushes
+      // flat-page-tree `Kids` in reverse order and immediately awaits Page 1
+      // plus its render streams last, so LIFO prevents Page 1 from waiting
+      // behind hundreds of background page-dictionary seeks.
+      const next = waitQueue.pop();
+      if (next) next();
+    }
+  };
 
   const findCachedSlice = (begin: number, end: number): Uint8Array | null => {
     for (const entry of cachedRanges) {
@@ -119,32 +144,36 @@ export async function openChunkedPdfSession({
     return null;
   };
 
-  const fetchWithRetry = async (begin: number, inclusiveEnd: number): Promise<Response> => {
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetchImpl(url, {
-          method: "GET",
-          headers: { Range: `bytes=${begin}-${inclusiveEnd}` },
-          credentials: "same-origin",
-          signal: controller.signal,
-        });
-        if (res.status === 200 || res.status === 206) {
-          return res;
-        }
-        if (res.status >= 500 && attempt === 0 && !controller.signal.aborted) {
-          continue;
-        }
-        throw new PdfRangeHttpError(res.status, `Unexpected HTTP ${res.status} for byte range ${begin}-${inclusiveEnd}`);
-      } catch (err) {
-        lastError = err;
-        if (controller.signal.aborted || attempt === 1) {
-          throw err;
+  const fetchWithRetry = (begin: number, inclusiveEnd: number): Promise<Response> =>
+    withConcurrencySlot(async () => {
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetchImpl(url, {
+            method: "GET",
+            headers: { Range: `bytes=${begin}-${inclusiveEnd}` },
+            credentials: "same-origin",
+            signal: controller.signal,
+          });
+          if (res.status === 200 || res.status === 206) {
+            return res;
+          }
+          if (res.status >= 500 && attempt === 0 && !controller.signal.aborted) {
+            continue;
+          }
+          throw new PdfRangeHttpError(
+            res.status,
+            `Unexpected HTTP ${res.status} for byte range ${begin}-${inclusiveEnd}`,
+          );
+        } catch (err) {
+          lastError = err;
+          if (controller.signal.aborted || attempt === 1) {
+            throw err;
+          }
         }
       }
-    }
-    throw lastError instanceof Error ? lastError : new Error("Byte-range fetch failed");
-  };
+      throw lastError instanceof Error ? lastError : new Error("Byte-range fetch failed");
+    });
 
   // Initial chunk request: fetches bytes 0..(safeChunkSize - 1) and discovers total length.
   const firstEndInclusive =

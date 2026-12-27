@@ -69,13 +69,20 @@ export type DriveFileEntry = {
   appProperties?: Record<string, string> | null;
 };
 
+const DRIVE_CONFIG_TTL_MS = 30_000;
+let driveConfigCache: { value: DriveIntegrationConfig | null; expiresAt: number } | null = null;
+
 /**
  * Reads the single-row Drive integration config (service account JSON +
  * target folder ID + optional real-account OAuth credentials) from D1.
- * Returns null if the row doesn't exist yet, if `service_account_json` is
- * invalid, or if the D1 `DB` binding isn't configured.
+ * Briefly cached in memory per isolate so chunked 206 PDF streaming does not
+ * repeat identical DB reads on every byte range.
  */
 export async function getDriveIntegrationConfig(): Promise<DriveIntegrationConfig | null> {
+  const now = Date.now();
+  if (driveConfigCache && driveConfigCache.expiresAt > now) {
+    return driveConfigCache.value;
+  }
   const db = getDb();
   if (!db) return null;
   const row = await db
@@ -89,9 +96,15 @@ export async function getDriveIntegrationConfig(): Promise<DriveIntegrationConfi
       oauth_client_secret: string | null;
       oauth_refresh_token: string | null;
     }>();
-  if (!row) return null;
+  if (!row) {
+    driveConfigCache = { value: null, expiresAt: now + DRIVE_CONFIG_TTL_MS };
+    return null;
+  }
   const serviceAccount = parseJsonColumn<ServiceAccountJson>(row.service_account_json);
-  if (!serviceAccount) return null;
+  if (!serviceAccount) {
+    driveConfigCache = { value: null, expiresAt: now + DRIVE_CONFIG_TTL_MS };
+    return null;
+  }
   const oauth =
     row.oauth_client_id && row.oauth_client_secret && row.oauth_refresh_token
       ? {
@@ -100,7 +113,9 @@ export async function getDriveIntegrationConfig(): Promise<DriveIntegrationConfi
           refreshToken: row.oauth_refresh_token,
         }
       : null;
-  return { serviceAccount, folderId: row.folder_id, oauth };
+  const value = { serviceAccount, folderId: row.folder_id, oauth };
+  driveConfigCache = { value, expiresAt: now + DRIVE_CONFIG_TTL_MS };
+  return value;
 }
 
 // Access tokens are valid for ~1h; cache in module scope so repeated
@@ -759,7 +774,7 @@ export async function listDriveFilesCreatedBefore(
 const READONLY_META_FIELDS = "id, name, mimeType, size, modifiedTime, md5Checksum, parents, trashed";
 const READONLY_LIST_FIELDS = "id, name, mimeType, size, modifiedTime, md5Checksum, shortcutDetails";
 const VERIFIED_PARENT_TTL_MS = 10 * 60 * 1000;
-const verifiedHierarchyCache = new Map<string, number>();
+const verifiedHierarchyCache = new Map<string, { expiresAt: number; entry?: DriveFileEntry }>();
 
 /** Fetches lightweight metadata (5 quota units) for a single Drive file or folder. */
 export async function getDriveFileMetadataReadOnly(
@@ -787,7 +802,8 @@ export async function getDriveFileMetadataReadOnly(
 /**
  * Verifies that `targetId` is either `rootFolderId` itself or lives inside its
  * descendant folder tree, preventing arbitrary Drive ID enumeration.
- * Positive checks are briefly cached per isolate to conserve `files.get` units.
+ * Positive checks (with entry metadata) are cached per isolate so subsequent
+ * `206` byte-range chunks skip redundant Drive `files.get` round-trips.
  */
 export async function isDescendantOfRootFolder(
   config: DriveIntegrationConfig,
@@ -796,6 +812,13 @@ export async function isDescendantOfRootFolder(
 ): Promise<{ allowed: boolean; entry: DriveFileEntry | null }> {
   if (!isDriveId(targetId) || !isDriveId(config.folderId)) {
     return { allowed: false, entry: null };
+  }
+
+  const now = Date.now();
+  const cachedKey = `${config.folderId}|${targetId}`;
+  const cachedHit = verifiedHierarchyCache.get(cachedKey);
+  if (cachedHit && cachedHit.expiresAt > now && cachedHit.entry) {
+    return { allowed: true, entry: cachedHit.entry };
   }
 
   const entry = await getDriveFileMetadataReadOnly(config, targetId);
@@ -807,13 +830,6 @@ export async function isDescendantOfRootFolder(
     return { allowed: true, entry };
   }
 
-  const now = Date.now();
-  const cachedKey = `${config.folderId}|${entry.id}`;
-  const cachedUntil = verifiedHierarchyCache.get(cachedKey);
-  if (cachedUntil && cachedUntil > now) {
-    return { allowed: true, entry };
-  }
-
   const visited = new Set<string>([entry.id]);
   let frontier: string[] = [...(entry.parents ?? [])];
 
@@ -821,20 +837,23 @@ export async function isDescendantOfRootFolder(
     const nextFrontier: string[] = [];
     for (const parentId of frontier) {
       if (parentId === config.folderId) {
-        verifiedHierarchyCache.set(cachedKey, now + VERIFIED_PARENT_TTL_MS);
+        verifiedHierarchyCache.set(cachedKey, { expiresAt: now + VERIFIED_PARENT_TTL_MS, entry });
         return { allowed: true, entry };
       }
       if (!isDriveId(parentId) || visited.has(parentId)) continue;
       visited.add(parentId);
 
-      const parentCacheUntil = verifiedHierarchyCache.get(`${config.folderId}|${parentId}`);
-      if (parentCacheUntil && parentCacheUntil > now) {
-        verifiedHierarchyCache.set(cachedKey, now + VERIFIED_PARENT_TTL_MS);
+      const parentCache = verifiedHierarchyCache.get(`${config.folderId}|${parentId}`);
+      if (parentCache && parentCache.expiresAt > now) {
+        verifiedHierarchyCache.set(cachedKey, { expiresAt: now + VERIFIED_PARENT_TTL_MS, entry });
         return { allowed: true, entry };
       }
 
       const parentMeta = await getDriveFileMetadataReadOnly(config, parentId);
       if (!parentMeta || parentMeta.trashed) continue;
+      verifiedHierarchyCache.set(`${config.folderId}|${parentId}`, {
+        expiresAt: now + VERIFIED_PARENT_TTL_MS,
+      });
       if (parentMeta.parents?.length) {
         nextFrontier.push(...parentMeta.parents);
       }

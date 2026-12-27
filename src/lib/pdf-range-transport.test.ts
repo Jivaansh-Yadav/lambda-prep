@@ -88,4 +88,90 @@ describe("pdf-range-transport", () => {
       }),
     ).rejects.toBeInstanceOf(PdfRangeHttpError);
   });
+
+  it("bounds simultaneous range fetches to prevent flat-page-tree burst saturation", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const mockFetch: typeof fetch = async (_input, init) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 12));
+      active -= 1;
+      const range = new Headers(init?.headers).get("range") ?? "bytes=0-65535";
+      const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? ["", "0", "65535"];
+      const len = Number(e) - Number(s) + 1;
+      return new Response(new Uint8Array(len), {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${s}-${e}/4194304`,
+          "Content-Length": String(len),
+        },
+      });
+    };
+
+    const session = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
+      fetchImpl: mockFetch,
+    });
+    expect(session.initialData.byteLength).toBe(64 * 1024);
+
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        session.fetchRange((i + 1) * 64 * 1024, (i + 2) * 64 * 1024),
+      ),
+    );
+    expect(maxActive).toBeLessThanOrEqual(8);
+  });
+
+  it("prioritizes later-queued active page chunks (LIFO) ahead of earlier background prefetches", async () => {
+    const startOrder: number[] = [];
+    const resolvers: Array<() => void> = [];
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const range = new Headers(init?.headers).get("range") ?? "bytes=0-65535";
+      const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? ["", "0", "65535"];
+      const begin = Number(s);
+      if (begin > 0) {
+        startOrder.push(begin);
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      const len = Number(e) - begin + 1;
+      return new Response(new Uint8Array(len), {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${s}-${e}/4194304`,
+          "Content-Length": String(len),
+        },
+      });
+    };
+
+    const session = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
+      fetchImpl: mockFetch,
+    });
+
+    // Queue 8 background chunks (occupying all 8 active slots), then 2 queued background
+    // chunks, then a high-priority Page 1 chunk at offset 65536 (queued last).
+    const pending: Array<Promise<Uint8Array>> = [];
+    for (let i = 2; i <= 11; i++) {
+      pending.push(session.fetchRange(i * 64 * 1024, (i + 1) * 64 * 1024));
+    }
+    const page1Offset = 64 * 1024;
+    pending.push(session.fetchRange(page1Offset, 2 * 64 * 1024));
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(startOrder.length).toBe(8);
+
+    // Finish one active slot: the next chunk to start must be the last-queued Page 1 offset.
+    resolvers.shift()?.();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(startOrder[8]).toBe(page1Offset);
+
+    while (resolvers.length > 0) {
+      resolvers.shift()?.();
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    await Promise.all(pending);
+  });
 });
