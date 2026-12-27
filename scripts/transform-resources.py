@@ -138,12 +138,22 @@ def load(path):
         return json.load(f)
 
 
+def parse_byte_size(raw):
+    if raw is None or raw == '':
+        return None
+    try:
+        n = int(raw)
+        return n if n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def meta_of(node):
     return {
         'mimeType': node.get('mimeType'),
         'createdTime': node.get('createdTime'),
         'modifiedTime': node.get('modifiedTime'),
-        'size': node.get('size'),
+        'size': parse_byte_size(node.get('size')),
         'md5Checksum': node.get('md5Checksum'),
     }
 

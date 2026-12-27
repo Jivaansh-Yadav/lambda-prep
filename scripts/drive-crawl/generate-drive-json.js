@@ -44,6 +44,12 @@ const drive = google.drive({ version: "v3", auth });
 
 const FIELDS = "id, name, mimeType, createdTime, modifiedTime, size, md5Checksum, shortcutDetails";
 
+function parseByteSize(raw) {
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 🔁 Retry wrapper: every Drive API call goes through this so transient
@@ -141,7 +147,7 @@ async function getFolder(folderId, currentPath = "") {
           mimeType: meta.data.mimeType,
           createdTime: meta.data.createdTime,
           modifiedTime: meta.data.modifiedTime,
-          size: meta.data.size ?? null,
+          size: parseByteSize(meta.data.size),
           md5Checksum: meta.data.md5Checksum ?? null,
           path: currentPath,
         });
@@ -175,7 +181,7 @@ async function getFolder(folderId, currentPath = "") {
         mimeType: file.mimeType,
         createdTime: file.createdTime,
         modifiedTime: file.modifiedTime,
-        size: file.size ?? null,
+        size: parseByteSize(file.size),
         md5Checksum: file.md5Checksum ?? null,
         path: currentPath,
       });
@@ -254,7 +260,7 @@ const CLASS_FOLDER_TO_SLUG = {
           mimeType: node.mimeType,
           createdTime: node.createdTime,
           modifiedTime: node.modifiedTime,
-          size: node.size,
+          size: parseByteSize(node.size),
           md5Checksum: node.md5Checksum ?? null,
         });
       }

@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowUpRight, BookOpen, ChevronDown, ChevronUp, File, FileIm
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { classes, findSubjectMeta, getSiteOrigin, subjectMatchesStream } from '@/lib/lambda-prep';
 import { useI18n } from '@/lib/i18n';
+import { cancelPdfHoverPrefetch, schedulePdfHoverPrefetch } from '@/lib/pdf-hover-prefetch';
 import { useGoBack } from '@/hooks/use-go-back';
 import { useAdvancedFileSearch } from '@/hooks/use-advanced-file-search';
 import {
@@ -80,8 +81,25 @@ function FileCard({ item, onClick }: { item: ResourceItem; onClick: () => void }
   const kind = getFileKind(item.name);
   const meta = FILE_KIND_META[kind];
   const Icon = meta.icon;
+  const isPdf = kind === 'pdf';
+  const sizeBytes = item.size == null ? null : Number(item.size);
   return (
-    <button type="button" className={`resource-file-card tone-${meta.tone}`} onClick={onClick}>
+    <button
+      type="button"
+      className={`resource-file-card tone-${meta.tone}`}
+      onClick={onClick}
+      onMouseEnter={
+        isPdf
+          ? () =>
+              schedulePdfHoverPrefetch({
+                fileId: item.id,
+                md5Checksum: item.md5Checksum,
+                sizeBytes,
+              })
+          : undefined
+      }
+      onMouseLeave={isPdf ? () => cancelPdfHoverPrefetch(item.id) : undefined}
+    >
       <FileRatingBadge fileId={item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
       <span className="resource-file-name">{item.name}</span>
@@ -111,8 +129,24 @@ function SearchFileCard({
   const metaParts = [meta.label, entry.primaryYear, sizeLabel].filter(Boolean) as string[];
   const contextTrail = entry.folderTrail || (entry.displayGroup !== "Editor's Choice" ? entry.displayGroup : "Editor's Choice");
 
+  const isPdf = entry.fileKind === 'pdf';
   return (
-    <button type="button" className={`resource-file-card tone-${meta.tone}`} onClick={onClick}>
+    <button
+      type="button"
+      className={`resource-file-card tone-${meta.tone}`}
+      onClick={onClick}
+      onMouseEnter={
+        isPdf
+          ? () =>
+              schedulePdfHoverPrefetch({
+                fileId: entry.item.id,
+                md5Checksum: entry.item.md5Checksum,
+                sizeBytes: entry.sizeBytes,
+              })
+          : undefined
+      }
+      onMouseLeave={isPdf ? () => cancelPdfHoverPrefetch(entry.item.id) : undefined}
+    >
       <FileRatingBadge fileId={entry.item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
       <span className="resource-file-name">
@@ -157,11 +191,23 @@ function HitFileCard({
   const subjectLabel = entry.subject ?? MISC_LABEL;
   const locationParts = [classLabel, subjectLabel, entry.folderTrail || undefined].filter(Boolean) as string[];
 
+  const isPdf = entry.fileKind === 'pdf';
   return (
     <Link
       to={sourcePath}
       search={{ class: entry.classSlug, subject: subjectLabel, file: entry.item.id, stream }}
       className={`resource-file-card tone-${meta.tone}`}
+      onMouseEnter={
+        isPdf
+          ? () =>
+              schedulePdfHoverPrefetch({
+                fileId: entry.item.id,
+                md5Checksum: entry.item.md5Checksum,
+                sizeBytes: entry.sizeBytes,
+              })
+          : undefined
+      }
+      onMouseLeave={isPdf ? () => cancelPdfHoverPrefetch(entry.item.id) : undefined}
     >
       <FileRatingBadge fileId={entry.item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>

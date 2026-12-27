@@ -34,9 +34,17 @@ export type FileLocation = {
   subject: string | null;
   /** Which collection the file came from; null when the id is unknown. */
   source: "cisce" | "community" | null;
+  /** File byte length (when present in the crawl JSON) for O(1) 2 MB block slicing. */
+  size?: number | null | undefined;
   /** Drive content hash (when present in the crawl JSON) for immutable edge caching. */
   md5Checksum?: string | null | undefined;
 };
+
+function parsePositiveByteSize(raw: string | number | null | undefined): number | null {
+  if (raw == null || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+}
 
 let indexPromise: Promise<Map<string, FileLocation>> | null = null;
 
@@ -59,11 +67,21 @@ async function buildIndex(): Promise<Map<string, FileLocation>> {
         if (!entry) continue;
         const location = { classLabel: label, classSlug: cls.slug, subject, source };
         for (const item of entry.items) {
-          index.set(item.id, { name: item.name, md5Checksum: item.md5Checksum ?? null, ...location });
+          index.set(item.id, {
+            name: item.name,
+            size: parsePositiveByteSize(item.size),
+            md5Checksum: item.md5Checksum ?? null,
+            ...location,
+          });
         }
         for (const folder of entry.editorFolders ?? []) {
           for (const item of flattenFolderFiles(folder)) {
-            index.set(item.id, { name: item.name, md5Checksum: item.md5Checksum ?? null, ...location });
+            index.set(item.id, {
+              name: item.name,
+              size: parsePositiveByteSize(item.size),
+              md5Checksum: item.md5Checksum ?? null,
+              ...location,
+            });
           }
         }
       }
@@ -72,6 +90,7 @@ async function buildIndex(): Promise<Map<string, FileLocation>> {
         for (const item of misc) {
           index.set(item.id, {
             name: item.name,
+            size: parsePositiveByteSize(item.size),
             md5Checksum: item.md5Checksum ?? null,
             classLabel: label,
             classSlug: cls.slug,

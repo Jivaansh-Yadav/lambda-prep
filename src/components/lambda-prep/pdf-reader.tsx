@@ -68,6 +68,7 @@ import {
   type PdfSpreadMode,
 } from "@/lib/pdf-session";
 import { exportAnnotatedPdf } from "@/lib/pdf-export";
+import { schedulePdfCacheHousekeeping } from "@/lib/pdf-cache-api";
 import {
   DEFAULT_PDF_CHUNK_SIZE,
   PdfRangeHttpError,
@@ -75,6 +76,7 @@ import {
   classifyPageNavigation,
   openChunkedPdfSession,
   type ChunkedPdfSession,
+  type PdfCacheSource,
 } from "@/lib/pdf-range-transport";
 
 interface PdfReaderProps {
@@ -201,6 +203,7 @@ export function PdfReader({
   // Toolbar visibility (auto-hides on scroll down only in fullscreen mode).
   const [toolbarHidden, setToolbarHidden] = useState(false);
   const [isEdgeCached, setIsEdgeCached] = useState(false);
+  const [cacheSource, setCacheSource] = useState<PdfCacheSource | null>(null);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
@@ -296,6 +299,7 @@ export function PdfReader({
 
   useEffect(() => {
     setLayoutPrefs(loadPdfLayoutPrefs());
+    schedulePdfCacheHousekeeping();
   }, []);
 
   useEffect(() => {
@@ -526,10 +530,14 @@ export function PdfReader({
 
         chunkSession = await openChunkedPdfSession({
           url: inlineSrc,
+          fileId,
+          md5Checksum,
           knownTotalBytes: fileSizeBytes,
           signal: abortController.signal,
           onProgress: (snap) => {
-            if (cancelled || docReady) return;
+            if (cancelled) return;
+            setCacheSource(snap.cacheSource);
+            if (docReady) return;
             chunkPhaseStarted = true;
             window.clearTimeout(earlyStreamTimer);
             const pct =
@@ -566,6 +574,7 @@ export function PdfReader({
         chunkSessionRef.current = chunkSession;
         lastModePageRef.current = 1;
         setIsEdgeCached(chunkSession.isEdgeCached);
+        setCacheSource(chunkSession.cacheSource);
 
         if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
           setLoadingPhase("rendering");
@@ -2196,6 +2205,20 @@ export function PdfReader({
           </div>
         )}
       </div>
+      {cacheSource && status !== "error" && (
+        <div
+          className="pdf-cache-status-note"
+          data-testid="pdf-cache-status-note"
+          data-cache-source={cacheSource}
+          aria-live="polite"
+        >
+          {cacheSource === "browser"
+            ? "Loaded from device"
+            : cacheSource === "hit"
+              ? "Instant edge cache"
+              : "Loading from Drive — caching for nearby students"}
+        </div>
+      )}
     </div>
   );
 }

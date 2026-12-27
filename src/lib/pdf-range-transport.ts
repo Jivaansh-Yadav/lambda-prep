@@ -1,10 +1,14 @@
 import type { PDFDataRangeTransport } from "pdfjs-dist";
+import { readCachedPdfChunk, writeCachedPdfChunk } from "./pdf-cache-api";
 
 /** Default initial/jump byte-range cutoff (512 KiB) for fast direct-from-Drive opens & seeks. */
 export const DEFAULT_PDF_CHUNK_SIZE = 512 * 1024;
 
 /** Cap simultaneous byte-range fetches so large flat-page-tree PDFs do not flood browser/Drive sockets. */
 export const MAX_CONCURRENT_RANGE_FETCHES = 8;
+
+/** Cap automatic background prefetch to 3 chunks (~20 MB: 4 + 8 + 8 MiB) ahead of active reading. */
+export const MAX_AUTO_PREFETCH_CHUNKS = 3;
 
 const KiB = 1024;
 const MiB = 1024 * 1024;
@@ -136,6 +140,8 @@ export interface ParsedContentRange {
   total: number;
 }
 
+export type PdfCacheSource = "browser" | "hit" | "miss";
+
 export interface ChunkProgressSnapshot {
   chunksLoaded: number;
   bytesLoaded: number;
@@ -145,6 +151,7 @@ export interface ChunkProgressSnapshot {
   lastChunkBytes: number;
   targetChunkBytes: number;
   isEdgeCached: boolean;
+  cacheSource: PdfCacheSource;
 }
 
 export class PdfRangeHttpError extends Error {
@@ -193,6 +200,9 @@ export function formatCompactBytes(bytes: number): string {
 
 export interface ChunkedPdfFetcherOptions {
   url: string;
+  /** Optional Drive fileId + md5Checksum used as the persistent browser Cache API key. */
+  fileId?: string | undefined;
+  md5Checksum?: string | null | undefined;
   chunkSize?: number | undefined;
   knownTotalBytes?: number | null | undefined;
   fetchImpl?: typeof fetch | undefined;
@@ -205,8 +215,10 @@ export interface ChunkedPdfSession {
   totalBytes: number;
   initialData: Uint8Array;
   progressiveDone: boolean;
-  /** True when the response came from Cloudflare Edge Cache (`X-Lambda-Cache: HIT`). */
+  /** True when served from Cloudflare Edge Cache (`HIT`) or Browser Cache API (`browser`). */
   isEdgeCached: boolean;
+  /** Exact cache origin of the initial chunk (`browser`, `hit`, or `miss`). */
+  cacheSource: PdfCacheSource;
   /** Adaptive profile chosen for this PDF's byte size. */
   profile: AdaptiveChunkProfile;
   /** Recommended PDF.js `rangeChunkSize` (512 KiB cutoff on jumps / Drive cold opens). */
@@ -217,7 +229,8 @@ export interface ChunkedPdfSession {
   setNavigationMode: (mode: PdfChunkMode, page?: number) => void;
   /**
    * Starts a single-lane background prefetcher ramping `4 MiB -> 8 MiB` forward
-   * from the end of the initial cover chunk (yields cleanly on page jumps/abort).
+   * up to `MAX_AUTO_PREFETCH_CHUNKS` (~20 MB), pausing automatically if the tab
+   * is hidden or the user jumps away.
    */
   startBackgroundPrefetch: () => void;
   fetchRange: (begin: number, end: number) => Promise<Uint8Array>;
@@ -236,6 +249,8 @@ export interface ChunkedPdfSession {
  */
 export async function openChunkedPdfSession({
   url,
+  fileId,
+  md5Checksum,
   chunkSize,
   knownTotalBytes,
   fetchImpl = fetch,
@@ -248,6 +263,7 @@ export async function openChunkedPdfSession({
     chunkSize && chunkSize > 0
       ? Math.max(64 * KiB, Math.floor(chunkSize))
       : initialProfile.coverChunkBytes;
+  const canUseBrowserCache = Boolean(fileId && fileId.trim().length > 0);
 
   const controller = new AbortController();
 
@@ -334,29 +350,56 @@ export async function openChunkedPdfSession({
       throw lastError instanceof Error ? lastError : new Error("Byte-range fetch failed");
     });
 
-  // Initial cover chunk request: fetches bytes 0..(initialCoverChunk - 1) and discovers exact total length + CF cache status.
+  // Initial cover chunk request: check browser Cache API first (0 network calls on revisit!).
   const firstEndInclusive =
     knownTotalBytes && knownTotalBytes > 0
       ? Math.min(knownTotalBytes - 1, initialCoverChunk - 1)
       : initialCoverChunk - 1;
 
-  const firstRes = await fetchWithRetry(0, firstEndInclusive);
-  const firstBytes = new Uint8Array(await firstRes.arrayBuffer());
-  const isEdgeCached = firstRes.headers.get("x-lambda-cache")?.toUpperCase() === "HIT";
+  let firstBytes: Uint8Array | null = null;
+  let totalBytes = 0;
+  let progressiveDone = false;
+  let isEdgeCached = false;
+  let cacheSource: PdfCacheSource = "miss";
 
-  let totalBytes: number;
-  let progressiveDone: boolean;
+  if (canUseBrowserCache && fileId) {
+    const browserHit = await readCachedPdfChunk(fileId, md5Checksum, 0, firstEndInclusive);
+    if (browserHit) {
+      firstBytes = browserHit;
+      totalBytes =
+        knownTotalBytes && knownTotalBytes > 0 ? knownTotalBytes : browserHit.byteLength;
+      progressiveDone = browserHit.byteLength >= totalBytes;
+      isEdgeCached = true;
+      cacheSource = "browser";
+    }
+  }
 
-  if (firstRes.status === 206) {
-    const parsedRange = parseContentRangeHeader(firstRes.headers.get("content-range"));
-    totalBytes =
-      parsedRange?.total ??
-      (knownTotalBytes && knownTotalBytes > 0 ? knownTotalBytes : firstBytes.byteLength);
-    progressiveDone = firstBytes.byteLength >= totalBytes;
-  } else {
-    // Small file or upstream ignored Range and returned the full 200 payload.
-    totalBytes = firstBytes.byteLength;
-    progressiveDone = true;
+  if (!firstBytes) {
+    const firstRes = await fetchWithRetry(0, firstEndInclusive);
+    firstBytes = new Uint8Array(await firstRes.arrayBuffer());
+    const hitHeader = firstRes.headers.get("x-lambda-cache")?.toUpperCase() === "HIT";
+    isEdgeCached = hitHeader;
+    cacheSource = hitHeader ? "hit" : "miss";
+
+    if (firstRes.status === 206) {
+      const parsedRange = parseContentRangeHeader(firstRes.headers.get("content-range"));
+      totalBytes =
+        parsedRange?.total ??
+        (knownTotalBytes && knownTotalBytes > 0 ? knownTotalBytes : firstBytes.byteLength);
+      progressiveDone = firstBytes.byteLength >= totalBytes;
+    } else {
+      // Small file or upstream ignored Range and returned the full 200 payload.
+      totalBytes = firstBytes.byteLength;
+      progressiveDone = true;
+    }
+
+    // Store initial chunk in Browser Cache API asynchronously (never blocks first paint).
+    if (canUseBrowserCache && fileId && firstBytes.byteLength > 0) {
+      const storedEnd = firstBytes.byteLength - 1;
+      void writeCachedPdfChunk(fileId, md5Checksum, 0, storedEnd, firstBytes, {
+        "X-Lambda-Cache": hitHeader ? "HIT" : "MISS",
+      });
+    }
   }
 
   // Refine profile using the authoritative totalBytes returned by Content-Range.
@@ -368,7 +411,7 @@ export async function openChunkedPdfSession({
         ? profile.sequentialChunkBytes
         : profile.jumpChunkBytes;
 
-  // When served straight from Cloudflare Edge Cache, switch immediately to large whole-chunk sequential mode.
+  // When served straight from Cloudflare Edge Cache or Browser Cache API, switch immediately to large chunk mode.
   if (isEdgeCached && !progressiveDone) {
     currentMode = "sequential";
     sequentialStreak = 1;
@@ -390,6 +433,7 @@ export async function openChunkedPdfSession({
     lastChunkBytes: firstBytes.byteLength,
     targetChunkBytes: isEdgeCached ? profile.sequentialChunkBytes : initialCoverChunk,
     isEdgeCached,
+    cacheSource,
   });
 
   const setNavigationMode = (nextMode: PdfChunkMode, page?: number) => {
@@ -459,7 +503,19 @@ export async function openChunkedPdfSession({
           lastChunkBytes: storedWindow.byteLength,
           targetChunkBytes: targetBytes,
           isEdgeCached,
+          cacheSource,
         });
+
+        // Persist exact chunk into Browser Cache API asynchronously (non-blocking).
+        if (canUseBrowserCache && fileId && storedWindow.byteLength === expectedFetchLen) {
+          void writeCachedPdfChunk(
+            fileId,
+            md5Checksum,
+            fetchBegin,
+            fetchBegin + storedWindow.byteLength - 1,
+            storedWindow,
+          );
+        }
 
         return storedWindow;
       } catch (err) {
@@ -488,6 +544,15 @@ export async function openChunkedPdfSession({
       return cached;
     }
 
+    // Check Browser Cache API before touching the network (0 repeat invocations on revisit!).
+    if (canUseBrowserCache && fileId) {
+      const browserChunk = await readCachedPdfChunk(fileId, md5Checksum, cappedBegin, cappedEnd - 1);
+      if (browserChunk) {
+        cachedRanges.push({ start: cappedBegin, end: cappedEnd, data: browserChunk });
+        return browserChunk;
+      }
+    }
+
     // Check if any active in-flight window already covers [cappedBegin, cappedEnd).
     for (const [key, promise] of inFlight) {
       const sep = key.indexOf(":");
@@ -511,45 +576,78 @@ export async function openChunkedPdfSession({
     });
 
     const windowData = await fetchWindowExact(fetchBegin, fetchEnd, targetBytes, currentMode);
-    return windowData.subarray(0, Math.min(cappedEnd - cappedBegin, windowData.byteLength));
+    const slice = windowData.subarray(0, Math.min(cappedEnd - cappedBegin, windowData.byteLength));
+    // Also persist exact PDF.js requested slice key so reopening hits Browser Cache API with 0 network calls.
+    if (canUseBrowserCache && fileId && (fetchBegin !== cappedBegin || fetchEnd !== cappedEnd)) {
+      if (slice.byteLength === cappedEnd - cappedBegin) {
+        void writeCachedPdfChunk(fileId, md5Checksum, cappedBegin, cappedEnd - 1, slice);
+      }
+    }
+    return slice;
   };
 
   const getMode = (): PdfChunkMode => currentMode;
+  const isTabHidden = (): boolean =>
+    typeof document !== "undefined" && document.hidden === true;
 
-  // Gentle single-lane background prefetcher: pulls 4 MiB first, then 8 MiB chunks forward.
-  // Yields immediately if the user jumps or aborts so interactive jumps stay snappy.
+  let bgRunning = false;
+  let bgCursor = firstBytes.byteLength;
+  let bgStep = 0;
+
+  // Safeguard: stop background prefetch when tab is hidden, and cap automatic
+  // prefetching to MAX_AUTO_PREFETCH_CHUNKS (3 chunks ≈ 20 MB: 4 + 8 + 8 MiB)
+  // so idle tabs never drain Cloudflare Function quota.
+  const runBackgroundLoop = async (): Promise<void> => {
+    if (bgRunning || progressiveDone || controller.signal.aborted) return;
+    if (getMode() === "jump" || isTabHidden()) return;
+    if (bgStep >= MAX_AUTO_PREFETCH_CHUNKS || bgCursor >= totalBytes) return;
+    bgRunning = true;
+    try {
+      while (
+        bgCursor < totalBytes &&
+        bgStep < MAX_AUTO_PREFETCH_CHUNKS &&
+        !controller.signal.aborted
+      ) {
+        if (getMode() === "jump" || isTabHidden()) {
+          break;
+        }
+        const chunkLen =
+          bgStep === 0 ? profile.sequentialChunkBytes : profile.maxSequentialChunkBytes;
+        const nextEnd = Math.min(totalBytes, bgCursor + chunkLen);
+        if (!isRangeCovered(bgCursor, nextEnd)) {
+          try {
+            await fetchWindowExact(bgCursor, nextEnd, chunkLen, "sequential");
+          } catch {
+            break;
+          }
+        }
+        bgCursor = nextEnd;
+        bgStep += 1;
+      }
+    } finally {
+      bgRunning = false;
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (!isTabHidden() && backgroundStarted && bgStep < MAX_AUTO_PREFETCH_CHUNKS) {
+      void runBackgroundLoop();
+    }
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
   const startBackgroundPrefetch = () => {
     if (backgroundStarted || progressiveDone || controller.signal.aborted) return;
     if (getMode() === "jump") return;
     backgroundStarted = true;
     currentMode = "sequential";
-
-    void (async () => {
-      let cursor = firstBytes.byteLength;
-      let bgStep = 0;
-      while (cursor < totalBytes && !controller.signal.aborted) {
-        if (getMode() === "jump") {
-          break;
-        }
-        const chunkLen =
-          bgStep === 0 ? profile.sequentialChunkBytes : profile.maxSequentialChunkBytes;
-        const nextEnd = Math.min(totalBytes, cursor + chunkLen);
-        if (!isRangeCovered(cursor, nextEnd)) {
-          try {
-            await fetchWindowExact(cursor, nextEnd, chunkLen, "sequential");
-          } catch {
-            // Stop background warmup cleanly on network failure or abort.
-            break;
-          }
-        }
-        cursor = nextEnd;
-        bgStep += 1;
-      }
-    })();
+    void runBackgroundLoop();
   };
 
-  // If served from Cloudflare Edge Cache, warm the first 4 MiB -> 8 MiB chunks immediately
-  // without waiting for a low-DPI cover preview pass.
+  // If served from Cloudflare Edge Cache or Browser Cache API, warm up to ~20 MB (4 + 8 + 8 MiB)
+  // immediately without waiting for a low-DPI cover preview pass.
   if (isEdgeCached && !progressiveDone) {
     startBackgroundPrefetch();
   }
@@ -559,6 +657,7 @@ export async function openChunkedPdfSession({
     initialData: firstBytes,
     progressiveDone,
     isEdgeCached,
+    cacheSource,
     profile,
     rangeChunkSize,
     getMode: () => currentMode,
@@ -567,6 +666,9 @@ export async function openChunkedPdfSession({
     fetchRange,
     abort: () => {
       signal?.removeEventListener("abort", onOuterAbort);
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       controller.abort();
     },
   };
@@ -587,7 +689,7 @@ export function buildPdfDataRangeTransport(
       void session
         .fetchRange(begin, end)
         .then((chunk) => {
-          this.onDataRange(begin, chunk);
+          this.onDataRange(begin, chunk.slice());
         })
         .catch(() => {
           // Error already propagated via session `onError` handler.
@@ -601,7 +703,7 @@ export function buildPdfDataRangeTransport(
 
   return new ChunkedRangeTransport(
     session.totalBytes,
-    session.initialData,
+    session.initialData.slice(),
     session.progressiveDone,
     filename ?? undefined,
   );

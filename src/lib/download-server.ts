@@ -50,8 +50,104 @@ export function buildPdfCacheControlHeader(
 const STORED_FILENAME_HEADER = "X-Lambda-Prep-Filename";
 const STORED_CONTENT_RANGE_HEADER = "X-Lambda-Prep-Content-Range";
 
+/** Fixed aligned Cloudflare Edge Cache block size (2 MiB = 2,097,152 bytes). */
+export const EDGE_BLOCK_BYTES = 2 * 1024 * 1024;
+
+/** Default initial inline byte range end (first 512 KiB: bytes 0–524287). */
+export const DEFAULT_INLINE_RANGE_END = 512 * 1024 - 1;
+
 /** Maximum individual byte-range chunk size stored in Cloudflare Edge Cache (16 MiB). */
 export const MAX_EDGE_CHUNK_CACHE_BYTES = 16 * 1024 * 1024;
+
+/** Per-isolate in-flight deduplication map (thundering herd protection for 2 MB blocks). */
+const inFlightBlocks = new Map<string, Promise<ArrayBuffer>>();
+
+export interface ParsedByteRangeResult {
+  ok: true;
+  start: number;
+  end: number;
+}
+
+export interface InvalidByteRangeResult {
+  ok: false;
+}
+
+/**
+ * Strictly parses an HTTP `Range` header against a known `totalSize`.
+ * Returns `{ ok: false }` for malformed, inverted, or out-of-bounds ranges
+ * so callers respond with HTTP `416 Range Not Satisfiable`.
+ * Clamps `end` strictly to `totalSize - 1`.
+ */
+export function parseByteRangeHeader(
+  rangeHeader: string | null,
+  totalSize: number,
+  defaultEndInclusive: number = DEFAULT_INLINE_RANGE_END,
+): ParsedByteRangeResult | InvalidByteRangeResult {
+  if (!Number.isFinite(totalSize) || totalSize <= 0) {
+    return { ok: false };
+  }
+  const maxByte = totalSize - 1;
+  if (!rangeHeader) {
+    return {
+      ok: true,
+      start: 0,
+      end: Math.min(defaultEndInclusive, maxByte),
+    };
+  }
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return { ok: false };
+  const rawStart = match[1]!;
+  const rawEnd = match[2]!;
+  if (!rawStart && !rawEnd) return { ok: false };
+
+  let start: number;
+  let end: number;
+
+  if (!rawStart && rawEnd) {
+    // Suffix byte range: bytes=-N (last N bytes)
+    const suffix = Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) return { ok: false };
+    start = Math.max(0, totalSize - suffix);
+    end = maxByte;
+  } else {
+    start = Number.parseInt(rawStart, 10);
+    end = rawEnd ? Number.parseInt(rawEnd, 10) : maxByte;
+  }
+
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    end < 0 ||
+    start >= totalSize ||
+    start > end
+  ) {
+    return { ok: false };
+  }
+
+  return {
+    ok: true,
+    start,
+    end: Math.min(end, maxByte),
+  };
+}
+
+/**
+ * Builds the synthetic Cloudflare Edge Cache key URL for a fixed 2 MB aligned
+ * block uniquely keyed per `(fileId, md5Checksum | 'nomd5', blockIndex)`.
+ */
+export function buildCanonicalPdfBlockCacheUrl(
+  origin: string,
+  fileId: string,
+  version: string | null | undefined,
+  blockIndex: number,
+): string {
+  const url = new URL("/api/resources/download", origin);
+  url.searchParams.set("id", fileId.trim());
+  url.searchParams.set("v", normalizeMd5Checksum(version) ?? "nomd5");
+  url.searchParams.set("block", String(Math.max(0, Math.floor(blockIndex))));
+  return url.toString();
+}
 
 function readRequestIp(request: Request): string {
   const cfIp = request.headers.get("cf-connecting-ip");
@@ -281,6 +377,10 @@ export async function handleResourceDownload(
   const catalogMeta = await resolveFileMetadata(rawId);
   const catalogVersion = normalizeMd5Checksum(catalogMeta?.md5Checksum);
   const canonicalVersion = catalogVersion ?? requestedVersion;
+  const catalogSizeBytes =
+    catalogMeta?.size && Number.isFinite(catalogMeta.size) && catalogMeta.size > 0
+      ? Math.trunc(catalogMeta.size)
+      : null;
   const fallbackFilename = sanitizeDownloadFilename(catalogMeta?.name ?? "resource.pdf");
 
   const cache = getEdgeCache();
@@ -336,6 +436,7 @@ export async function handleResourceDownload(
 
   let resolvedFilename = fallbackFilename;
   let effectiveVersion = canonicalVersion;
+  let knownTotalSize = catalogSizeBytes;
 
   // Authorize every file ID: cataloged entries are already allowlisted;
   // live/unindexed items uploaded between weekly crawls must prove membership
@@ -353,9 +454,300 @@ export async function handleResourceDownload(
       if (!effectiveVersion) {
         effectiveVersion = normalizeMd5Checksum(membership.entry.md5Checksum);
       }
+      if (!knownTotalSize && membership.entry.size != null) {
+        const parsed = Number(membership.entry.size);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          knownTotalSize = Math.trunc(parsed);
+        }
+      }
     } catch (err) {
       console.error("Drive folder membership check failed:", err);
       return new Response("Unable to verify resource access right now.", {
+        status: 502,
+        headers: { "cache-control": "no-store" },
+      });
+    }
+  }
+
+  // Helper to fetch one exact 2 MB aligned block from Drive (never caches error/truncated payloads).
+  const fetchUpstreamRange = async (
+    blockRangeHeader: string,
+    method: "GET" | "HEAD" = "GET",
+  ): Promise<{ upstream: Response | null; quotaHit: boolean }> => {
+    let upstream: Response | null = null;
+    let quotaHit = false;
+
+    if (config) {
+      const authedUpstream = await streamDriveFileReadOnly(config, rawId, method, blockRangeHeader);
+      if (authedUpstream.ok || authedUpstream.status === 206 || authedUpstream.status === 416) {
+        upstream = authedUpstream;
+      } else {
+        const errText =
+          method === "GET" ? (await authedUpstream.text().catch(() => "")).slice(0, 500) : "";
+        if (isDriveQuotaError(authedUpstream.status, errText)) {
+          quotaHit = true;
+        } else if (!catalogMeta) {
+          upstream = authedUpstream;
+        }
+      }
+    }
+    if (!quotaHit && !upstream && catalogMeta) {
+      upstream = await fetchPublicDriveStream(rawId, method, resolvedFilename, blockRangeHeader);
+    }
+    return { upstream, quotaHit };
+  };
+
+  // Fixed 2 MB aligned block caching path for inline PDF viewing & all Range requests
+  // whenever total file size is known in O(1) from the catalog (or Drive metadata).
+  const useAlignedBlocks =
+    request.method === "GET" &&
+    knownTotalSize !== null &&
+    knownTotalSize > 0 &&
+    (rangeHeader !== null || mode === "inline");
+
+  if (useAlignedBlocks && knownTotalSize !== null) {
+    const parsed = parseByteRangeHeader(rangeHeader, knownTotalSize, DEFAULT_INLINE_RANGE_END);
+    if (!parsed.ok) {
+      return new Response("Range not satisfiable", {
+        status: 416,
+        headers: {
+          "Content-Range": `bytes */${knownTotalSize}`,
+          "cache-control": "no-store",
+        },
+      });
+    }
+
+    const reqStart = parsed.start;
+    const reqEnd = parsed.end;
+    const startBlock = Math.floor(reqStart / EDGE_BLOCK_BYTES);
+    const endBlock = Math.floor(reqEnd / EDGE_BLOCK_BYTES);
+    const blockCacheControl = buildPdfCacheControlHeader(effectiveVersion, 200);
+    const blockEtag = effectiveVersion ? `"${effectiveVersion}"` : undefined;
+    const contentType = inferDownloadContentType(resolvedFilename, "application/pdf");
+
+    const fetchOrGetBlock = async (
+      blockIndex: number,
+      awaitCachePut = false,
+    ): Promise<{ data: ArrayBuffer; hit: boolean; errorStatus?: number }> => {
+      const blockStart = blockIndex * EDGE_BLOCK_BYTES;
+      const blockEnd = Math.min(blockStart + EDGE_BLOCK_BYTES - 1, knownTotalSize - 1);
+      const expectedLen = blockEnd - blockStart + 1;
+      const blockKeyUrl = buildCanonicalPdfBlockCacheUrl(
+        url.origin,
+        rawId,
+        effectiveVersion,
+        blockIndex,
+      );
+      const blockCacheReq = new Request(blockKeyUrl, { method: "GET" });
+
+      // 1) Check Cloudflare Edge Cache first (recovering silently from any corrupt/truncated entry).
+      if (cache) {
+        try {
+          const cachedBlock = await cache.match(blockCacheReq);
+          if (cachedBlock) {
+            const cachedBuf = await cachedBlock.arrayBuffer();
+            if (cachedBuf.byteLength === expectedLen) {
+              return { data: cachedBuf, hit: true };
+            }
+            const deletable = cache as EdgeCacheLike & {
+              delete?: (req: Request | string) => Promise<boolean>;
+            };
+            await deletable.delete?.(blockCacheReq)?.catch(() => {});
+          }
+        } catch {
+          // Fall through cleanly to Drive origin.
+        }
+      }
+
+      // 2) Thundering herd deduplication within the same isolate.
+      const existingInFlight = inFlightBlocks.get(blockKeyUrl);
+      if (existingInFlight) {
+        const sharedBuf = await existingInFlight;
+        return { data: sharedBuf, hit: false };
+      }
+
+      const work = (async (): Promise<ArrayBuffer> => {
+        const { upstream, quotaHit } = await fetchUpstreamRange(
+          `bytes=${blockStart}-${blockEnd}`,
+          "GET",
+        );
+        if (quotaHit) {
+          throw { status: 503 };
+        }
+        if (!upstream) {
+          throw { status: 502 };
+        }
+        if (upstream.status === 404) {
+          throw { status: 404 };
+        }
+        if (upstream.status === 416) {
+          throw { status: 416 };
+        }
+        const okFullSmallFile =
+          upstream.status === 200 && blockStart === 0 && knownTotalSize <= EDGE_BLOCK_BYTES;
+        if (upstream.status !== 206 && !okFullSmallFile) {
+          const errText = (await upstream.text().catch(() => "")).slice(0, 500);
+          if (isDriveQuotaError(upstream.status, errText)) {
+            throw { status: 503 };
+          }
+          throw { status: upstream.status >= 400 ? upstream.status : 502 };
+        }
+        if (isDriveHtmlInterstitial(upstream.headers.get("content-type"), resolvedFilename)) {
+          throw { status: 502 };
+        }
+
+        const rawBuf = await upstream.arrayBuffer();
+        const finalBuf =
+          upstream.status === 200 && okFullSmallFile && rawBuf.byteLength >= expectedLen
+            ? rawBuf.slice(0, expectedLen)
+            : rawBuf;
+
+        // Only populate caches.default when exact expected length matches (zero cache poisoning).
+        if (cache && finalBuf.byteLength === expectedLen) {
+          const headers = new Headers({
+            "Content-Type": contentType,
+            "Content-Length": String(expectedLen),
+            "Cache-Control": blockCacheControl,
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+          });
+          if (blockEtag) headers.set("ETag", blockEtag);
+          const putPromise = cache
+            .put(blockCacheReq, new Response(finalBuf.slice(0), { status: 200, headers }))
+            .catch(() => {});
+          if (awaitCachePut) {
+            await putPromise;
+          } else if (ctx?.waitUntil) {
+            ctx.waitUntil(putPromise);
+          }
+        }
+        return finalBuf;
+      })();
+
+      inFlightBlocks.set(blockKeyUrl, work);
+      try {
+        const fetchedBuf = await work;
+        if (fetchedBuf.byteLength !== expectedLen) {
+          return { data: fetchedBuf, hit: false, errorStatus: 502 };
+        }
+        return { data: fetchedBuf, hit: false };
+      } catch (err) {
+        const statusCode =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status: unknown }).status)
+            : 502;
+        return { data: new ArrayBuffer(0), hit: false, errorStatus: statusCode };
+      } finally {
+        inFlightBlocks.delete(blockKeyUrl);
+      }
+    };
+
+    try {
+      const blockResults = await Promise.all(
+        Array.from({ length: endBlock - startBlock + 1 }, (_, idx) =>
+          fetchOrGetBlock(startBlock + idx),
+        ),
+      );
+      const failed = blockResults.find((r) => r.errorStatus !== undefined);
+      if (failed) {
+        if (failed.errorStatus === 404) {
+          return new Response("Resource not found", {
+            status: 404,
+            headers: { "cache-control": "no-store" },
+          });
+        }
+        if (failed.errorStatus === 416) {
+          return new Response("Range not satisfiable", {
+            status: 416,
+            headers: {
+              "Content-Range": `bytes */${knownTotalSize}`,
+              "cache-control": "no-store",
+            },
+          });
+        }
+        if (failed.errorStatus === 503) {
+          return new Response(
+            "This file is temporarily busy on Google Drive. Please try again shortly.",
+            {
+              status: 503,
+              headers: { "retry-after": "60", "cache-control": "no-store" },
+            },
+          );
+        }
+        return new Response("Upstream file download failed", {
+          status: 502,
+          headers: { "cache-control": "no-store" },
+        });
+      }
+
+      // Slice exact requested bytes across single or multiple 2 MB blocks.
+      const totalSliceLen = reqEnd - reqStart + 1;
+      let payload: Uint8Array;
+      if (blockResults.length === 1) {
+        const blockStart = startBlock * EDGE_BLOCK_BYTES;
+        const localStart = reqStart - blockStart;
+        payload = new Uint8Array(blockResults[0]!.data, localStart, totalSliceLen);
+      } else {
+        payload = new Uint8Array(totalSliceLen);
+        let writeOffset = 0;
+        for (let i = 0; i < blockResults.length; i++) {
+          const bIdx = startBlock + i;
+          const bStart = bIdx * EDGE_BLOCK_BYTES;
+          const sliceStart = Math.max(reqStart, bStart) - bStart;
+          const sliceEnd = Math.min(reqEnd + 1, bStart + blockResults[i]!.data.byteLength) - bStart;
+          const piece = new Uint8Array(blockResults[i]!.data, sliceStart, sliceEnd - sliceStart);
+          payload.set(piece, writeOffset);
+          writeOffset += piece.byteLength;
+        }
+      }
+
+      const allBlocksHit = blockResults.every((r) => r.hit);
+
+      // Unlinearized PDF tail prefetch: whenever Block 0 is served, asynchronously warm
+      // the final 2 MB block (xref table) without blocking or throwing on 429/errors.
+      const lastBlockIndex = Math.floor((knownTotalSize - 1) / EDGE_BLOCK_BYTES);
+      if (startBlock === 0 && lastBlockIndex > 0 && cache && ctx?.waitUntil) {
+        try {
+          const tailKeyUrl = buildCanonicalPdfBlockCacheUrl(
+            url.origin,
+            rawId,
+            effectiveVersion,
+            lastBlockIndex,
+          );
+          const tailReq = new Request(tailKeyUrl, { method: "GET" });
+          ctx.waitUntil(
+            (async () => {
+              try {
+                const already = await cache.match(tailReq);
+                if (!already) {
+                  await fetchOrGetBlock(lastBlockIndex, true);
+                }
+              } catch {
+                // Silent failure on background tail prefetch.
+              }
+            })(),
+          );
+        } catch {
+          // Silent failure scheduling background tail prefetch.
+        }
+      }
+
+      const respHeaders = new Headers({
+        "Content-Type": contentType,
+        "Content-Range": `bytes ${reqStart}-${reqEnd}/${knownTotalSize}`,
+        "Content-Length": String(payload.byteLength),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": buildPdfCacheControlHeader(effectiveVersion, 206),
+        "Content-Disposition": buildContentDisposition(resolvedFilename, mode),
+        "X-Content-Type-Options": "nosniff",
+        "X-Lambda-Cache": allBlocksHit ? "HIT" : "MISS",
+      });
+      if (blockEtag) respHeaders.set("ETag", blockEtag);
+
+      return new Response(payload.slice(), { status: 206, headers: respHeaders });
+    } catch (err) {
+      console.error("Aligned block PDF proxy failed:", err);
+      return new Response("Download proxy error", {
         status: 502,
         headers: { "cache-control": "no-store" },
       });
