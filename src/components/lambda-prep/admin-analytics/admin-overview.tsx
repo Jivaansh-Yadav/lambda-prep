@@ -196,6 +196,8 @@ export const AdminOverview = memo(function AdminOverview({
     grandTotal: number | null;
     runNumber?: number | null;
     createdAt?: string | null;
+    md5Percent?: number | null;
+    md5Missing?: number | null;
   } | null;
   onNavigate: (section: OverviewDestination) => void;
 }) {
@@ -400,6 +402,20 @@ export const AdminOverview = memo(function AdminOverview({
               ? `${lastCrawlSummary.grandTotal.toLocaleString()} indexed${lastCrawlSummary.runNumber ? ` · Run #${lastCrawlSummary.runNumber}` : ''}${lastCrawlSummary.createdAt ? ` · ${formatMomentLabel(lastCrawlSummary.createdAt)}` : ''}`
               : 'Open Manage resources to inspect crawl history'}
           </p>
+          {typeof lastCrawlSummary?.md5Percent === 'number' && (
+            <p
+              className={`mt-1 text-[11px] font-medium tabular-nums ${
+                (lastCrawlSummary.md5Missing ?? 0) === 0
+                  ? 'text-[var(--green-ink)]'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {lastCrawlSummary.md5Percent.toFixed(1)}% MD5 checksums
+              {(lastCrawlSummary.md5Missing ?? 0) > 0
+                ? ` · ${lastCrawlSummary.md5Missing!.toLocaleString()} missing`
+                : ' · 100% immutable-ready'}
+            </p>
+          )}
         </button>
 
         <button

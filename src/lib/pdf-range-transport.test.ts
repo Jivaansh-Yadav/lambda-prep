@@ -184,7 +184,7 @@ describe("pdf-range-transport", () => {
     await Promise.all(pending);
   });
 
-  it("adapts chunk sizes to PDF file size with 512 KiB cover/jump and 4 MiB -> 8 MiB sequential ramp", () => {
+  it("adapts chunk sizes to PDF file size with 512 KiB cover, 2 MiB aligned jump, and 4 MiB aligned sequential", () => {
     const small = computeAdaptiveChunkProfile(600 * 1024);
     expect(small.coverChunkBytes).toBe(600 * 1024);
     expect(small.jumpChunkBytes).toBe(256 * 1024);
@@ -192,23 +192,23 @@ describe("pdf-range-transport", () => {
     const medium = computeAdaptiveChunkProfile(5 * 1024 * 1024);
     expect(medium.coverChunkBytes).toBe(512 * 1024);
     expect(medium.sequentialChunkBytes).toBe(4 * 1024 * 1024);
-    expect(medium.maxSequentialChunkBytes).toBe(5 * 1024 * 1024);
-    expect(medium.jumpChunkBytes).toBe(512 * 1024);
+    expect(medium.maxSequentialChunkBytes).toBe(4 * 1024 * 1024);
+    expect(medium.jumpChunkBytes).toBe(2 * 1024 * 1024);
 
     const large = computeAdaptiveChunkProfile(30 * 1024 * 1024);
     expect(large.coverChunkBytes).toBe(512 * 1024);
     expect(large.sequentialChunkBytes).toBe(4 * 1024 * 1024);
-    expect(large.maxSequentialChunkBytes).toBe(8 * 1024 * 1024);
-    expect(large.jumpChunkBytes).toBe(512 * 1024);
+    expect(large.maxSequentialChunkBytes).toBe(4 * 1024 * 1024);
+    expect(large.jumpChunkBytes).toBe(2 * 1024 * 1024);
 
     const huge = computeAdaptiveChunkProfile(70 * 1024 * 1024);
     expect(huge.coverChunkBytes).toBe(512 * 1024);
     expect(huge.sequentialChunkBytes).toBe(4 * 1024 * 1024);
-    expect(huge.maxSequentialChunkBytes).toBe(8 * 1024 * 1024);
-    expect(huge.jumpChunkBytes).toBe(512 * 1024);
+    expect(huge.maxSequentialChunkBytes).toBe(4 * 1024 * 1024);
+    expect(huge.jumpChunkBytes).toBe(2 * 1024 * 1024);
   });
 
-  it("uses 512 KiB cover/jump on Drive MISS, ramps 4 MiB -> 8 MiB sequentially, and skips low-DPI cover mode on edge HIT", async () => {
+  it("uses 512 KiB cold cover, 2 MiB aligned jumps, 4 MiB aligned sequential reads, and finishes Block 0 cleanly on edge HIT", async () => {
     const totalSize = 70 * 1024 * 1024;
     const requestedRanges: string[] = [];
     const makeMockFetch =
@@ -234,20 +234,20 @@ describe("pdf-range-transport", () => {
       fetchImpl: makeMockFetch("MISS"),
     });
     expect(missSession.isEdgeCached).toBe(false);
-    // Cover fetch uses tight 512 KiB for cold Drive opens.
+    // Cover fetch uses tight 512 KiB for fast cold Drive opens.
     expect(missSession.initialData.byteLength).toBe(512 * 1024);
     expect(missSession.rangeChunkSize).toBe(512 * 1024);
     expect(requestedRanges[0]).toBe(`bytes=0-${512 * 1024 - 1}`);
 
-    // Simulate far page jump: stays tightly at requested 512 KiB slice.
+    // Simulate far page jump: snaps tightly to the exact single 2 MiB aligned block covering the request.
     expect(classifyPageNavigation(1, 45)).toBe("jump");
     missSession.setNavigationMode("jump", 45);
-    const jumpSlice = await missSession.fetchRange(30 * 1024 * 1024, 30 * 1024 * 1024 + 512 * 1024);
-    expect(jumpSlice.byteLength).toBe(512 * 1024);
-    expect(requestedRanges[1]).toBe(`bytes=${30 * 1024 * 1024}-${30 * 1024 * 1024 + 512 * 1024 - 1}`);
+    const jumpSlice = await missSession.fetchRange(30 * 1024 * 1024 + 1024, 30 * 1024 * 1024 + 512 * 1024);
+    expect(jumpSlice.byteLength).toBe(512 * 1024 - 1024);
+    expect(requestedRanges[1]).toBe(`bytes=${30 * 1024 * 1024}-${32 * 1024 * 1024 - 1}`);
 
-    // Simulate sequential scroll forward: expands to 4 MiB window while returning requested 512 KiB slice,
-    // and next contiguous 512 KiB read hits RAM cache with zero extra network call!
+    // Simulate sequential scroll forward: snaps to 2 MiB boundary and expands to 4 MiB (2 × 2 MiB blocks),
+    // and next contiguous read hits RAM cache with zero extra network call!
     expect(classifyPageNavigation(45, 46)).toBe("sequential");
     missSession.setNavigationMode("sequential", 46);
     const seq1 = await missSession.fetchRange(32 * 1024 * 1024, 32 * 1024 * 1024 + 512 * 1024);
@@ -258,19 +258,20 @@ describe("pdf-range-transport", () => {
     expect(seq2.byteLength).toBe(512 * 1024);
     expect(requestedRanges.length).toBe(3);
 
-    // After sequential streak builds, chunk expands further up to 8 MiB ceiling.
+    // Sequential stays capped cleanly at 4 MiB aligned (2 × 2 MiB blocks, no 8 MiB waste).
     const win = resolveAdaptiveFetchWindow({
-      begin: 40 * 1024 * 1024,
+      begin: 40 * 1024 * 1024 + 128 * 1024,
       end: 40 * 1024 * 1024 + 512 * 1024,
       totalBytes: totalSize,
       mode: "sequential",
-      sequentialStreak: 2,
+      sequentialStreak: 4,
       profile: missSession.profile,
     });
-    expect(win.fetchEnd - win.fetchBegin).toBe(8 * 1024 * 1024);
+    expect(win.fetchBegin).toBe(40 * 1024 * 1024);
+    expect(win.fetchEnd - win.fetchBegin).toBe(4 * 1024 * 1024);
 
-    // On Cloudflare Edge Cache HIT, session flags isEdgeCached=true, switches immediately to 4 MiB rangeChunkSize,
-    // and kicks off background 4 MiB -> 8 MiB prefetch.
+    // On Cloudflare Edge Cache HIT, switches immediately to 4 MiB aligned mode, finishes Block 0
+    // cleanly at 2 MiB (no straddling!), then prefetches two 4 MiB aligned windows.
     requestedRanges.length = 0;
     const hitSession = await openChunkedPdfSession({
       url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
@@ -281,11 +282,9 @@ describe("pdf-range-transport", () => {
     expect(hitSession.rangeChunkSize).toBe(4 * 1024 * 1024);
     await new Promise((r) => setTimeout(r, 15));
     hitSession.abort();
-    // Request 0: initial 512 KiB probe; Request 1: 4 MiB bg chunk; Request 2+: 8 MiB bg chunks.
     expect(requestedRanges[0]).toBe(`bytes=0-${512 * 1024 - 1}`);
-    expect(requestedRanges[1]).toBe(`bytes=${512 * 1024}-${512 * 1024 + 4 * 1024 * 1024 - 1}`);
-    expect(requestedRanges[2]).toBe(
-      `bytes=${512 * 1024 + 4 * 1024 * 1024}-${512 * 1024 + 12 * 1024 * 1024 - 1}`,
-    );
+    expect(requestedRanges[1]).toBe(`bytes=${512 * 1024}-${2 * 1024 * 1024 - 1}`);
+    expect(requestedRanges[2]).toBe(`bytes=${2 * 1024 * 1024}-${6 * 1024 * 1024 - 1}`);
+    expect(requestedRanges[3]).toBe(`bytes=${6 * 1024 * 1024}-${10 * 1024 * 1024 - 1}`);
   });
 });

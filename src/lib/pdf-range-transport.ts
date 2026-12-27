@@ -1,13 +1,19 @@
 import type { PDFDataRangeTransport } from "pdfjs-dist";
 import { readCachedPdfChunk, writeCachedPdfChunk } from "./pdf-cache-api";
 
-/** Default initial/jump byte-range cutoff (512 KiB) for fast direct-from-Drive opens & seeks. */
+/** Default initial/jump byte-range cutoff (512 KiB) for fast cold Drive cover paint. */
 export const DEFAULT_PDF_CHUNK_SIZE = 512 * 1024;
+
+/** Canonical Cloudflare + Browser Cache API aligned block unit (2 MiB = 2,097,152 bytes). */
+export const ALIGNED_BLOCK_BYTES = 2 * 1024 * 1024;
+
+/** Sequential aligned window (4 MiB = exactly 2 × 2 MiB aligned blocks). */
+export const SEQUENTIAL_BLOCK_BYTES = 4 * 1024 * 1024;
 
 /** Cap simultaneous byte-range fetches so large flat-page-tree PDFs do not flood browser/Drive sockets. */
 export const MAX_CONCURRENT_RANGE_FETCHES = 8;
 
-/** Cap automatic background prefetch to 3 chunks (~20 MB: 4 + 8 + 8 MiB) ahead of active reading. */
+/** Cap automatic background prefetch to 3 aligned chunks (~10 MiB: finish Block 0 + 4 MiB + 4 MiB). */
 export const MAX_AUTO_PREFETCH_CHUNKS = 3;
 
 const KiB = 1024;
@@ -16,27 +22,27 @@ const MiB = 1024 * 1024;
 /**
  * Adaptive chunking mode:
  * - `"cover"`: initial open / Page 1 cover fetch (`512 KiB` when cold from Drive)
- * - `"sequential"`: contiguous scrolling / background prefetch (`4 MiB` -> `8 MiB`)
- * - `"jump"`: random seek / page jump (drops down to aligned `512 KiB` cutoff for fast jump)
+ * - `"sequential"`: contiguous scrolling / background prefetch (`4 MiB` = 2 × 2 MiB aligned blocks)
+ * - `"jump"`: random seek / page jump (`2 MiB` single aligned block — 1:1 with CF Edge Cache)
  */
 export type PdfChunkMode = "cover" | "sequential" | "jump";
 
 export interface AdaptiveChunkProfile {
   /** Initial cover chunk size in bytes. */
   coverChunkBytes: number;
-  /** Baseline sequential/background chunk size in bytes (4 MiB for medium/large PDFs). */
+  /** Baseline sequential/background chunk size in bytes (`4 MiB` aligned). */
   sequentialChunkBytes: number;
-  /** Upper bound for sequential/background ramp-up in bytes (8 MiB for large PDFs). */
+  /** Upper bound for sequential/background chunk size in bytes (`4 MiB` aligned, avoids 8 MiB waste). */
   maxSequentialChunkBytes: number;
-  /** Small targeted chunk size used when jumping to a far page (also PDF.js `rangeChunkSize`). */
+  /** Targeted chunk size used when jumping to a far page (`2 MiB` aligned block). */
   jumpChunkBytes: number;
 }
 
 /**
- * Chooses responsive chunk sizes tailored to the PDF's total byte size:
+ * Chooses aligned 2 MB + 4 MB chunk sizes tailored to the PDF's total byte size:
  * - Small (<= 1 MiB): exact cover (<= 1 MiB), 256 KiB jump
- * - Medium (<= 10 MiB): 512 KiB cover/jump, 4 MiB -> 8 MiB sequential (clamped by file size)
- * - Large/Huge (> 10 MiB): 512 KiB cover/jump, 4 MiB -> 8 MiB sequential/background
+ * - Medium (<= 10 MiB): 512 KiB cover, 2 MiB aligned jump, 4 MiB aligned sequential (capped by file size)
+ * - Large/Huge (> 10 MiB): 512 KiB cover, 2 MiB aligned jump, 4 MiB aligned sequential (2 × 2 MiB)
  */
 export function computeAdaptiveChunkProfile(
   totalBytes: number | null | undefined,
@@ -44,9 +50,9 @@ export function computeAdaptiveChunkProfile(
   if (!totalBytes || !Number.isFinite(totalBytes) || totalBytes <= 0) {
     return {
       coverChunkBytes: 512 * KiB,
-      sequentialChunkBytes: 4 * MiB,
-      maxSequentialChunkBytes: 8 * MiB,
-      jumpChunkBytes: 512 * KiB,
+      sequentialChunkBytes: SEQUENTIAL_BLOCK_BYTES,
+      maxSequentialChunkBytes: SEQUENTIAL_BLOCK_BYTES,
+      jumpChunkBytes: ALIGNED_BLOCK_BYTES,
     };
   }
   if (totalBytes <= 1 * MiB) {
@@ -62,16 +68,16 @@ export function computeAdaptiveChunkProfile(
     const capped = Math.floor(totalBytes);
     return {
       coverChunkBytes: 512 * KiB,
-      sequentialChunkBytes: Math.min(4 * MiB, capped),
-      maxSequentialChunkBytes: Math.min(8 * MiB, capped),
-      jumpChunkBytes: 512 * KiB,
+      sequentialChunkBytes: Math.min(SEQUENTIAL_BLOCK_BYTES, capped),
+      maxSequentialChunkBytes: Math.min(SEQUENTIAL_BLOCK_BYTES, capped),
+      jumpChunkBytes: Math.min(ALIGNED_BLOCK_BYTES, capped),
     };
   }
   return {
     coverChunkBytes: 512 * KiB,
-    sequentialChunkBytes: 4 * MiB,
-    maxSequentialChunkBytes: 8 * MiB,
-    jumpChunkBytes: 512 * KiB,
+    sequentialChunkBytes: SEQUENTIAL_BLOCK_BYTES,
+    maxSequentialChunkBytes: SEQUENTIAL_BLOCK_BYTES,
+    jumpChunkBytes: ALIGNED_BLOCK_BYTES,
   };
 }
 
@@ -81,20 +87,19 @@ export function computeAdaptiveChunkProfile(
  */
 export function getTargetChunkBytes(
   mode: PdfChunkMode,
-  sequentialStreak: number,
+  _sequentialStreak: number,
   profile: AdaptiveChunkProfile,
 ): number {
   if (mode === "cover") return profile.coverChunkBytes;
   if (mode === "jump") return profile.jumpChunkBytes;
-  // Ramp smoothly from 4 MiB -> 8 MiB once sequential scrolling/background warmup continues.
-  if (sequentialStreak >= 2) return profile.maxSequentialChunkBytes;
   return profile.sequentialChunkBytes;
 }
 
 /**
- * Expands or aligns a PDF.js `[begin, end)` range request according to the
- * active adaptive mode, while clamping cleanly within `[0, totalBytes]`.
- * Never shrinks below `[begin, end)` so PDF.js always receives what it asked for.
+ * Aligns a PDF.js `[begin, end)` range request onto Cloudflare's 2 MiB block grid:
+ * - `"jump"`: snaps to the exact `2 MiB` aligned block(s) covering `[begin, end)` (fast TTFB, 1:1 edge hit)
+ * - `"sequential"` / `"cover"`: snaps `fetchBegin` to a `2 MiB` boundary and expands to `4 MiB` (`2 × 2 MiB`)
+ * Never shrinks below `[begin, end)` so PDF.js always receives every requested byte.
  */
 export function resolveAdaptiveFetchWindow(options: {
   begin: number;
@@ -103,13 +108,14 @@ export function resolveAdaptiveFetchWindow(options: {
   mode: PdfChunkMode;
   sequentialStreak: number;
   profile: AdaptiveChunkProfile;
+  alignToBlocks?: boolean;
 }): { fetchBegin: number; fetchEnd: number; targetBytes: number } {
-  const { totalBytes, mode, sequentialStreak, profile } = options;
+  const { totalBytes, mode, sequentialStreak, profile, alignToBlocks = true } = options;
   const rawBegin = Math.max(0, Math.floor(options.begin));
   const requestedEnd = Math.min(totalBytes, Math.floor(options.end));
   const targetBytes = getTargetChunkBytes(mode, sequentialStreak, profile);
 
-  if (mode === "jump") {
+  if (!alignToBlocks) {
     return {
       fetchBegin: rawBegin,
       fetchEnd: requestedEnd,
@@ -117,11 +123,29 @@ export function resolveAdaptiveFetchWindow(options: {
     };
   }
 
-  // On sequential/cover reads, expand forward to the target chunk window (`4 MiB` -> `8 MiB`)
-  // so subsequent nearby reads hit RAM and avoid extra Drive RTTs.
-  const expandedEnd = Math.min(totalBytes, Math.max(requestedEnd, rawBegin + targetBytes));
+  const alignedBegin = Math.floor(rawBegin / ALIGNED_BLOCK_BYTES) * ALIGNED_BLOCK_BYTES;
+  if (mode === "jump") {
+    const alignedEnd = Math.min(
+      totalBytes,
+      Math.ceil(requestedEnd / ALIGNED_BLOCK_BYTES) * ALIGNED_BLOCK_BYTES,
+    );
+    return {
+      fetchBegin: alignedBegin,
+      fetchEnd: Math.max(requestedEnd, alignedEnd),
+      targetBytes,
+    };
+  }
+
+  // On sequential/cover reads, snap to 2 MiB boundary and expand to 4 MiB (2 × 2 MiB blocks).
+  const expandedEnd = Math.min(
+    totalBytes,
+    Math.max(
+      Math.ceil(requestedEnd / ALIGNED_BLOCK_BYTES) * ALIGNED_BLOCK_BYTES,
+      alignedBegin + targetBytes,
+    ),
+  );
   return {
-    fetchBegin: rawBegin,
+    fetchBegin: alignedBegin,
     fetchEnd: expandedEnd,
     targetBytes,
   };
@@ -409,7 +433,7 @@ export async function openChunkedPdfSession({
       ? Math.max(64 * KiB, Math.min(profile.jumpChunkBytes, Math.floor(chunkSize)))
       : isEdgeCached
         ? profile.sequentialChunkBytes
-        : profile.jumpChunkBytes;
+        : profile.coverChunkBytes;
 
   // When served straight from Cloudflare Edge Cache or Browser Cache API, switch immediately to large chunk mode.
   if (isEdgeCached && !progressiveDone) {
@@ -506,15 +530,33 @@ export async function openChunkedPdfSession({
           cacheSource,
         });
 
-        // Persist exact chunk into Browser Cache API asynchronously (non-blocking).
+        // Persist ONLY canonical 2 MiB aligned blocks (zero duplicate sub-range entries).
         if (canUseBrowserCache && fileId && storedWindow.byteLength === expectedFetchLen) {
-          void writeCachedPdfChunk(
-            fileId,
-            md5Checksum,
-            fetchBegin,
-            fetchBegin + storedWindow.byteLength - 1,
-            storedWindow,
-          );
+          const winEnd = fetchBegin + storedWindow.byteLength;
+          // If this window finishes Block 0 right after the initial 512 KiB cover fetch,
+          // stitch into one canonical Block 0 entry (0..blockEnd) for instant future reopens.
+          if (
+            firstBytes &&
+            fetchBegin === firstBytes.byteLength &&
+            winEnd === Math.min(totalBytes, ALIGNED_BLOCK_BYTES)
+          ) {
+            const fullBlock0 = new Uint8Array(winEnd);
+            fullBlock0.set(firstBytes, 0);
+            fullBlock0.set(storedWindow, firstBytes.byteLength);
+            cachedRanges.push({ start: 0, end: winEnd, data: fullBlock0 });
+            void writeCachedPdfChunk(fileId, md5Checksum, 0, winEnd - 1, fullBlock0);
+          }
+          const firstBlockIdx = Math.ceil(fetchBegin / ALIGNED_BLOCK_BYTES);
+          const lastBlockIdx = Math.floor((winEnd - 1) / ALIGNED_BLOCK_BYTES);
+          for (let bIdx = firstBlockIdx; bIdx <= lastBlockIdx; bIdx++) {
+            const bStart = bIdx * ALIGNED_BLOCK_BYTES;
+            const bEnd = Math.min(totalBytes, bStart + ALIGNED_BLOCK_BYTES);
+            if (bStart >= fetchBegin && bEnd <= winEnd) {
+              const localStart = bStart - fetchBegin;
+              const blockBytes = storedWindow.subarray(localStart, localStart + (bEnd - bStart));
+              void writeCachedPdfChunk(fileId, md5Checksum, bStart, bEnd - 1, blockBytes);
+            }
+          }
         }
 
         return storedWindow;
@@ -532,6 +574,8 @@ export async function openChunkedPdfSession({
     return work;
   };
 
+  const explicitSmallChunk = Boolean(chunkSize && chunkSize > 0);
+
   const fetchRange = async (begin: number, end: number): Promise<Uint8Array> => {
     const cappedBegin = Math.max(0, Math.floor(begin));
     const cappedEnd = Math.min(totalBytes, Math.floor(end));
@@ -544,12 +588,41 @@ export async function openChunkedPdfSession({
       return cached;
     }
 
-    // Check Browser Cache API before touching the network (0 repeat invocations on revisit!).
-    if (canUseBrowserCache && fileId) {
-      const browserChunk = await readCachedPdfChunk(fileId, md5Checksum, cappedBegin, cappedEnd - 1);
-      if (browserChunk) {
-        cachedRanges.push({ start: cappedBegin, end: cappedEnd, data: browserChunk });
-        return browserChunk;
+    // Check Browser Cache API using canonical 2 MiB aligned block keys (zero duplicate storage!).
+    if (canUseBrowserCache && fileId && !explicitSmallChunk) {
+      const bStartIdx = Math.floor(cappedBegin / ALIGNED_BLOCK_BYTES);
+      const bEndIdx = Math.floor((cappedEnd - 1) / ALIGNED_BLOCK_BYTES);
+      const loadedBlocks: Array<{ start: number; data: Uint8Array }> = [];
+      let allHit = true;
+      for (let bIdx = bStartIdx; bIdx <= bEndIdx; bIdx++) {
+        const bStart = bIdx * ALIGNED_BLOCK_BYTES;
+        const bEnd = Math.min(totalBytes, bStart + ALIGNED_BLOCK_BYTES);
+        const blockHit = await readCachedPdfChunk(fileId, md5Checksum, bStart, bEnd - 1);
+        if (!blockHit) {
+          allHit = false;
+          break;
+        }
+        cachedRanges.push({ start: bStart, end: bEnd, data: blockHit });
+        loadedBlocks.push({ start: bStart, data: blockHit });
+      }
+      if (allHit && loadedBlocks.length > 0) {
+        const out = findCachedSlice(cappedBegin, cappedEnd);
+        if (out) return out;
+        // Stitch contiguous multi-block Browser Cache API hits cleanly in memory.
+        const totalSpanLen = cappedEnd - cappedBegin;
+        const stitched = new Uint8Array(totalSpanLen);
+        let writeOffset = 0;
+        for (const blk of loadedBlocks) {
+          const sliceStart = Math.max(cappedBegin, blk.start) - blk.start;
+          const sliceEnd = Math.min(cappedEnd, blk.start + blk.data.byteLength) - blk.start;
+          if (sliceEnd > sliceStart) {
+            stitched.set(blk.data.subarray(sliceStart, sliceEnd), writeOffset);
+            writeOffset += sliceEnd - sliceStart;
+          }
+        }
+        if (writeOffset === totalSpanLen) {
+          return stitched;
+        }
       }
     }
 
@@ -573,17 +646,15 @@ export async function openChunkedPdfSession({
       mode: currentMode,
       sequentialStreak,
       profile,
+      alignToBlocks: !explicitSmallChunk,
     });
 
     const windowData = await fetchWindowExact(fetchBegin, fetchEnd, targetBytes, currentMode);
-    const slice = windowData.subarray(0, Math.min(cappedEnd - cappedBegin, windowData.byteLength));
-    // Also persist exact PDF.js requested slice key so reopening hits Browser Cache API with 0 network calls.
-    if (canUseBrowserCache && fileId && (fetchBegin !== cappedBegin || fetchEnd !== cappedEnd)) {
-      if (slice.byteLength === cappedEnd - cappedBegin) {
-        void writeCachedPdfChunk(fileId, md5Checksum, cappedBegin, cappedEnd - 1, slice);
-      }
-    }
-    return slice;
+    const localOffset = cappedBegin - fetchBegin;
+    return windowData.subarray(
+      localOffset,
+      Math.min(localOffset + (cappedEnd - cappedBegin), windowData.byteLength),
+    );
   };
 
   const getMode = (): PdfChunkMode => currentMode;
@@ -595,8 +666,8 @@ export async function openChunkedPdfSession({
   let bgStep = 0;
 
   // Safeguard: stop background prefetch when tab is hidden, and cap automatic
-  // prefetching to MAX_AUTO_PREFETCH_CHUNKS (3 chunks ≈ 20 MB: 4 + 8 + 8 MiB)
-  // so idle tabs never drain Cloudflare Function quota.
+  // prefetching to MAX_AUTO_PREFETCH_CHUNKS aligned on Cloudflare's 2 MiB grid
+  // (finish Block 0 cleanly if cold, then two 4 MiB sequential chunks ≈ 9.5–10 MiB ahead).
   const runBackgroundLoop = async (): Promise<void> => {
     if (bgRunning || progressiveDone || controller.signal.aborted) return;
     if (getMode() === "jump" || isTabHidden()) return;
@@ -611,8 +682,11 @@ export async function openChunkedPdfSession({
         if (getMode() === "jump" || isTabHidden()) {
           break;
         }
+        const remInBlock = ALIGNED_BLOCK_BYTES - (bgCursor % ALIGNED_BLOCK_BYTES);
         const chunkLen =
-          bgStep === 0 ? profile.sequentialChunkBytes : profile.maxSequentialChunkBytes;
+          bgCursor % ALIGNED_BLOCK_BYTES !== 0
+            ? remInBlock
+            : profile.sequentialChunkBytes;
         const nextEnd = Math.min(totalBytes, bgCursor + chunkLen);
         if (!isRangeCovered(bgCursor, nextEnd)) {
           try {
@@ -646,7 +720,7 @@ export async function openChunkedPdfSession({
     void runBackgroundLoop();
   };
 
-  // If served from Cloudflare Edge Cache or Browser Cache API, warm up to ~20 MB (4 + 8 + 8 MiB)
+  // If served from Cloudflare Edge Cache or Browser Cache API, warm aligned 2 MB + 4 MB blocks
   // immediately without waiting for a low-DPI cover preview pass.
   if (isEdgeCached && !progressiveDone) {
     startBackgroundPrefetch();

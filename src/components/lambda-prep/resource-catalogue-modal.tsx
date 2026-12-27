@@ -14,6 +14,7 @@ import {
   ResourceDeltaBadge,
   downloadCsv,
 } from '@/components/lambda-prep/admin-analytics/admin-ui';
+import { Md5CoverageStrip } from '@/components/lambda-prep/admin-analytics/md5-coverage-strip';
 import { Button } from '@/components/ui/button';
 import {
   ModalClose,
@@ -562,6 +563,7 @@ export function ResourceCatalogueModal({
         ok: false,
         reason: 'Could not reach the server to load the resource catalogue.',
         localSnapshot: null,
+        md5Coverage: null,
       });
     } finally {
       setLoading(false);
@@ -733,6 +735,8 @@ export function ResourceCatalogueModal({
               delta={latestCompletedRun?.deltaFromPrevious ?? null}
             />
           )}
+
+          {result?.md5Coverage && <Md5CoverageStrip coverage={result.md5Coverage} />}
 
           {result?.ok && runs.length === 0 && (
             <div className="rounded-lg border bg-muted/20 px-4 py-8 text-center">

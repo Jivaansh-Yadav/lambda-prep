@@ -14,6 +14,7 @@ import {
   parseByteRangeHeader,
 } from "./download-server";
 import { buildCanonicalFilesListCacheUrl } from "./files-list-server";
+import { resolveFileMetadata } from "./resource-lookup-server";
 
 describe("download-proxy & files-list helpers", () => {
   it("normalizes PDF cache keys by stripping mode and arbitrary query params", () => {
@@ -134,6 +135,8 @@ describe("download-proxy & files-list helpers", () => {
     const fileId = "1P38qHG5QmfjUzCDhVlkgCQWZUy6TDG9W";
     const totalSize = 72_269_171;
     const validMd5 = "0123456789abcdef0123456789abcdef";
+    const catalogMeta = await resolveFileMetadata(fileId);
+    const expectedMd5 = catalogMeta?.md5Checksum?.trim().toLowerCase() || validMd5;
 
     const store = new Map<string, { body: ArrayBuffer; headers: Headers }>();
     const fakeEdgeCache = {
@@ -223,8 +226,8 @@ describe("download-proxy & files-list helpers", () => {
       pendingWaitUntil.length = 0;
 
       const lastBlockIdx = Math.floor((totalSize - 1) / EDGE_BLOCK_BYTES);
-      expect(store.has(buildCanonicalPdfBlockCacheUrl("https://lambda-prep.pages.dev", fileId, validMd5, 0))).toBe(true);
-      expect(store.has(buildCanonicalPdfBlockCacheUrl("https://lambda-prep.pages.dev", fileId, validMd5, lastBlockIdx))).toBe(true);
+      expect(store.has(buildCanonicalPdfBlockCacheUrl("https://lambda-prep.pages.dev", fileId, expectedMd5, 0))).toBe(true);
+      expect(store.has(buildCanonicalPdfBlockCacheUrl("https://lambda-prep.pages.dev", fileId, expectedMd5, lastBlockIdx))).toBe(true);
 
       // 3) Different byte slice inside Block 0 hits Edge Cache directly with 0 Drive calls
       const beforeHitCalls = upstreamRanges.length;

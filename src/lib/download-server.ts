@@ -386,33 +386,32 @@ export async function handleResourceDownload(
   const cache = getEdgeCache();
   const canonicalUrl = buildCanonicalPdfCacheUrl(url.origin, rawId, canonicalVersion);
   const cacheKey = new Request(canonicalUrl, { method: "GET" });
-  const rangeCacheKey =
-    request.method === "GET" && rangeHeader
-      ? new Request(buildCanonicalPdfRangeCacheUrl(url.origin, rawId, canonicalVersion, rangeHeader), {
-          method: "GET",
-        })
-      : null;
 
-  // Fast path: serve straight from Cloudflare Edge Cache before touching D1 or Drive.
-  // Range requests check their dedicated chunk entry first so only accessed PDF parts are cached.
-  if (cache) {
+  let resolvedFilename = fallbackFilename;
+  let effectiveVersion = canonicalVersion;
+  let knownTotalSize = catalogSizeBytes;
+
+  // Lazy D1 credential lookup so Edge Cache HITs execute ZERO D1 queries even on cold isolates.
+  let loadedConfig: Awaited<ReturnType<typeof getDriveIntegrationConfig>> | undefined;
+  const ensureConfig = async () => {
+    if (loadedConfig === undefined) {
+      loadedConfig = await getDriveIntegrationConfig();
+    }
+    return loadedConfig;
+  };
+
+  // Fixed 2 MB aligned block caching path is the single hot path for inline PDF viewing
+  // & all Range requests when file size is known in O(1) from the catalog (zero legacy lookups).
+  const isInlineAlignedCandidate =
+    request.method === "GET" &&
+    knownTotalSize !== null &&
+    knownTotalSize > 0 &&
+    (rangeHeader !== null || mode === "inline");
+
+  // Only check whole-file cache for non-aligned requests (e.g. `mode=attachment` or unknown size).
+  if (cache && !isInlineAlignedCandidate) {
     try {
-      if (rangeCacheKey) {
-        const cachedChunk = await cache.match(rangeCacheKey);
-        if (cachedChunk) {
-          const headers = buildClientHeaders(cachedChunk.headers, fallbackFilename, mode);
-          headers.set("X-Lambda-Cache", "HIT");
-          return new Response(cachedChunk.body, {
-            status: 206,
-            headers,
-          });
-        }
-      }
-      const lookupReq =
-        request.method === "GET" && rangeHeader
-          ? new Request(canonicalUrl, { method: "GET", headers: { Range: rangeHeader } })
-          : cacheKey;
-      const cached = await cache.match(lookupReq);
+      const cached = await cache.match(cacheKey);
       if (cached) {
         const headers = buildClientHeaders(cached.headers, fallbackFilename, mode);
         headers.set("X-Lambda-Cache", "HIT");
@@ -426,22 +425,16 @@ export async function handleResourceDownload(
     }
   }
 
-  const config = await getDriveIntegrationConfig();
-  if (!config && !catalogMeta) {
-    return new Response("Drive integration is not configured.", {
-      status: 503,
-      headers: { "cache-control": "no-store" },
-    });
-  }
-
-  let resolvedFilename = fallbackFilename;
-  let effectiveVersion = canonicalVersion;
-  let knownTotalSize = catalogSizeBytes;
-
-  // Authorize every file ID: cataloged entries are already allowlisted;
-  // live/unindexed items uploaded between weekly crawls must prove membership
-  // under `drive_integration.folder_id` before any bytes are streamed.
-  if (!catalogMeta && config) {
+  // Authorize unindexed files (uploaded between crawls) before streaming any bytes.
+  // Cataloged files are already allowlisted and never touch D1 or Drive on cache HITs.
+  if (!catalogMeta) {
+    const config = await ensureConfig();
+    if (!config) {
+      return new Response("Drive integration is not configured.", {
+        status: 503,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     try {
       const membership = await isDescendantOfRootFolder(config, rawId);
       if (!membership.allowed || !membership.entry) {
@@ -476,6 +469,7 @@ export async function handleResourceDownload(
   ): Promise<{ upstream: Response | null; quotaHit: boolean }> => {
     let upstream: Response | null = null;
     let quotaHit = false;
+    const config = await ensureConfig();
 
     if (config) {
       const authedUpstream = await streamDriveFileReadOnly(config, rawId, method, blockRangeHeader);
@@ -763,6 +757,7 @@ export async function handleResourceDownload(
     let upstream: Response | null = null;
     let quotaHit = false;
 
+    const config = await ensureConfig();
     if (config) {
       const authedUpstream = await streamDriveFileReadOnly(config, rawId, reqMethod, rangeHeader);
       if (authedUpstream.ok || authedUpstream.status === 206 || authedUpstream.status === 416) {

@@ -168,3 +168,73 @@ export async function isKnownFileId(fileId: string): Promise<boolean> {
   const index = await getIndex();
   return index.has(fileId);
 }
+
+export interface CatalogMd5DatasetRow {
+  source: "cisce" | "community";
+  classSlug: string;
+  classLabel: string;
+  total: number;
+  withMd5: number;
+  missingMd5: number;
+}
+
+export interface CatalogMd5Coverage {
+  total: number;
+  withMd5: number;
+  missingMd5: number;
+  percent: number;
+  datasets: CatalogMd5DatasetRow[];
+}
+
+let md5CoveragePromise: Promise<CatalogMd5Coverage> | null = null;
+
+/** Computes MD5 checksum coverage across every indexed catalog dataset (cached in module scope). */
+export function getCatalogMd5Coverage(): Promise<CatalogMd5Coverage> {
+  if (!md5CoveragePromise) {
+    md5CoveragePromise = (async () => {
+      const index = await getIndex();
+      const byDataset = new Map<string, CatalogMd5DatasetRow>();
+      let total = 0;
+      let withMd5 = 0;
+
+      for (const loc of index.values()) {
+        if (!loc.source || !loc.classSlug) continue;
+        const key = `${loc.source}:${loc.classSlug}`;
+        let row = byDataset.get(key);
+        if (!row) {
+          row = {
+            source: loc.source,
+            classSlug: loc.classSlug,
+            classLabel: loc.classLabel,
+            total: 0,
+            withMd5: 0,
+            missingMd5: 0,
+          };
+          byDataset.set(key, row);
+        }
+        const hasMd5 =
+          typeof loc.md5Checksum === "string" && /^[a-f0-9]{32}$/i.test(loc.md5Checksum.trim());
+        row.total += 1;
+        total += 1;
+        if (hasMd5) {
+          row.withMd5 += 1;
+          withMd5 += 1;
+        } else {
+          row.missingMd5 += 1;
+        }
+      }
+
+      const datasets = Array.from(byDataset.values()).sort((a, b) => {
+        if (b.missingMd5 !== a.missingMd5) return b.missingMd5 - a.missingMd5;
+        if (a.source !== b.source) return a.source.localeCompare(b.source);
+        return a.classLabel.localeCompare(b.classLabel);
+      });
+
+      const missingMd5 = total - withMd5;
+      const percent = total > 0 ? Math.round((withMd5 / total) * 1000) / 10 : 100;
+      return { total, withMd5, missingMd5, percent, datasets };
+    })();
+  }
+  return md5CoveragePromise;
+}
+

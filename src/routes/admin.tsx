@@ -148,6 +148,8 @@ import {
   AdminInfoNote,
 } from '@/components/lambda-prep/admin-analytics/info-popover';
 import type { CatalogueWorkflowRunRow, ResourceCountsSummary } from '@/lib/resource-catalogue';
+import type { CatalogMd5Coverage } from '@/lib/resource-lookup-server';
+import { Md5CoverageStrip } from '@/components/lambda-prep/admin-analytics/md5-coverage-strip';
 import { compareValues, sortRows, timeValue, type SortState } from '@/lib/table-sort';
 import {
   formatBucketTooltip,
@@ -253,6 +255,8 @@ function AdminPage() {
     grandTotal: number | null;
     runNumber?: number | null;
     createdAt?: string | null;
+    md5Percent?: number | null;
+    md5Missing?: number | null;
   } | null>(null);
   const [overviewOpsLoaded, setOverviewOpsLoaded] = useState(false);
   const [initialManageTab, setInitialManageTab] = useState<'drive' | 'workflow'>('drive');
@@ -538,17 +542,23 @@ function AdminPage() {
               grandTotal: withCounts.counts.grandTotal,
               runNumber: withCounts.runNumber,
               createdAt: withCounts.createdAt,
+              md5Percent: res.md5Coverage.percent,
+              md5Missing: res.md5Coverage.missingMd5,
             });
           } else if (res.localSnapshot) {
             setLastCrawlSummary({
               delta: null,
               grandTotal: res.localSnapshot.grandTotal,
+              md5Percent: res.md5Coverage.percent,
+              md5Missing: res.md5Coverage.missingMd5,
             });
           }
         } else if (res.localSnapshot) {
           setLastCrawlSummary({
             delta: null,
             grandTotal: res.localSnapshot.grandTotal,
+            md5Percent: res.md5Coverage?.percent ?? null,
+            md5Missing: res.md5Coverage?.missingMd5 ?? null,
           });
         }
       })
@@ -2228,6 +2238,7 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
   const [history, setHistory] = useState<WorkflowRunSummary[]>([]);
   const [catalogueRuns, setCatalogueRuns] = useState<CatalogueWorkflowRunRow[]>([]);
   const [localSnapshot, setLocalSnapshot] = useState<ResourceCountsSummary | null>(null);
+  const [md5Coverage, setMd5Coverage] = useState<CatalogMd5Coverage | null>(null);
   const [meta, setMeta] = useState<{ repo: string; workflowFile: string } | null>(null);
   const [trackedRunId, setTrackedRunId] = useState<number | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
@@ -2276,14 +2287,20 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
         getDatasetUpdateOverview({ data: {} }).catch(() => null),
         getResourceCatalogueHistory({ data: { limit: 15 } }).catch(() => null),
       ]);
-      if (catRes?.ok) {
-        setCatalogueRuns(catRes.runs);
-        setLocalSnapshot(catRes.localSnapshot);
+      if (catRes) {
+        setMd5Coverage(catRes.md5Coverage);
+        if (catRes.ok) {
+          setCatalogueRuns(catRes.runs);
+          setLocalSnapshot(catRes.localSnapshot);
+        } else if (catRes.localSnapshot) {
+          setLocalSnapshot(catRes.localSnapshot);
+        }
       }
       if (!res) {
         setError('Could not reach the GitHub integration.');
         return;
       }
+      setMd5Coverage(res.md5Coverage);
       if (!res.ok) {
         setError(res.reason);
         return;
@@ -2491,6 +2508,8 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
           </p>
         </div>
       </div>
+
+      <Md5CoverageStrip coverage={md5Coverage} className="mt-3" />
 
       {error && (
         <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">

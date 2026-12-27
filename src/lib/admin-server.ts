@@ -53,7 +53,11 @@ import {
 } from "./resource-catalogue";
 import { getCloudflareIntegrationConfig } from "./cloudflare-integration-server";
 import { SITE_URL } from "./lambda-prep";
-import { resolveFileLocations } from "./resource-lookup-server";
+import {
+  getCatalogMd5Coverage,
+  resolveFileLocations,
+  type CatalogMd5Coverage,
+} from "./resource-lookup-server";
 import { chunkWindows, type RumWindow } from "./rum-windows";
 import { buildSections, SECTION_PATH_LIKE, type SectionBreakdownItem } from "./section-breakdown";
 import { BoundedStore } from "./rate-limit";
@@ -2442,8 +2446,9 @@ export type DatasetUpdateOverviewResult =
       repo: string;
       workflowFile: string;
       ref: string;
+      md5Coverage: CatalogMd5Coverage;
     }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; md5Coverage: CatalogMd5Coverage };
 
 /**
  * Everything the panel needs on mount: the newest run (so a page reload
@@ -2459,9 +2464,10 @@ export const getDatasetUpdateOverview = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<DatasetUpdateOverviewResult> => {
     await requirePasscode();
 
+    const md5Coverage = await getCatalogMd5Coverage();
     const config = await getGithubIntegrationConfig();
     if (!config) {
-      return { ok: false, reason: "GitHub integration isn't configured yet." };
+      return { ok: false, reason: "GitHub integration isn't configured yet.", md5Coverage };
     }
 
     try {
@@ -2476,6 +2482,7 @@ export const getDatasetUpdateOverview = createServerFn({ method: "POST" })
           repo: `${config.owner}/${config.repo}`,
           workflowFile: config.workflowFile,
           ref: config.ref,
+          md5Coverage,
         };
       }
 
@@ -2501,9 +2508,14 @@ export const getDatasetUpdateOverview = createServerFn({ method: "POST" })
         repo: `${config.owner}/${config.repo}`,
         workflowFile: config.workflowFile,
         ref: config.ref,
+        md5Coverage,
       };
     } catch (error) {
-      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : String(error),
+        md5Coverage,
+      };
     }
   });
 
@@ -2582,11 +2594,13 @@ export type ResourceCatalogueHistoryResult =
       workflowFile: string;
       runs: CatalogueWorkflowRunRow[];
       localSnapshot: ResourceCountsSummary | null;
+      md5Coverage: CatalogMd5Coverage;
     }
   | {
       ok: false;
       reason: string;
       localSnapshot: ResourceCountsSummary | null;
+      md5Coverage: CatalogMd5Coverage | null;
     };
 
 export const getResourceCatalogueHistory = createServerFn({ method: "POST" })
@@ -2598,13 +2612,17 @@ export const getResourceCatalogueHistory = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<ResourceCatalogueHistoryResult> => {
     await requirePasscode();
 
-    const localSnapshot = summarizeResourceCounts(resourceCountsJson);
+    const [localSnapshot, md5Coverage] = [
+      summarizeResourceCounts(resourceCountsJson),
+      await getCatalogMd5Coverage(),
+    ];
     const config = await getGithubIntegrationConfig();
     if (!config) {
       return {
         ok: false,
         reason: "GitHub integration isn't configured yet (missing github_integration row in Neon).",
         localSnapshot,
+        md5Coverage,
       };
     }
 
@@ -2616,12 +2634,14 @@ export const getResourceCatalogueHistory = createServerFn({ method: "POST" })
         workflowFile: config.workflowFile,
         runs,
         localSnapshot,
+        md5Coverage,
       };
     } catch (error) {
       return {
         ok: false,
         reason: error instanceof Error ? error.message : String(error),
         localSnapshot,
+        md5Coverage,
       };
     }
   });
