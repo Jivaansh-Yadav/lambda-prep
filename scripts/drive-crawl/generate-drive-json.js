@@ -42,7 +42,7 @@ const auth = new google.auth.GoogleAuth({
 
 const drive = google.drive({ version: "v3", auth });
 
-const FIELDS = "id, name, mimeType, createdTime, modifiedTime, size, shortcutDetails";
+const FIELDS = "id, name, mimeType, createdTime, modifiedTime, size, md5Checksum, shortcutDetails";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -142,6 +142,7 @@ async function getFolder(folderId, currentPath = "") {
           createdTime: meta.data.createdTime,
           modifiedTime: meta.data.modifiedTime,
           size: meta.data.size ?? null,
+          md5Checksum: meta.data.md5Checksum ?? null,
           path: currentPath,
         });
       }
@@ -175,6 +176,7 @@ async function getFolder(folderId, currentPath = "") {
         createdTime: file.createdTime,
         modifiedTime: file.modifiedTime,
         size: file.size ?? null,
+        md5Checksum: file.md5Checksum ?? null,
         path: currentPath,
       });
     }
@@ -253,6 +255,7 @@ const CLASS_FOLDER_TO_SLUG = {
           createdTime: node.createdTime,
           modifiedTime: node.modifiedTime,
           size: node.size,
+          md5Checksum: node.md5Checksum ?? null,
         });
       }
       if (node.type === "folder" && node.children) {

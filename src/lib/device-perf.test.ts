@@ -43,9 +43,13 @@ describe("device-perf evaluation", () => {
     expect(normal.dprCap).toBeGreaterThan(1.25);
     expect(normal.maxCanvasPixels).toBeGreaterThan(4_000_000);
     expect(normal.renderConcurrency).toBe(2);
+    expect(normal.prefetchAhead).toBeGreaterThanOrEqual(3);
+    expect(normal.prefetchBehind).toBeGreaterThanOrEqual(2);
 
     const low = evaluateDevicePerf({ deviceMemory: 2, hardwareConcurrency: 2 });
     expect(low.maxCanvasPixels).toBeLessThanOrEqual(4_000_000);
     expect(low.renderConcurrency).toBe(1);
+    expect(low.prefetchAhead).toBeLessThanOrEqual(2);
+    expect(low.prefetchBehind).toBeLessThanOrEqual(1);
   });
 });

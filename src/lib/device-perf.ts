@@ -33,6 +33,10 @@ export interface DevicePerfProfile {
   maxCanvasPixels: number;
   /** Maximum concurrent PDF.js page rasterizations in the render queue. */
   renderConcurrency: number;
+  /** Number of neighboring pages ahead of the active page to preload into RAM. */
+  prefetchAhead: number;
+  /** Number of neighboring pages behind the active page to keep warm in RAM. */
+  prefetchBehind: number;
 }
 
 /** Evaluates a device performance profile from hardware/preference signals. */
@@ -59,10 +63,12 @@ export function evaluateDevicePerf(input: DevicePerfInput): DevicePerfProfile {
       blurEnabled: false,
       pageTurnMs: 0,
       settleDelayMs: isLowEnd ? 280 : 200,
-      mountMargin: isLowEnd ? "400px 0px" : "650px 0px",
-      releaseMargin: isLowEnd ? "1200px 0px" : "1800px 0px",
+      mountMargin: isLowEnd ? "700px 0px" : "950px 0px",
+      releaseMargin: isLowEnd ? "1800px 0px" : "2400px 0px",
       maxCanvasPixels: isLowEnd ? 3_500_000 : 8_000_000,
       renderConcurrency: 1,
+      prefetchAhead: 2,
+      prefetchBehind: 1,
     };
   }
 
@@ -72,10 +78,12 @@ export function evaluateDevicePerf(input: DevicePerfInput): DevicePerfProfile {
     blurEnabled: true,
     pageTurnMs: 180,
     settleDelayMs: 180,
-    mountMargin: "650px 0px",
-    releaseMargin: "2000px 0px",
+    mountMargin: "1100px 0px",
+    releaseMargin: "3200px 0px",
     maxCanvasPixels: 12_000_000,
     renderConcurrency: 2,
+    prefetchAhead: 3,
+    prefetchBehind: 2,
   };
 }
 

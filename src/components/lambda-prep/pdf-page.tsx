@@ -38,6 +38,8 @@ interface PdfPageProps {
   maxCanvasPixels?: number | undefined;
   mountMargin?: string | undefined;
   releaseMargin?: string | undefined;
+  /** True when this page sits in the active RAM prefetch window around the current page. */
+  prefetchActive?: boolean | undefined;
   /** Normalized in-page search highlight rectangles for this page. */
   searchHighlights?: readonly PdfSearchHighlightBox[] | undefined;
   /** Global match index currently focused by the user. */
@@ -46,6 +48,13 @@ interface PdfPageProps {
   searchMatchCount?: number | undefined;
   /** True when the active search hit sits on this page. */
   isActiveSearchPage?: boolean | undefined;
+  /** Shared IntersectionObserver registration managed by PdfReader. */
+  registerVisibilityHandlers?:
+    | ((
+        el: HTMLDivElement,
+        handlers: { onMount: () => void; onRelease: () => void },
+      ) => () => void)
+    | undefined;
   onStrokeCommit: (pageNumber: number, stroke: InkStroke) => void;
   onStrokeErase: (pageNumber: number, strokeIds: string[]) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
@@ -79,6 +88,7 @@ export const PdfPage = memo(function PdfPage({
   maxCanvasPixels = DEFAULT_MAX_CANVAS_PIXELS,
   mountMargin = "650px 0px",
   releaseMargin = "2000px 0px",
+  prefetchActive = false,
   searchHighlights,
   activeMatchIndex = null,
   searchMatchCount = 0,
@@ -86,14 +96,17 @@ export const PdfPage = memo(function PdfPage({
   onStrokeCommit,
   onStrokeErase,
   registerPageElement,
+  registerVisibilityHandlers,
 }: PdfPageProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const lastRasterSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const prefetchActiveRef = useRef(prefetchActive);
+  prefetchActiveRef.current = prefetchActive;
   const [aspectRatio, setAspectRatio] = useState(PDF_A4_ASPECT);
-  const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
+  const [shouldRender, setShouldRender] = useState(pageNumber <= 2 || prefetchActive);
   const [rendered, setRendered] = useState(false);
 
   const targetWidth = Math.max(120, Math.round(baseWidth * zoom));
@@ -119,15 +132,45 @@ export const PdfPage = memo(function PdfPage({
     };
   }, []);
 
-  // Mount pages close to viewport, release bitmaps far away so long PDFs stay light.
+  // Register with the shared viewport observers so long PDFs stay light without
+  // creating hundreds of separate IntersectionObserver instances.
   useEffect(() => {
     const el = wrapperRef.current;
-    if (!el || !scrollRoot) return;
+    if (!el) return;
+
+    const onMount = () => {
+      setShouldRender(true);
+    };
+    const onRelease = () => {
+      // Keep neighboring pages inside the active prefetch window warm in RAM.
+      if (prefetchActiveRef.current) return;
+      renderQueue?.cancel(pageNumber);
+      renderTaskRef.current?.cancel();
+      renderTaskRef.current = null;
+      setShouldRender(false);
+      setRendered(false);
+      lastRasterSizeRef.current = { w: 0, h: 0 };
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (offscreenRef.current) {
+        offscreenRef.current.width = 0;
+        offscreenRef.current.height = 0;
+        offscreenRef.current = null;
+      }
+    };
+
+    if (registerVisibilityHandlers) {
+      return registerVisibilityHandlers(el, { onMount, onRelease });
+    }
+    if (!scrollRoot) return;
 
     const mountObserver = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          setShouldRender(true);
+          onMount();
         }
       },
       { root: scrollRoot, rootMargin: mountMargin },
@@ -136,20 +179,7 @@ export const PdfPage = memo(function PdfPage({
     const releaseObserver = new IntersectionObserver(
       (entries) => {
         if (entries.every((entry) => !entry.isIntersecting)) {
-          renderQueue?.cancel(pageNumber);
-          renderTaskRef.current?.cancel();
-          setShouldRender(false);
-          setRendered(false);
-          lastRasterSizeRef.current = { w: 0, h: 0 };
-          const canvas = canvasRef.current;
-          if (canvas) {
-            canvas.width = 0;
-            canvas.height = 0;
-          }
-          if (offscreenRef.current) {
-            offscreenRef.current.width = 0;
-            offscreenRef.current.height = 0;
-          }
+          onRelease();
         }
       },
       { root: scrollRoot, rootMargin: releaseMargin },
@@ -161,7 +191,14 @@ export const PdfPage = memo(function PdfPage({
       mountObserver.disconnect();
       releaseObserver.disconnect();
     };
-  }, [mountMargin, pageNumber, releaseMargin, renderQueue, scrollRoot]);
+  }, [mountMargin, pageNumber, registerVisibilityHandlers, releaseMargin, renderQueue, scrollRoot]);
+
+  // Immediately queue neighboring pages when they enter the RAM prefetch window.
+  useEffect(() => {
+    if (prefetchActive) {
+      setShouldRender(true);
+    }
+  }, [prefetchActive]);
 
   useEffect(() => {
     if (!shouldRender) return;
@@ -224,14 +261,22 @@ export const PdfPage = memo(function PdfPage({
         offCtx.fillStyle = "#ffffff";
         offCtx.fillRect(0, 0, targetW, targetH);
 
+        let currentTask: RenderTask | null = null;
         renderTaskRef.current?.cancel();
         const task = page.render({
           canvas: offscreen,
           canvasContext: offCtx,
           viewport,
         });
+        currentTask = task;
         renderTaskRef.current = task;
-        await task.promise;
+        try {
+          await task.promise;
+        } finally {
+          if (renderTaskRef.current === currentTask) {
+            renderTaskRef.current = null;
+          }
+        }
         if (isAborted()) return;
 
         const targetVisible = canvasRef.current;
@@ -248,7 +293,7 @@ export const PdfPage = memo(function PdfPage({
         setRendered(true);
       } catch (err) {
         if ((err as { name?: string })?.name !== "RenderingCancelledException") {
-          // Leave previous bitmap intact if a transient render fails.
+          console.warn("PDF page render failed:", pageNumber, err);
         }
       } finally {
         signal?.removeEventListener("abort", onAbort);
@@ -286,11 +331,15 @@ export const PdfPage = memo(function PdfPage({
         height: `${targetHeight}px`,
       }}
     >
-      <canvas
-        ref={canvasRef}
-        className={`pdf-page-canvas${inverted ? " resource-pdf-inverted" : ""}`}
-        aria-label={`Page ${pageNumber}`}
-      />
+      {shouldRender && (
+        <canvas
+          ref={canvasRef}
+          width={0}
+          height={0}
+          className={`pdf-page-canvas${inverted ? " resource-pdf-inverted" : ""}`}
+          aria-label={`Page ${pageNumber}`}
+        />
+      )}
       {!rendered && <div className="pdf-page-skeleton" aria-hidden="true" />}
       {searchHighlights && searchHighlights.length > 0 && (
         <div className="pdf-search-highlights" aria-hidden="true">
@@ -309,21 +358,23 @@ export const PdfPage = memo(function PdfPage({
           ))}
         </div>
       )}
-      <PdfInkLayer
-        pageNumber={pageNumber}
-        strokes={strokes}
-        active={drawActive}
-        tool={inkTool}
-        color={inkColor}
-        penWidth={penWidth}
-        highlighterWidth={highlighterWidth}
-        inverted={inverted}
-        width={settledWidth}
-        height={settledHeight}
-        dprCap={dprCap}
-        onStrokeCommit={onStrokeCommit}
-        onStrokeErase={onStrokeErase}
-      />
+      {((drawActive && shouldRender) || strokes.length > 0) && (
+        <PdfInkLayer
+          pageNumber={pageNumber}
+          strokes={strokes}
+          active={drawActive}
+          tool={inkTool}
+          color={inkColor}
+          penWidth={penWidth}
+          highlighterWidth={highlighterWidth}
+          inverted={inverted}
+          width={settledWidth}
+          height={settledHeight}
+          dprCap={dprCap}
+          onStrokeCommit={onStrokeCommit}
+          onStrokeErase={onStrokeErase}
+        />
+      )}
       {searchMatchCount > 0 && (
         <span
           className={`pdf-page-match-badge${isActiveSearchPage ? " is-active" : ""}`}

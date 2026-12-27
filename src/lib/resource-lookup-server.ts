@@ -34,6 +34,8 @@ export type FileLocation = {
   subject: string | null;
   /** Which collection the file came from; null when the id is unknown. */
   source: "cisce" | "community" | null;
+  /** Drive content hash (when present in the crawl JSON) for immutable edge caching. */
+  md5Checksum?: string | null | undefined;
 };
 
 let indexPromise: Promise<Map<string, FileLocation>> | null = null;
@@ -56,15 +58,26 @@ async function buildIndex(): Promise<Map<string, FileLocation>> {
         const entry = await loadResourceSubject(source, cls.slug, subject);
         if (!entry) continue;
         const location = { classLabel: label, classSlug: cls.slug, subject, source };
-        for (const item of entry.items) index.set(item.id, { name: item.name, ...location });
+        for (const item of entry.items) {
+          index.set(item.id, { name: item.name, md5Checksum: item.md5Checksum ?? null, ...location });
+        }
         for (const folder of entry.editorFolders ?? []) {
-          for (const item of flattenFolderFiles(folder)) index.set(item.id, { name: item.name, ...location });
+          for (const item of flattenFolderFiles(folder)) {
+            index.set(item.id, { name: item.name, md5Checksum: item.md5Checksum ?? null, ...location });
+          }
         }
       }
       if (manifest.miscCount > 0) {
         const misc = await loadResourceMisc(source, cls.slug);
         for (const item of misc) {
-          index.set(item.id, { name: item.name, classLabel: label, classSlug: cls.slug, subject: null, source });
+          index.set(item.id, {
+            name: item.name,
+            md5Checksum: item.md5Checksum ?? null,
+            classLabel: label,
+            classSlug: cls.slug,
+            subject: null,
+            source,
+          });
         }
       }
     }
@@ -94,6 +107,7 @@ export async function resolveFileLocation(fileId: string): Promise<FileLocation>
       classSlug: null,
       subject: null,
       source: null,
+      md5Checksum: null,
     }
   );
 }

@@ -27,6 +27,7 @@
 
 import { SignJWT, importPKCS8 } from "jose";
 import { getDb, parseJsonColumn } from "./db";
+import { getReadOnlyDriveAccessToken } from "./drive-webcrypto-auth";
 import { sanitizeMimeType } from "./upload-policy";
 
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
@@ -55,6 +56,10 @@ export type DriveFileEntry = {
   createdTime: string | null;
   modifiedTime: string | null;
   webViewLink: string | null;
+  /** MD5 hex digest reported by Drive for binary files (omitted for Google Docs). */
+  md5Checksum?: string | null;
+  /** True when the Drive item has been moved to trash. */
+  trashed?: boolean;
   /** Parent folder IDs. Only requested by the resumable-upload flow, which
    * verifies a finished file actually landed in the Contributions folder. */
   parents?: string[] | null;
@@ -188,7 +193,7 @@ export async function getDriveAccessToken(serviceAccount: ServiceAccountJson): P
   return json.access_token;
 }
 
-const FILE_FIELDS = "id, name, mimeType, size, createdTime, modifiedTime, webViewLink";
+const FILE_FIELDS = "id, name, mimeType, size, createdTime, modifiedTime, webViewLink, md5Checksum";
 
 export const DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder";
 const DRIVE_SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
@@ -742,3 +747,192 @@ export async function listDriveFilesCreatedBefore(
   const data = (await response.json()) as { files?: DriveFileEntry[] };
   return data.files ?? [];
 }
+
+// ---------------------------------------------------------------------
+// Read-only Web Crypto helpers for public PDF streaming & /api/files
+//
+// Uses `getReadOnlyDriveAccessToken` (raw Web Crypto RS256, `drive.readonly`
+// scope) instead of `jose` + full `drive` scope so the public proxy stays
+// least-privilege and fast within Cloudflare Workers Free Plan limits.
+// ---------------------------------------------------------------------
+
+const READONLY_META_FIELDS = "id, name, mimeType, size, modifiedTime, md5Checksum, parents, trashed";
+const READONLY_LIST_FIELDS = "id, name, mimeType, size, modifiedTime, md5Checksum, shortcutDetails";
+const VERIFIED_PARENT_TTL_MS = 10 * 60 * 1000;
+const verifiedHierarchyCache = new Map<string, number>();
+
+/** Fetches lightweight metadata (5 quota units) for a single Drive file or folder. */
+export async function getDriveFileMetadataReadOnly(
+  config: DriveIntegrationConfig,
+  fileId: string,
+): Promise<DriveFileEntry | null> {
+  if (!isDriveId(fileId)) {
+    throw new Error("Invalid Drive file ID.");
+  }
+  const token = await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const url = new URL(`${DRIVE_FILES_URL}/${fileId}`);
+  url.searchParams.set("fields", READONLY_META_FIELDS);
+  url.searchParams.set("supportsAllDrives", "true");
+
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`Drive metadata lookup failed (HTTP ${response.status}).`);
+  }
+  return (await response.json()) as DriveFileEntry;
+}
+
+/**
+ * Verifies that `targetId` is either `rootFolderId` itself or lives inside its
+ * descendant folder tree, preventing arbitrary Drive ID enumeration.
+ * Positive checks are briefly cached per isolate to conserve `files.get` units.
+ */
+export async function isDescendantOfRootFolder(
+  config: DriveIntegrationConfig,
+  targetId: string,
+  maxDepth = 12,
+): Promise<{ allowed: boolean; entry: DriveFileEntry | null }> {
+  if (!isDriveId(targetId) || !isDriveId(config.folderId)) {
+    return { allowed: false, entry: null };
+  }
+
+  const entry = await getDriveFileMetadataReadOnly(config, targetId);
+  if (!entry || entry.trashed) {
+    return { allowed: false, entry: null };
+  }
+
+  if (entry.id === config.folderId) {
+    return { allowed: true, entry };
+  }
+
+  const now = Date.now();
+  const cachedKey = `${config.folderId}|${entry.id}`;
+  const cachedUntil = verifiedHierarchyCache.get(cachedKey);
+  if (cachedUntil && cachedUntil > now) {
+    return { allowed: true, entry };
+  }
+
+  const visited = new Set<string>([entry.id]);
+  let frontier: string[] = [...(entry.parents ?? [])];
+
+  for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
+    const nextFrontier: string[] = [];
+    for (const parentId of frontier) {
+      if (parentId === config.folderId) {
+        verifiedHierarchyCache.set(cachedKey, now + VERIFIED_PARENT_TTL_MS);
+        return { allowed: true, entry };
+      }
+      if (!isDriveId(parentId) || visited.has(parentId)) continue;
+      visited.add(parentId);
+
+      const parentCacheUntil = verifiedHierarchyCache.get(`${config.folderId}|${parentId}`);
+      if (parentCacheUntil && parentCacheUntil > now) {
+        verifiedHierarchyCache.set(cachedKey, now + VERIFIED_PARENT_TTL_MS);
+        return { allowed: true, entry };
+      }
+
+      const parentMeta = await getDriveFileMetadataReadOnly(config, parentId);
+      if (!parentMeta || parentMeta.trashed) continue;
+      if (parentMeta.parents?.length) {
+        nextFrontier.push(...parentMeta.parents);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return { allowed: false, entry: null };
+}
+
+/**
+ * Lists non-trashed children inside `folderId` using the read-only Web Crypto
+ * token, requesting `md5Checksum` and `modifiedTime` for content-addressable
+ * caching. Resolves Drive shortcuts to their real target metadata.
+ */
+export async function listDriveFolderFilesReadOnly(
+  config: DriveIntegrationConfig,
+  folderId: string = config.folderId,
+): Promise<DriveFileEntry[]> {
+  if (!isDriveId(folderId)) {
+    throw new Error("Invalid Drive folder ID.");
+  }
+
+  const token = await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const rawFiles: RawDriveFile[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const url = new URL(DRIVE_FILES_URL);
+    url.searchParams.set("q", `'${folderId}' in parents and trashed=false`);
+    url.searchParams.set("fields", `nextPageToken, files(${READONLY_LIST_FIELDS})`);
+    url.searchParams.set("orderBy", "modifiedTime desc");
+    url.searchParams.set("pageSize", "100");
+    url.searchParams.set("supportsAllDrives", "true");
+    url.searchParams.set("includeItemsFromAllDrives", "true");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      throw new Error(`Drive files.list failed (HTTP ${response.status}).`);
+    }
+
+    const json = (await response.json()) as { files?: RawDriveFile[]; nextPageToken?: string };
+    rawFiles.push(...(json.files ?? []));
+    pageToken = json.nextPageToken;
+  } while (pageToken);
+
+  const resolved = await Promise.all(
+    rawFiles.map(async (file) => {
+      if (file.mimeType !== DRIVE_SHORTCUT_MIME) return file;
+      const targetId = file.shortcutDetails?.targetId;
+      if (!targetId || !isDriveId(targetId)) return file;
+      try {
+        const target = await getDriveFileMetadataReadOnly(config, targetId);
+        if (!target || target.trashed) return file;
+        return { ...target, name: file.name };
+      } catch {
+        return file;
+      }
+    }),
+  );
+
+  return resolved.sort((a, b) => {
+    const aFolder = isDriveFolder(a) ? 0 : 1;
+    const bFolder = isDriveFolder(b) ? 0 : 1;
+    return aFolder - bFolder;
+  });
+}
+
+/**
+ * Streams raw file bytes from Google Drive API v3 (`files.get?alt=media`)
+ * using the read-only Web Crypto token. Returns the raw `Response` directly
+ * so callers pipe `response.body` without buffering inside the 128 MB RAM cap.
+ */
+export async function streamDriveFileReadOnly(
+  config: DriveIntegrationConfig,
+  fileId: string,
+  method: "GET" | "HEAD" = "GET",
+  rangeHeader?: string | null,
+): Promise<Response> {
+  if (!isDriveId(fileId)) {
+    throw new Error("Invalid Drive file ID.");
+  }
+  const token = await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const url = new URL(`${DRIVE_FILES_URL}/${fileId}`);
+  url.searchParams.set("alt", "media");
+  url.searchParams.set("supportsAllDrives", "true");
+
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (rangeHeader) {
+    headers["Range"] = rangeHeader;
+  }
+
+  return fetch(url, {
+    method,
+    headers,
+  });
+}
+

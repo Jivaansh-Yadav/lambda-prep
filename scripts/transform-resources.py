@@ -144,6 +144,7 @@ def meta_of(node):
         'createdTime': node.get('createdTime'),
         'modifiedTime': node.get('modifiedTime'),
         'size': node.get('size'),
+        'md5Checksum': node.get('md5Checksum'),
     }
 
 

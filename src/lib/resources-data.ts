@@ -7,6 +7,7 @@ export interface ResourceItem {
   createdTime?: string | null;
   modifiedTime?: string | null;
   size?: string | number | null;
+  md5Checksum?: string | null;
 }
 export interface ResourceFolderNode {
   type: 'folder';

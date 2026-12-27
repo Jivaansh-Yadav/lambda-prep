@@ -279,6 +279,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             fileId={active.id}
             title={active.name}
             fileSizeBytes={sizeBytes}
+            md5Checksum={active.md5Checksum}
             inverted={inverted}
             onToggleInverted={toggleInverted}
             isFullscreen={isFullscreen}

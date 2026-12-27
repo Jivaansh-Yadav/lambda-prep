@@ -8,6 +8,7 @@
  */
 
 export const RESOURCE_DOWNLOAD_ENDPOINT = "/api/resources/download";
+export const FILES_LIST_ENDPOINT = "/api/files";
 
 /** Matches Google Drive's embedded preview toolbar idle fade (~2.8–3s). */
 export const TOOLBAR_IDLE_HIDE_MS = 2800;
@@ -22,16 +23,39 @@ export function isValidDriveFileId(fileId: string): boolean {
   return DRIVE_FILE_ID_PATTERN.test(fileId.trim());
 }
 
+const MD5_HEX_PATTERN = /^[a-f0-9]{32}$/i;
+
+/** Normalizes a Google Drive `md5Checksum` to lowercase 32-char hex, or null if invalid. */
+export function normalizeMd5Checksum(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  return MD5_HEX_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+/** True when `value` is a valid 32-character hexadecimal MD5 checksum. */
+export function isValidMd5Checksum(value: string | null | undefined): value is string {
+  return normalizeMd5Checksum(value) !== null;
+}
+
 export type DownloadDispositionMode = "attachment" | "inline";
 
-/** Builds the same-origin download or inline-stream URL for a cataloged Drive resource. */
+/**
+ * Builds the same-origin download or inline-stream URL for a Drive resource.
+ * When `version` is a valid Drive `md5Checksum`, appends `&v=<md5>` so
+ * Cloudflare Edge Cache can cache the PDF immutably until its bytes change.
+ */
 export function buildResourceDownloadUrl(
   fileId: string,
   mode: DownloadDispositionMode = "attachment",
+  version?: string | null | undefined,
 ): string {
   const params = new URLSearchParams({ id: fileId.trim() });
   if (mode === "inline") {
     params.set("mode", "inline");
+  }
+  const normalizedVersion = normalizeMd5Checksum(version);
+  if (normalizedVersion) {
+    params.set("v", normalizedVersion);
   }
   return `${RESOURCE_DOWNLOAD_ENDPOINT}?${params.toString()}`;
 }

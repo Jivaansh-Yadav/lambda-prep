@@ -40,7 +40,6 @@ import {
 import {
   INK_COLORS,
   INK_WIDTH_PRESETS,
-  PDF_MAX_INLINE_BYTES,
   PDF_ZOOM_LEVELS,
   clampPageNumber,
   computeFitWidthZoom,
@@ -50,6 +49,7 @@ import {
   type InkTool,
 } from "@/lib/pdf-viewer";
 import { detectDevicePerf } from "@/lib/device-perf";
+import { computePrefetchWindow, isPageInPrefetchWindow } from "@/lib/pdf-page-prefetch";
 import { PdfRenderQueue } from "@/lib/pdf-render-queue";
 import {
   DEFAULT_PDF_LAYOUT_PREFS,
@@ -73,6 +73,7 @@ interface PdfReaderProps {
   fileId: string;
   title: string;
   fileSizeBytes?: number | null | undefined;
+  md5Checksum?: string | null | undefined;
   inverted: boolean;
   onToggleInverted: () => void;
   isFullscreen: boolean;
@@ -105,11 +106,12 @@ interface CachedPageText {
   height: number;
 }
 
-type ReaderStatus = "loading" | "ready" | "fallback";
+type ReaderStatus = "loading" | "ready" | "error";
 
 const MAX_UNDO_STEPS = 30;
 const PAGE_TURN_UNLOCK_MS = 20;
 const RESTORE_TOAST_MS = 3600;
+const EMPTY_STROKES: readonly InkStroke[] = [];
 
 function easeOutCubic(t: number): number {
   return 1 - (1 - t) ** 3;
@@ -118,7 +120,7 @@ function easeOutCubic(t: number): number {
 export function PdfReader({
   fileId,
   title,
-  fileSizeBytes,
+  md5Checksum,
   inverted,
   onToggleInverted,
   isFullscreen,
@@ -180,8 +182,8 @@ export function PdfReader({
   const [loadingStage, setLoadingStage] = useState("Connecting to document…");
   const [loadProgress, setLoadProgress] = useState(0);
   const [scrollProgress, setScrollProgress] = useState(0);
-  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
-  const [fallbackLoaded, setFallbackLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [containerWidth, setContainerWidth] = useState(720);
 
   // Toolbar visibility (auto-hides on scroll down, progress bar stays pinned).
@@ -256,9 +258,14 @@ export function PdfReader({
     onDoubleTapZoom: handleDoubleTapZoom,
   });
 
-  const inlineSrc = useMemo(() => buildResourceDownloadUrl(fileId, "inline"), [fileId]);
-  const downloadSrc = useMemo(() => buildResourceDownloadUrl(fileId, "attachment"), [fileId]);
-  const previewSrc = `https://drive.google.com/file/d/${fileId}/preview`;
+  const inlineSrc = useMemo(
+    () => buildResourceDownloadUrl(fileId, "inline", md5Checksum),
+    [fileId, md5Checksum],
+  );
+  const downloadSrc = useMemo(
+    () => buildResourceDownloadUrl(fileId, "attachment", md5Checksum),
+    [fileId, md5Checksum],
+  );
 
   const totalStrokeCount = useMemo(() => countInkStrokes(inkDoc), [inkDoc]);
   const currentPageStrokeCount = (inkDoc[currentPage] ?? []).length;
@@ -330,17 +337,79 @@ export function PdfReader({
   }, [fileId, status]);
 
   // Track viewport container width and toolbar height so overlay chrome causes zero layout shift.
+  // Measuring on mount ensures containerWidth is already accurate before status becomes "ready".
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const measure = () => {
-      setContainerWidth(Math.max(240, el.clientWidth));
+      const next = Math.max(240, el.clientWidth);
+      setContainerWidth((prev) => (prev === next ? prev : next));
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [status]);
+  }, []);
+
+  // Shared pair of IntersectionObservers for all pages so 200+ page PDFs don't
+  // create hundreds of independent observer instances.
+  const pageVisibilityHandlersRef = useRef<
+    Map<Element, { onMount: () => void; onRelease: () => void }>
+  >(new Map());
+  const sharedMountObserverRef = useRef<IntersectionObserver | null>(null);
+  const sharedReleaseObserverRef = useRef<IntersectionObserver | null>(null);
+
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const handlersMap = pageVisibilityHandlersRef.current;
+    const mountObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            handlersMap.get(entry.target)?.onMount();
+          }
+        }
+      },
+      { root, rootMargin: perf.mountMargin },
+    );
+    const releaseObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            handlersMap.get(entry.target)?.onRelease();
+          }
+        }
+      },
+      { root, rootMargin: perf.releaseMargin },
+    );
+    sharedMountObserverRef.current = mountObserver;
+    sharedReleaseObserverRef.current = releaseObserver;
+    for (const el of handlersMap.keys()) {
+      mountObserver.observe(el);
+      releaseObserver.observe(el);
+    }
+    return () => {
+      mountObserver.disconnect();
+      releaseObserver.disconnect();
+      sharedMountObserverRef.current = null;
+      sharedReleaseObserverRef.current = null;
+    };
+  }, [perf.mountMargin, perf.releaseMargin]);
+
+  const registerVisibilityHandlers = useCallback(
+    (el: HTMLDivElement, handlers: { onMount: () => void; onRelease: () => void }) => {
+      pageVisibilityHandlersRef.current.set(el, handlers);
+      sharedMountObserverRef.current?.observe(el);
+      sharedReleaseObserverRef.current?.observe(el);
+      return () => {
+        pageVisibilityHandlersRef.current.delete(el);
+        sharedMountObserverRef.current?.unobserve(el);
+        sharedReleaseObserverRef.current?.unobserve(el);
+      };
+    },
+    [],
+  );
 
   useEffect(() => {
     const chromeEl = chromeRef.current;
@@ -389,8 +458,7 @@ export function PdfReader({
     setCurrentPage(1);
     setLoadProgress(0);
     setScrollProgress(0);
-    setFallbackReason(null);
-    setFallbackLoaded(false);
+    setLoadError(null);
     setRestoreToast(null);
     setUndoStack([]);
     setRedoStack([]);
@@ -400,16 +468,6 @@ export function PdfReader({
     setConfirmClearAll(false);
     setToolbarHidden(false);
     dirtyRef.current = false;
-
-    if (
-      typeof fileSizeBytes === "number" &&
-      Number.isFinite(fileSizeBytes) &&
-      fileSizeBytes > PDF_MAX_INLINE_BYTES
-    ) {
-      setStatus("fallback");
-      setFallbackReason("large-file");
-      return;
-    }
 
     setStatus("loading");
     setLoadingStage("Connecting to document…");
@@ -438,6 +496,9 @@ export function PdfReader({
           standardFontDataUrl: "/pdfjs/standard_fonts/",
           wasmUrl: "/pdfjs/wasm/",
           withCredentials: false,
+          rangeChunkSize: 512 * 1024,
+          disableAutoFetch: true,
+          disableStream: true,
         });
         activeTask = loadingTask;
 
@@ -486,9 +547,20 @@ export function PdfReader({
         }
       } catch (err) {
         if (cancelled) return;
-        console.warn("PDF.js inline viewer unavailable; falling back to preview:", err);
-        setFallbackReason("inline-error");
-        setStatus("fallback");
+        console.warn("PDF.js failed to load document:", err);
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status: unknown }).status)
+            : null;
+        const message = err instanceof Error ? err.message : "";
+        if (status === 503 || status === 429 || message.includes("429") || message.includes("503")) {
+          setLoadError("This PDF is temporarily busy on Google Drive. Please wait a moment and retry.");
+        } else if (status === 404 || message.includes("404")) {
+          setLoadError("This PDF could not be found in Drive.");
+        } else {
+          setLoadError("Unable to load this PDF right now. Please retry or download the file.");
+        }
+        setStatus("error");
       }
     };
 
@@ -509,7 +581,7 @@ export function PdfReader({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId, fileSizeBytes, inlineSrc]);
+  }, [fileId, inlineSrc, retryCount]);
 
   // Once pages mount after restore, jump instantly to the restored page.
   useEffect(() => {
@@ -1102,6 +1174,37 @@ export function PdfReader({
     .filter(Boolean)
     .join(" ");
 
+  // Prefetch neighboring page byte-chunks and metadata into RAM so scrolling
+  // and page turns render immediately without hitting a blank wait screen.
+  useEffect(() => {
+    if (!pdf || numPages <= 0) return;
+    renderQueue.setActivePage(currentPage);
+
+    let cancelled = false;
+    const windowPages = computePrefetchWindow({
+      activePage: currentPage,
+      numPages,
+      ahead: perf.prefetchAhead,
+      behind: perf.prefetchBehind,
+    });
+
+    const warmNeighbors = async () => {
+      for (const pageNum of windowPages) {
+        if (cancelled) return;
+        try {
+          await pdf.getPage(pageNum);
+        } catch {
+          // Best-effort warmup; page render handles real errors independently.
+        }
+      }
+    };
+    void warmNeighbors();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentPage, numPages, pdf, perf.prefetchAhead, perf.prefetchBehind, renderQueue]);
+
   const renderPageNode = (pageNum: number) => (
     <PdfPage
       key={`${fileId}-p-${pageNum}`}
@@ -1119,15 +1222,23 @@ export function PdfReader({
       inkColor={inkColor}
       penWidth={widthPreset.penWidth}
       highlighterWidth={widthPreset.highlighterWidth}
-      strokes={annotationsVisible ? (inkDoc[pageNum] ?? []) : []}
+      strokes={annotationsVisible ? (inkDoc[pageNum] ?? EMPTY_STROKES) : EMPTY_STROKES}
       dprCap={perf.dprCap}
       maxCanvasPixels={perf.maxCanvasPixels}
       mountMargin={perf.mountMargin}
       releaseMargin={perf.releaseMargin}
+      prefetchActive={isPageInPrefetchWindow(
+        pageNum,
+        currentPage,
+        numPages,
+        perf.prefetchAhead,
+        perf.prefetchBehind,
+      )}
       searchHighlights={highlightsByPage.get(pageNum)}
       activeMatchIndex={activeMatchIdx}
       searchMatchCount={highlightsByPage.get(pageNum)?.length ?? 0}
       isActiveSearchPage={activeSearchPage === pageNum}
+      registerVisibilityHandlers={registerVisibilityHandlers}
       onStrokeCommit={handleStrokeCommit}
       onStrokeErase={handleStrokeErase}
       registerPageElement={registerPageElement}
@@ -1903,34 +2014,32 @@ export function PdfReader({
           </div>
         )}
 
-        {status === "fallback" && (
-          <div className="pdf-fallback-wrap">
-            {fallbackReason === "large-file" && (
-              <div className="pdf-fallback-note">
-                Large PDF — showing streamlined preview. Use Download above for offline reading.
+        {status === "error" && (
+          <div className="pdf-reader-loading" role="alert">
+            <div className="pdf-loading-sheet flex flex-col items-center gap-3 text-center">
+              <FileText size={28} className="text-muted-foreground" />
+              <p className="max-w-sm text-sm font-medium text-foreground">
+                {loadError ?? "Unable to load this PDF right now."}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                >
+                  <RotateCcw size={14} />
+                  Retry
+                </button>
+                <a
+                  href={downloadSrc}
+                  download
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+                >
+                  <Download size={14} />
+                  Download PDF
+                </a>
               </div>
-            )}
-            <iframe
-              key={fileId}
-              src={previewSrc}
-              title={title}
-              loading="lazy"
-              allow="autoplay"
-              onLoad={() => setFallbackLoaded(true)}
-              className={inverted ? "resource-pdf-inverted" : undefined}
-            />
-            {!fallbackLoaded && (
-              <div className="pdf-reader-loading pdf-fallback-loading" role="status" aria-live="polite">
-                <div className="pdf-loading-sheet">
-                  <span className="frame-loading-message">
-                    <span className="frame-loading-message-text">Loading PDF preview…</span>
-                  </span>
-                  <div className="frame-loading-line is-title" />
-                  <div className="frame-loading-line" />
-                  <div className="frame-loading-line is-short" />
-                </div>
-              </div>
-            )}
+            </div>
           </div>
         )}
       </div>

@@ -10,6 +10,8 @@ import {
   extractDriveConfirmToken,
   inferDownloadContentType,
   isValidDriveFileId,
+  isValidMd5Checksum,
+  normalizeMd5Checksum,
   sanitizeDownloadFilename,
 } from "./download-url";
 
@@ -30,6 +32,19 @@ describe("download-url helpers", () => {
 
     const inlineUrl = buildResourceDownloadUrl("10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh", "inline");
     expect(inlineUrl).toBe(`${RESOURCE_DOWNLOAD_ENDPOINT}?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh&mode=inline`);
+
+    const md5 = "D41D8CD98F00B204E9800998ECF8427E";
+    expect(isValidMd5Checksum(md5)).toBe(true);
+    expect(normalizeMd5Checksum(md5)).toBe("d41d8cd98f00b204e9800998ecf8427e");
+    expect(isValidMd5Checksum("short")).toBe(false);
+    expect(
+      buildResourceDownloadUrl("10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh", "inline", md5),
+    ).toBe(
+      `${RESOURCE_DOWNLOAD_ENDPOINT}?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh&mode=inline&v=d41d8cd98f00b204e9800998ecf8427e`,
+    );
+    expect(
+      buildResourceDownloadUrl("10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh", "inline", "invalid!"),
+    ).toBe(`${RESOURCE_DOWNLOAD_ENDPOINT}?id=10t2FDtiAyxHVfqT0Mz849f3F3NMQOHWh&mode=inline`);
   });
 
   it("builds upstream drive.usercontent.google.com download URLs", () => {
