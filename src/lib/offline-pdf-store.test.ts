@@ -2,11 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OFFLINE_PDF_CACHE_NAME,
   OFFLINE_PDF_INDEX_KEY,
+  OFFLINE_PDF_TTL_MS,
   buildOfflinePdfCacheKey,
   getOfflinePdfMeta,
   getOfflineStorageUsedBytes,
+  isOfflineMetaExpired,
   isPdfSavedOffline,
   listOfflinePdfs,
+  pruneExpiredOfflinePdfs,
   readOfflinePdfBytes,
   removeOfflinePdf,
   savePdfOffline,
@@ -260,6 +263,105 @@ describe("offline-pdf-store", () => {
     });
     expect(bad.ok).toBe(false);
     expect(isPdfSavedOffline("img_bad")).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("retains offline PDFs for 7 days and expires stale entries on list, read, and prune", async () => {
+    expect(OFFLINE_PDF_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(SAMPLE_PDF_BYTES.slice(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Length": String(SAMPLE_PDF_BYTES.byteLength),
+          },
+        }),
+      ),
+    );
+
+    const saved = await savePdfOffline({
+      fileId: "ttl_fresh",
+      url: "/api/resources/download?id=ttl_fresh",
+      name: "Fresh.pdf",
+    });
+    expect(saved.ok).toBe(true);
+    if (saved.ok) {
+      expect(saved.meta.expiresAt).toBe(saved.meta.savedAt + OFFLINE_PDF_TTL_MS);
+      expect(isOfflineMetaExpired(saved.meta, saved.meta.savedAt + OFFLINE_PDF_TTL_MS - 1)).toBe(false);
+      expect(isOfflineMetaExpired(saved.meta, saved.meta.savedAt + OFFLINE_PDF_TTL_MS + 1)).toBe(true);
+    }
+
+    // Seed an expired entry (> 7 days old) in both cache and index.
+    const expiredSavedAt = Date.now() - OFFLINE_PDF_TTL_MS - 60_000;
+    const cache = await window.caches.open(OFFLINE_PDF_CACHE_NAME);
+    await cache.put(
+      buildOfflinePdfCacheKey("ttl_old"),
+      new Response(SAMPLE_PDF_BYTES.slice(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "X-Lambda-Saved-At": String(expiredSavedAt),
+          "X-Lambda-Expires-At": String(expiredSavedAt + OFFLINE_PDF_TTL_MS),
+        },
+      }),
+    );
+    const currentIndex = JSON.parse(window.localStorage.getItem(OFFLINE_PDF_INDEX_KEY) ?? "[]");
+    window.localStorage.setItem(
+      OFFLINE_PDF_INDEX_KEY,
+      JSON.stringify([
+        ...currentIndex,
+        {
+          fileId: "ttl_old",
+          name: "Expired.pdf",
+          sizeBytes: SAMPLE_PDF_BYTES.byteLength,
+          savedAt: expiredSavedAt,
+          expiresAt: expiredSavedAt + OFFLINE_PDF_TTL_MS,
+        },
+      ]),
+    );
+
+    // listOfflinePdfs hides expired entries immediately; readOfflinePdfBytes rejects expired ones.
+    expect(listOfflinePdfs().map((m) => m.fileId)).toEqual(["ttl_fresh"]);
+    expect(isPdfSavedOffline("ttl_old")).toBe(false);
+
+    // Even if cache has an entry without metadata or stale headers, readOfflinePdfBytes purges it.
+    await cache.put(
+      buildOfflinePdfCacheKey("ttl_header_old"),
+      new Response(SAMPLE_PDF_BYTES.slice(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "X-Lambda-Expires-At": String(Date.now() - 1000),
+        },
+      }),
+    );
+    expect(await readOfflinePdfBytes("ttl_header_old")).toBeNull();
+    expect(fakeCaches.store.has(buildOfflinePdfCacheKey("ttl_header_old"))).toBe(false);
+
+    // Re-seed an expired index entry and verify pruneExpiredOfflinePdfs removes it explicitly.
+    window.localStorage.setItem(
+      OFFLINE_PDF_INDEX_KEY,
+      JSON.stringify([
+        ...JSON.parse(window.localStorage.getItem(OFFLINE_PDF_INDEX_KEY) ?? "[]"),
+        {
+          fileId: "ttl_prune",
+          name: "Prune.pdf",
+          sizeBytes: SAMPLE_PDF_BYTES.byteLength,
+          savedAt: expiredSavedAt,
+          expiresAt: expiredSavedAt + OFFLINE_PDF_TTL_MS,
+        },
+      ]),
+    );
+    await cache.put(
+      buildOfflinePdfCacheKey("ttl_prune"),
+      new Response(SAMPLE_PDF_BYTES.slice(), { status: 200 }),
+    );
+    expect(await pruneExpiredOfflinePdfs()).toBe(1);
+    expect(fakeCaches.store.has(buildOfflinePdfCacheKey("ttl_prune"))).toBe(false);
+    expect(listOfflinePdfs().map((m) => m.fileId)).toEqual(["ttl_fresh"]);
+
     vi.unstubAllGlobals();
   });
 });

@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  __resetPdfCacheStateForTests,
+  PDF_CACHE_NAME,
+  buildBrowserChunkCacheUrl,
+} from "./pdf-cache-api";
 import {
   DEFAULT_PDF_CHUNK_SIZE,
+  RATE_LIMIT_MAX_RETRIES,
+  RATE_LIMIT_RETRY_DELAY_MS,
   classifyPageNavigation,
   computeAdaptiveChunkProfile,
   formatCompactBytes,
+  isRateLimitedPdfError,
   openChunkedPdfSession,
   parseContentRangeHeader,
   PdfRangeHttpError,
@@ -435,5 +443,137 @@ describe("pdf-range-transport", () => {
     ]);
 
     session.abort();
+  });
+
+  afterEach(() => {
+    delete (window as unknown as { caches?: CacheStorage }).caches;
+    __resetPdfCacheStateForTests();
+  });
+
+  it("reports cacheSource='browser' only when the entire PDF is cached locally, not for partial chunks", async () => {
+    const store = new Map<string, Response>();
+    const cacheApi: CacheStorage = {
+      open: async (name: string) => {
+        expect(name).toBe(PDF_CACHE_NAME);
+        return {
+          match: async (req: Request | string) => {
+            const key = typeof req === "string" ? req : req.url;
+            return store.get(key)?.clone();
+          },
+          put: async (req: Request | string, res: Response) => {
+            const key = typeof req === "string" ? req : req.url;
+            store.set(key, res.clone());
+          },
+          delete: async (req: Request | string) => store.delete(typeof req === "string" ? req : req.url),
+          keys: async () => Array.from(store.keys()).map((u) => new Request(u)),
+        } as unknown as Cache;
+      },
+      keys: async () => [PDF_CACHE_NAME],
+      delete: async () => true,
+      has: async () => true,
+      match: async () => undefined,
+    } as unknown as CacheStorage;
+    Object.defineProperty(window, "caches", { value: cacheApi, configurable: true });
+    __resetPdfCacheStateForTests();
+
+    const chunkBytes = new Uint8Array(512 * 1024);
+    chunkBytes.fill(7);
+    const partialKey = buildBrowserChunkCacheUrl("filePART123456", "md5partial", 0, chunkBytes.byteLength - 1);
+    store.set(
+      partialKey,
+      new Response(chunkBytes.slice(), {
+        status: 200,
+        headers: {
+          "X-Lambda-Cache": "HIT",
+          "X-Lambda-Edge-Colo": "SIN",
+          "X-Lambda-Cached-At": String(Date.now()),
+        },
+      }),
+    );
+
+    const partialSession = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=filePART123456&mode=inline",
+      fileId: "filePART123456",
+      md5Checksum: "md5partial",
+      knownTotalBytes: 4 * 1024 * 1024,
+    });
+    expect(partialSession.progressiveDone).toBe(false);
+    expect(partialSession.cacheSource).toBe("hit");
+    expect(partialSession.cacheSource).not.toBe("browser");
+    expect(partialSession.isEdgeCached).toBe(true);
+    expect(partialSession.edgeColo).toBe("SIN");
+    partialSession.abort();
+
+    // When cached chunk covers a MISS origin partial slice, report "miss" instead of "browser".
+    const missPartialKey = buildBrowserChunkCacheUrl("fileMISS123456", "md5miss", 0, chunkBytes.byteLength - 1);
+    store.set(
+      missPartialKey,
+      new Response(chunkBytes.slice(), {
+        status: 200,
+        headers: {
+          "X-Lambda-Cache": "MISS",
+          "X-Lambda-Cached-At": String(Date.now()),
+        },
+      }),
+    );
+    const missPartialSession = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=fileMISS123456&mode=inline",
+      fileId: "fileMISS123456",
+      md5Checksum: "md5miss",
+      knownTotalBytes: 4 * 1024 * 1024,
+    });
+    expect(missPartialSession.progressiveDone).toBe(false);
+    expect(missPartialSession.cacheSource).toBe("miss");
+    expect(missPartialSession.isEdgeCached).toBe(false);
+    missPartialSession.abort();
+
+    // When the entire PDF fits inside the cached entry, report "browser".
+    const smallBytes = new Uint8Array(200 * 1024);
+    const fullKey = buildBrowserChunkCacheUrl("fileFULL123456", "md5full", 0, smallBytes.byteLength - 1);
+    store.set(
+      fullKey,
+      new Response(smallBytes.slice(), {
+        status: 200,
+        headers: {
+          "X-Lambda-Cache": "MISS",
+          "X-Lambda-Cached-At": String(Date.now()),
+        },
+      }),
+    );
+    const fullSession = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=fileFULL123456&mode=inline",
+      fileId: "fileFULL123456",
+      md5Checksum: "md5full",
+      knownTotalBytes: smallBytes.byteLength,
+    });
+    expect(fullSession.progressiveDone).toBe(true);
+    expect(fullSession.cacheSource).toBe("browser");
+    expect(fullSession.isEdgeCached).toBe(true);
+    fullSession.abort();
+  });
+
+  it("identifies HTTP 429/503 rate-limit errors accurately and does not double-retry 429 immediately", async () => {
+    expect(RATE_LIMIT_MAX_RETRIES).toBe(3);
+    expect(RATE_LIMIT_RETRY_DELAY_MS).toBe(3000);
+    expect(isRateLimitedPdfError(new PdfRangeHttpError(429, "Too Many Requests"))).toBe(true);
+    expect(isRateLimitedPdfError(new PdfRangeHttpError(503, "Service Unavailable"))).toBe(true);
+    expect(isRateLimitedPdfError({ status: 429 })).toBe(true);
+    expect(isRateLimitedPdfError(new Error("Unexpected HTTP 429 for byte range"))).toBe(true);
+    expect(isRateLimitedPdfError(new PdfRangeHttpError(404, "Not Found"))).toBe(false);
+    expect(isRateLimitedPdfError(new PdfRangeHttpError(500, "Server Error"))).toBe(false);
+    expect(isRateLimitedPdfError(new Error("Network disconnected"))).toBe(false);
+
+    let calls = 0;
+    const mock429: typeof fetch = async () => {
+      calls += 1;
+      return new Response("Too Many Requests", { status: 429 });
+    };
+    await expect(
+      openChunkedPdfSession({
+        url: "https://lambda-prep.pages.dev/api/resources/download?id=rate429test&mode=inline",
+        fetchImpl: mock429,
+      }),
+    ).rejects.toBeInstanceOf(PdfRangeHttpError);
+    expect(calls).toBe(1);
   });
 });

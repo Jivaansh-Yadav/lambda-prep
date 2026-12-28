@@ -1,3 +1,5 @@
+import { logDevEvent } from './dev-console';
+
 export interface ResourceItem {
   name: string;
   id: string;
@@ -324,6 +326,7 @@ export async function loadAllLibraryFiles(classSlugs: readonly string[]): Promis
     lastLibraryLoadHadErrors = false;
     return libraryFilesCache;
   }
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const [communityRes, cisceRes] = await Promise.all([
     loadAllSourceFilesInternal('community', classSlugs),
     loadAllSourceFilesInternal('cisce', classSlugs),
@@ -334,6 +337,16 @@ export async function loadAllLibraryFiles(classSlugs: readonly string[]): Promis
   if (!hadErrors) {
     libraryFilesCache = combined;
   }
+  const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
+  logDevEvent(
+    'search',
+    hadErrors ? 'Global library index loaded with partial shards' : 'Global library index ready',
+    {
+      level: hadErrors ? 'warn' : 'ok',
+      detail: `${combined.length.toLocaleString()} files · ${elapsed}ms`,
+      ...(hadErrors ? {} : { onceKey: 'search:global-index' }),
+    },
+  );
   return combined;
 }
 

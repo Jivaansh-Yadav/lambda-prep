@@ -26,7 +26,7 @@ Cloudflare Pages
         └── Browser storage (localStorage + IndexedDB) — bookmarks, continue studying, preferences
 ```
 
-Nothing content-shaped is written by hand. The datasets in `src/data/` are build products of the pipeline (currently **6,921 files** across 4 classes).
+Nothing content-shaped is written by hand. The datasets in `src/data/` are build products of the pipeline (currently **6,897 files** across 4 classes).
 
 ## Pages
 
@@ -34,7 +34,8 @@ Nothing content-shaped is written by hand. The datasets in `src/data/` are build
 | --- | --- |
 | [Architecture](Architecture) | You need to understand the request path, SSR entry, security headers, routing, data loading, or docked footer |
 | [Bookmarks-and-Student-QoL](Bookmarks-and-Student-QoL) | You are working on `/bookmarks`, IndexedDB backup mirror, live persistence checks, share links, Continue studying, Timetables, or inline Report an issue |
-| [Resource-Search](Resource-Search) | You are touching `/resources` filename search: query syntax, facets, ranking, or the mobile filter sheet |
+| [Resource-Search](Resource-Search) | You are touching `/resources` filename search: query syntax, facets, ranking, parallel shard loading, or the mobile filter sheet |
+| [PDF-Viewer-and-Offline-Cache](PDF-Viewer-and-Offline-Cache) | You are working on the PDF.js reader, byte-range streaming, 7-day offline TTL, full-file-only Offline Cache badge, 429 retry + Drive preview fallback, ink layer, or DevTools console |
 | [Resource-Pipeline](Resource-Pipeline) | You are changing the crawler, a transform, sharding, or the CI workflow |
 | [Doxxmarks-and-Revision-Notes](Doxxmarks-and-Revision-Notes) | An “Open Doxxmarks” link lands on the wrong page, or exit counts look wrong |
 | [Admin-and-Analytics](Admin-and-Analytics) | You are touching the passcode gate, Overview, **Reports**, Deep Analytics, PDF exports, or workflow tracker |
@@ -42,6 +43,7 @@ Nothing content-shaped is written by hand. The datasets in `src/data/` are build
 | [Deployment](Deployment) | You are shipping, configuring D1 bindings/secrets, or debugging a Pages build |
 | [SEO-and-Short-Links](SEO-and-Short-Links) | Canonical tags, sitemap, OG images, `/drive`, `/github` |
 | [Operations-Runbook](Operations-Runbook) | Something is broken in production right now |
+| [Changelog-and-Legacy-Decisions](Changelog-and-Legacy-Decisions) | You need to backtrack **why** a legacy behavior was removed or replaced and what ships instead |
 | [Contributing](Contributing) | Local setup, conventions, tests, code style |
 
 ## Conventions used in this wiki

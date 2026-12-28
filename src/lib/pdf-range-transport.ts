@@ -222,6 +222,11 @@ export interface ChunkProgressSnapshot {
   edgeColo: string | null;
 }
 
+/** Number of paused retries on HTTP 429/503 before falling back to Google Drive preview. */
+export const RATE_LIMIT_MAX_RETRIES = 3;
+/** Pause duration between each 429 retry attempt (3 seconds). */
+export const RATE_LIMIT_RETRY_DELAY_MS = 3000;
+
 export class PdfRangeHttpError extends Error {
   readonly status: number;
 
@@ -230,6 +235,19 @@ export class PdfRangeHttpError extends Error {
     this.name = "PdfRangeHttpError";
     this.status = status;
   }
+}
+
+/** Returns true when a PDF load failure indicates HTTP 429/503 rate limiting or busy origin. */
+export function isRateLimitedPdfError(err: unknown): boolean {
+  if (err instanceof PdfRangeHttpError) {
+    return err.status === 429 || err.status === 503;
+  }
+  if (err && typeof err === "object" && "status" in err) {
+    const status = Number((err as { status: unknown }).status);
+    if (status === 429 || status === 503) return true;
+  }
+  const msg = err instanceof Error ? err.message : "";
+  return /\b(429|503)\b/.test(msg);
 }
 
 /**
@@ -408,7 +426,12 @@ export async function openChunkedPdfSession({
           if (res.status === 200 || res.status === 206) {
             return res;
           }
-          if (res.status >= 500 && attempt === 0 && !controller.signal.aborted) {
+          if (
+            res.status >= 500 &&
+            res.status !== 503 &&
+            attempt === 0 &&
+            !controller.signal.aborted
+          ) {
             continue;
           }
           throw new PdfRangeHttpError(
@@ -417,7 +440,11 @@ export async function openChunkedPdfSession({
           );
         } catch (err) {
           lastError = err;
-          if (controller.signal.aborted || attempt === 1) {
+          if (
+            controller.signal.aborted ||
+            attempt === 1 ||
+            isRateLimitedPdfError(err)
+          ) {
             throw err;
           }
         }
@@ -449,8 +476,17 @@ export async function openChunkedPdfSession({
       totalBytes =
         knownTotalBytes && knownTotalBytes > 0 ? knownTotalBytes : browserHit.data.byteLength;
       progressiveDone = browserHit.data.byteLength >= totalBytes;
-      isEdgeCached = true;
-      cacheSource = "browser";
+      // Only show the "Offline Cache" badge when the ENTIRE file is stored locally,
+      // not merely a partial initial byte-range slice.
+      if (progressiveDone) {
+        isEdgeCached = true;
+        cacheSource = "browser";
+      } else {
+        const storedOriginHit =
+          browserHit.headers.get("x-lambda-cache")?.toUpperCase() === "HIT";
+        isEdgeCached = storedOriginHit;
+        cacheSource = storedOriginHit ? "hit" : "miss";
+      }
     }
   }
 

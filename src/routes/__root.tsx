@@ -22,6 +22,15 @@ import { captureCampaignTouch } from "../lib/campaign-tracking";
 import { trackEngagementRoute } from "../lib/engagement-tracker";
 import { resolveBeaconToken } from "../lib/cf-beacon";
 import { ThemeProvider, themeBootstrapScript } from "../lib/theme";
+import { logDevBootBanner, logDevEvent, registerDevStatusHelper } from "../lib/dev-console";
+import {
+  OFFLINE_PDF_TTL_MS,
+  getOfflineStorageUsedBytes,
+  listOfflinePdfs,
+  pruneExpiredOfflinePdfs,
+} from "../lib/offline-pdf-store";
+import { PDF_CACHE_NAME, PDF_CHUNK_CACHE_TTL_MS } from "../lib/pdf-cache-api";
+import { formatFileSize } from "../lib/format";
 
 /** A torn-page book glyph for the 404 state — drawn by hand instead of
  * pulled from the icon set so the ripped corner reads clearly at this size. */
@@ -376,14 +385,73 @@ function RootComponent() {
     return () => window.removeEventListener("vite:preloadError", onPreloadError);
   }, []);
 
+  // Boot DevTools diagnostics banner + live `__lambdaStatus()` inspector.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    logDevBootBanner({
+      route: window.location.pathname,
+      online: navigator.onLine,
+      ttlDays: Math.round(OFFLINE_PDF_TTL_MS / (24 * 60 * 60 * 1000)),
+    });
+    registerDevStatusHelper(async () => {
+      const saved = listOfflinePdfs();
+      let chunkCacheEntries = 0;
+      if ("caches" in window && window.caches) {
+        try {
+          const cache = await window.caches.open(PDF_CACHE_NAME);
+          chunkCacheEntries = (await cache.keys()).length;
+        } catch {
+          chunkCacheEntries = 0;
+        }
+      }
+      const swActive =
+        "serviceWorker" in navigator
+          ? Boolean(navigator.serviceWorker.controller)
+          : false;
+      return {
+        online: navigator.onLine,
+        route: window.location.pathname,
+        offlineCacheTtlDays: Math.round(OFFLINE_PDF_TTL_MS / (24 * 60 * 60 * 1000)),
+        chunkCacheTtlDays: Math.round(PDF_CHUNK_CACHE_TTL_MS / (24 * 60 * 60 * 1000)),
+        serviceWorkerActive: swActive,
+        offlinePdfCount: saved.length,
+        offlineBytes: getOfflineStorageUsedBytes(saved),
+        chunkCacheEntries,
+      };
+    });
+    void pruneExpiredOfflinePdfs().then((pruned) => {
+      const saved = listOfflinePdfs();
+      const used = formatFileSize(getOfflineStorageUsedBytes(saved)) ?? "0 B";
+      if (pruned > 0) {
+        logDevEvent("offline", `Pruned ${pruned} expired offline PDF${pruned === 1 ? "" : "s"}`, {
+          detail: `${saved.length} active (${used}) · TTL 7d`,
+          onceKey: "offline:init",
+        });
+      } else {
+        logDevEvent("offline", "Offline store ready", {
+          detail: `${saved.length} full PDFs (${used}) · TTL 7d`,
+          onceKey: "offline:init",
+        });
+      }
+    });
+  }, []);
+
   // Register offline-first service worker (caches /offline & PDF.js assets).
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
     const isProdLike = window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
     if (!isProdLike) return;
-    navigator.serviceWorker.register("/sw.js").catch(() => {
-      // Ignore SW registration errors on restricted preview iframes.
-    });
+    navigator.serviceWorker
+      .register("/sw.js")
+      .then((reg) => {
+        logDevEvent("sw", "Service worker active", {
+          detail: reg.active ? "controlling" : reg.installing ? "installing" : "registered",
+          onceKey: "sw:init",
+        });
+      })
+      .catch(() => {
+        // Ignore SW registration errors on restricted preview iframes.
+      });
   }, []);
 
   // Always redirect to /offline whenever there is no internet connection.

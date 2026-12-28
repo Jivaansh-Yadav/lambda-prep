@@ -2,7 +2,7 @@
 
 `/resources` is a **filename search over every file in both collections** — Community and CISCE, all four classes — not a class browser. The two browsable catalogues live at `/resources/community` and `/resources/cisce` and are reached from a result card, from the two collection cards on the idle page, or from a class page.
 
-The corpus is every `ResourceItem` in both sources for every class: **7,668 files** at the time of writing (`src/data/resource-counts.json` → `grandTotal`). Treat that number as derived, never hard-code it in UI copy.
+The corpus is every `ResourceItem` in both sources for every class: **6,897 files** at the time of writing (`src/data/resource-counts.json` → `grandTotal`). Treat that number as derived, never hard-code it in UI copy.
 
 ## URL contract
 
@@ -80,7 +80,7 @@ Name sorts use `localeCompare(..., { numeric: true })`, so `2`, `10` and `22-23`
 
 ## How a result is produced
 
-1. `loadAllLibraryFiles(classSlugs)` fetches both sources for all classes, once, and memoises the result in a module-level cache. It is called on the first keystroke (`onActivateCorpus`), not on mount — the idle page must not download the whole catalogue.
+1. `loadAllLibraryFiles(classSlugs)` fetches both sources for all classes in bounded parallel batches (`SHARD_CONCURRENCY = 6`), using `importWithRetry()` and `Promise.allSettled()` so one flaky shard never crashes the whole search page. Partial failures are never cached, and successful loads emit a `[λ search] ✓ Global library index ready` DevTools log. It is called when `corpusRequested` activates (first keystroke or direct `/resources?q=...`), not on the idle page.
 2. `enrichSearchableFiles()` precomputes, per file: lowercase name, separator-normalised tokens, folder trail, display group, file kind, categories, years, size and timestamp. This is the expensive pass and runs once per corpus.
 3. `computeAvailableFacets()` derives the facet lists from the enriched corpus.
 4. `useAdvancedFileSearch(corpus, filters, 120)` debounces the query by 120 ms, then `executeAdvancedSearch()` applies the facets, scores the query against that pool and sorts. In `smart` mode scoring is a cheap substring pass over precomputed lowercase text; **Fuse.js is only a fallback** for when nothing matched, which is what buys typo tolerance (`physiks prelm` → `Physics_Prelim`) without letting fuzzy noise into every result list.

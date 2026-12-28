@@ -3,6 +3,7 @@ import {
   __resetPdfCacheStateForTests,
   buildBrowserChunkCacheUrl,
   PDF_CACHE_NAME,
+  PDF_CHUNK_CACHE_TTL_MS,
   readCachedPdfChunk,
   runPdfCacheHousekeeping,
   writeCachedPdfChunk,
@@ -145,5 +146,41 @@ describe("pdf-cache-api", () => {
 
     expect(await readCachedPdfChunk("fileABC1234567", null, 0, 3)).toBeNull();
     expect(await writeCachedPdfChunk("fileABC1234567", null, 0, 3, new Uint8Array([1, 2, 3, 4]))).toBe(false);
+  });
+
+  it("expires cached PDF chunks older than 7 days on read and housekeeping", async () => {
+    expect(PDF_CHUNK_CACHE_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+    const mem = makeMemoryCacheStorage();
+    win.caches = mem.storage;
+    const cache = await mem.storage.open(PDF_CACHE_NAME);
+
+    const expiredTs = String(Date.now() - PDF_CHUNK_CACHE_TTL_MS - 5_000);
+    const staleKey1 = buildBrowserChunkCacheUrl("fileTTL123456", null, 0, 3);
+    const staleKey2 = buildBrowserChunkCacheUrl("fileTTL123456", null, 4, 7);
+    await cache.put(
+      staleKey1,
+      new Response(new Uint8Array([1, 2, 3, 4]), {
+        headers: { "X-Lambda-Cached-At": expiredTs },
+      }),
+    );
+    await cache.put(
+      staleKey2,
+      new Response(new Uint8Array([5, 6, 7, 8]), {
+        headers: { "X-Lambda-Cached-At": expiredTs },
+      }),
+    );
+    await writeCachedPdfChunk("fileTTL123456", null, 8, 11, new Uint8Array([9, 10, 11, 12]));
+
+    // Reading staleKey1 deletes it and returns null.
+    expect(await readCachedPdfChunk("fileTTL123456", null, 0, 3)).toBeNull();
+    expect(await cache.match(staleKey1)).toBeUndefined();
+
+    // Housekeeping purges staleKey2 even when under maxEntries, keeping fresh chunk intact.
+    const res = await runPdfCacheHousekeeping(50);
+    expect(res.evictedEntries).toBe(1);
+    expect(await cache.match(staleKey2)).toBeUndefined();
+    expect(Array.from((await readCachedPdfChunk("fileTTL123456", null, 8, 11)) ?? [])).toEqual([
+      9, 10, 11, 12,
+    ]);
   });
 });

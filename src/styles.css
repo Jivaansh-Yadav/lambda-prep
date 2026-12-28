@@ -2160,6 +2160,11 @@ body.pseudo-fullscreen-open { overflow: hidden; }
 .pdf-reader-viewport.is-drawing {
   user-select: none;
 }
+.pdf-reader-viewport.is-fallback {
+  overflow: hidden;
+  padding: 0;
+  scrollbar-gutter: auto;
+}
 
 .pdf-pages-stack {
   display: flex;

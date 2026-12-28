@@ -7,12 +7,12 @@
 <br />
 
 <a href="https://lambda-prep.pages.dev"><img src="https://img.shields.io/badge/Live-lambda--prep.pages.dev-3b82f6?style=flat-square&logo=cloudflare&logoColor=white&labelColor=04070f" alt="Live site" /></a>
-<img src="https://img.shields.io/badge/Resources-6%2C921%2B-22c55e?style=flat-square&labelColor=04070f" alt="6,921+ resources" />
+<img src="https://img.shields.io/badge/Resources-6%2C897%2B-22c55e?style=flat-square&labelColor=04070f" alt="6,897+ resources" />
 <img src="https://img.shields.io/badge/TanStack%20Start-React%2019-60a5fa?style=flat-square&logo=react&logoColor=61dafb&labelColor=04070f" alt="TanStack Start and React 19" />
 <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white&labelColor=04070f" alt="TypeScript" />
 <img src="https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?style=flat-square&logo=tailwindcss&logoColor=white&labelColor=04070f" alt="Tailwind CSS 4" />
 <img src="https://img.shields.io/badge/Database-Cloudflare%20D1-f6821f?style=flat-square&logo=cloudflare&logoColor=white&labelColor=04070f" alt="Cloudflare D1" />
-<img src="https://img.shields.io/badge/Tests-259%20passing-10b981?style=flat-square&logo=vitest&logoColor=white&labelColor=04070f" alt="259 tests passing" />
+<img src="https://img.shields.io/badge/Tests-391%20passing-10b981?style=flat-square&logo=vitest&logoColor=white&labelColor=04070f" alt="391 tests passing" />
 <img src="https://img.shields.io/badge/Schema-v3-8b5cf6?style=flat-square&labelColor=04070f" alt="Schema version 3" />
 <img src="https://img.shields.io/badge/License-Proprietary-64748b?style=flat-square&labelColor=04070f" alt="Proprietary license" />
 
@@ -44,15 +44,15 @@ Chapter video lessons live on the companion **Doxxmarks** site; every hand-off l
 
 ## Catalogue Snapshot
 
-> Auto-generated from `src/data/resource-counts.json` by `scripts/count-resources.py` (**6,921 files** total):
+> Auto-generated from `src/data/resource-counts.json` by `scripts/count-resources.py` (**6,897 files** total):
 
 | Class | Board | CISCE | Community | Total |
 | :--- | :---: | ---: | ---: | ---: |
 | **Class 9** (`icse-9`) | ICSE | 27 | 10 | **37** |
-| **Class 10** (`icse-10`) | ICSE | 370 | 5,245 | **5,615** |
+| **Class 10** (`icse-10`) | ICSE | 370 | 5,221 | **5,591** |
 | **Class 11** (`isc-11`) | ISC | 42 | 43 | **85** |
 | **Class 12** (`isc-12`) | ISC | 390 | 794 | **1,184** |
-| **Grand Total** | | **829** | **6,092** | **6,921** |
+| **Grand Total** | | **829** | **6,068** | **6,897** |
 
 ---
 
@@ -64,10 +64,11 @@ Chapter video lessons live on the companion **Doxxmarks** site; every hand-off l
 - **Persistent Dual-Layer Storage** — Bookmarks mirror between versioned `localStorage` and **IndexedDB** (`lambda-prep-study-db`), automatically re-verify `navigator.storage.persisted()` and `permissions` on load/focus/visibility change, display live `localStorage` / `IndexedDB` health with a manual sync button, and offer one-click persistent-storage requests.
 - **Zero-Backend Share Links** — Share one label (`#study-list=...`) or every label (`#bookmarks=...`) with a built-in **Copy** button. Payloads are URL-safe base64 JSON in the URL hash — nothing touches the server, and recipients merge a copy directly into their own browser.
 - **Streamlined Resource Bookmark Picker** — Clicking the bookmark button inside any resource viewer opens a focused multi-select label checklist with checkmarks and an inline **Add label** input.
-- **Continue Studying Strip** — Keeps a local, zero-account strip of recently viewed PDFs (with last page tracking) on Home and Class Hubs.
+- **Continue Studying Strip** — Enlarged 3-column local strip of recently viewed PDFs (with last page tracking) on Home and Class Hubs.
 - **Exam Timetables & Countdown Planner (`/timetables`)** — Live days-left countdown tied into ICSE 2027 & ISC 2027 exam schedules with quick links to subject resources.
+- **Resilient PDF Reader & 7-Day Offline Cache** — Adaptive byte-range PDF.js streaming (`pdf-range-transport.ts`), strict **full-file-only** *Offline Cache* badge, automatic **7-day TTL** for both `offline-pdfs-v1` and `pdf-chunks-v1`, **3 paused retries (3s countdown window)** on HTTP `429`/`503` followed by a heavy-load notice banner + Google Drive preview iframe fallback (with dark-mode invert support), upgraded Excalidraw-style taper pen with fast-stroke flush fix, and randomized study tips / subject puns on the loading screen.
 - **Inline “Report an issue”** — Flag broken links, wrong papers, typos, or missing pages right from the resource viewer with the Drive file ID pre-attached; reports land straight in the Admin **Reports** inbox.
-- **Fast Search & Virtualised Viewing** — Global Fuse.js filename search (`/resources`), virtualised grids (`@tanstack/react-virtual`), dark-mode PDF invert toggle, fullscreen reader, ratings, views, shares, comments, trending strips, brand-styled QR codes, and bilingual UI (`en-US`, `zh-CN`).
+- **Fast Search & Virtualised Viewing** — Global Fuse.js filename search (`/resources`) with bounded parallel retryable shard loading (`SHARD_CONCURRENCY = 6`), virtualised grids (`@tanstack/react-virtual`), dark-mode PDF invert toggle, fullscreen reader, ratings, views, shares, comments, trending strips, brand-styled QR codes, bilingual UI (`en-US`, `zh-CN`), and clean DevTools diagnostics (`await __lambdaStatus()`).
 
 ### For Admin (`/admin`)
 
@@ -129,7 +130,24 @@ Fail-fast by design, protected by a `concurrency` group (`update-resource-datase
 | **Styling & UI** | Tailwind CSS 4 · Radix UI primitives · Lucide icons · Recharts |
 | **Search & Lists** | Fuse.js · `@tanstack/react-virtual` · `cmdk` |
 | **Exports & Media** | `jspdf` + `jspdf-autotable` · `@videojs/react` (HLS) · bundled QR encoder |
-| **Quality** | Vitest (38 suites, 259 tests) · ESLint · Prettier |
+| **Quality** | Vitest (64 suites, 391 tests) · ESLint · Prettier |
+
+---
+
+## Recent Changes & Legacy Replacements
+
+Full backtracking history (what was removed, why, and which files changed) lives in **[Changelog & Legacy Decisions](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Changelog-and-Legacy-Decisions)**.
+
+| Area | Legacy behavior removed | Why | Current solution |
+| :--- | :--- | :--- | :--- |
+| **Offline Cache badge** | Shown on partial `512 KiB` chunk cache hits | Misled users into thinking the full PDF was saved offline | Shown **only** for full-file offline storage (`offline-pdfs-v1` or `progressiveDone === true`) |
+| **Offline / chunk TTL** | Cached forever with no age expiry | Stale files piled up without refreshing | **7-day TTL** enforced in both `offline-pdfs-v1` and `pdf-chunks-v1` |
+| **HTTP 429 / 503 errors** | Immediate duplicate retry + dead-end error screen | Doubled Drive quota bursts & blocked reading | **1 request per attempt**, **3×3s paused retries** with live countdown, then heavy-load banner + Google Drive preview iframe |
+| **Fallback banner overlap** | `.content-sandbox-frame iframe` covered notice bar | Global `position: absolute; inset: 0;` rule overlapped the banner | Reused `.pdf-fallback-wrap` + `.pdf-reader-viewport.is-fallback` for a pinned banner above a flush iframe |
+| **Ink layer fast strokes** | Pending rAF could miss fast pen/taper flicks | Strokes vanished until the next stroke triggered repaint | `pendingStrokesRef`, cancelled stale rAF, `getCoalescedEvents()`, synchronous `pointerup` flush, stronger taper width contrast |
+| **Search chunk loading** | Unretried sequential imports & SW HTML caching | Triggered stale-chunk flashes after deploys | Parallel retryable batches (`SHARD_CONCURRENCY = 6`), partial-failure resilience, `vite:preloadError` reload guard, SW HTML guard |
+| **`/admin` SSR leak** | `getAdminSiteEngagement` mixed into `engagement-server.ts` | Leaked `node:async_hooks` into client bundle | Extracted pure `admin-engagement-server.ts` + `useOptionalI18n()` root error guard |
+| **DevTools console** | Raw stack warnings & silent background tasks | Looked noisy while hiding cache/SW health | Styled, deduplicated `λ <scope>` milestones + `await __lambdaStatus()` helper |
 
 ---
 
@@ -141,16 +159,17 @@ lambda-prep/
 ├── wrangler.toml                    # Cloudflare Pages + D1 binding (lambda-prep-db)
 ├── src/
 │   ├── server.ts                    # SSR entry, short links, CSP & security headers
-│   ├── routes/                      # index · bookmarks · classes.* · resources.*
+│   ├── routes/                      # index · bookmarks · offline · classes.* · resources.*
 │   │                                # timetables.* · contribute · admin · sitemap[.]xml
-│   ├── components/lambda-prep/      # Shell, resource viewer, label picker, report modal
+│   ├── components/lambda-prep/      # Shell, PDF reader & ink layer, label picker, report modal
 │   │   └── admin-analytics/         # Overview, Deep Analytics, Class×Subject, Command Palette
-│   ├── lib/                         # db (D1) · study-storage (LS + IDB) · bookmarks-server
-│   │                                # admin-export (PDF/MD/CSV) · engagement-* · schema-version
-│   │                                # analytics-merge · analytics-breakdown · time-labels (IST)
+│   ├── lib/                         # db (D1) · study-storage (LS + IDB) · offline-pdf-store
+│   │                                # pdf-cache-api · pdf-range-transport · pdf-study-tips
+│   │                                # dev-console · admin-engagement-server · admin-export
+│   │                                # engagement-* · analytics-* · time-labels (IST)
 │   └── data/                        # Generated JSON catalogues, manifests & resource-counts.json
 ├── scripts/                         # Drive crawler, transforms, shard splitter, count generator
-├── public/                          # _headers · _redirects · robots.txt · OG assets
+├── public/                          # sw.js · _headers · _redirects · robots.txt · OG assets
 ├── wiki/                            # Versioned source of the GitHub wiki
 └── .github/workflows/               # update-resources.yml
 ```
@@ -164,7 +183,7 @@ git clone https://github.com/Jivaansh-Yadav/lambda-prep.git
 cd lambda-prep
 npm install            # or: bun install
 npm run dev            # Vite dev server on http://localhost:3000
-npm run test           # Vitest (38 test files, 259 tests)
+npm run test           # Vitest (64 test files, 391 tests)
 npm run lint           # ESLint correctness check
 npm run format         # Prettier formatting (opt-in)
 ```
@@ -215,7 +234,8 @@ The full subsystem documentation lives in the **[GitHub Wiki](https://github.com
 | [Home](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Home) | System overview and how every subsystem fits together |
 | [Architecture](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Architecture) | SSR entry, routes, security headers, CSP, code-splitting |
 | [Bookmarks & Student QoL](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Bookmarks-and-Student-QoL) | `/bookmarks`, IndexedDB mirror, share links, Report an issue, Timetables |
-| [Resource Search](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Search) | `/resources` Fuse.js search syntax, facets, and mobile sheet |
+| [Resource Search](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Search) | `/resources` Fuse.js search syntax, facets, parallel shard loading, and mobile sheet |
+| [PDF Viewer & Offline Cache](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/PDF-Viewer-and-Offline-Cache) | Byte-range streaming, full-file Offline Cache badge, 7-day TTL, 429 retries + Drive fallback, ink layer, DevTools console |
 | [Resource Pipeline](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Pipeline) | Crawl/transform/shard workflow and CI guardrails |
 | [Doxxmarks & Revision Notes](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Doxxmarks-and-Revision-Notes) | Outbound hand-off, class translation, and UTM attribution |
 | [Admin & Analytics](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Admin-and-Analytics) | Overview, Reports card, Deep Analytics, PDF export, workflow tracker |
@@ -223,6 +243,7 @@ The full subsystem documentation lives in the **[GitHub Wiki](https://github.com
 | [Deployment](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Deployment) | Cloudflare Pages preset, D1 bindings, env vars, wrangler |
 | [SEO & Short Links](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/SEO-and-Short-Links) | Canonical URL, sitemap route, OG assets, `/drive` & `/github` |
 | [Operations Runbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Operations-Runbook) | Weekly/on-demand refresh, troubleshooting, D1 schema checks |
+| [Changelog & Legacy Decisions](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Changelog-and-Legacy-Decisions) | Backtracking ledger: legacy behaviors removed, why, and what replaced them |
 | [Contributing](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Contributing) | Local setup, code style, testing conventions |
 
 ---

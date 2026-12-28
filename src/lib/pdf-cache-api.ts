@@ -4,10 +4,13 @@
  * corrupt-entry recovery, and restricted WebView/incognito fallbacks.
  */
 import { normalizeMd5Checksum } from "./download-url";
+import { logDevEvent } from "./dev-console";
 
 export const PDF_CACHE_NAME = "pdf-chunks-v1";
 export const MAX_PDF_CACHE_ENTRIES = 300;
 export const EVICT_ON_QUOTA_COUNT = 35;
+/** Retain browser-cached PDF chunks for 7 days (1 week). */
+export const PDF_CHUNK_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Default initial/hover chunk size: first 512 KB (bytes 0–524287). */
 export const HOVER_PREFETCH_BYTES = 512 * 1024;
@@ -124,9 +127,24 @@ export async function runPdfCacheHousekeeping(
   if (!cache) return { deletedLegacyBuckets, evictedEntries };
 
   try {
+    const now = Date.now();
     const keys = await cache.keys();
-    if (keys.length > maxEntries) {
-      evictedEntries = await evictOldestPdfCacheEntries(cache, keys.length - maxEntries);
+    const remainingKeys: Request[] = [];
+    for (const req of keys) {
+      try {
+        const res = await cache.match(req);
+        const cachedAt = Number(res?.headers.get("x-lambda-cached-at") ?? "0");
+        if (Number.isFinite(cachedAt) && cachedAt > 0 && now - cachedAt > PDF_CHUNK_CACHE_TTL_MS) {
+          if (await cache.delete(req)) evictedEntries += 1;
+          continue;
+        }
+      } catch {
+        // Keep checking other keys cleanly.
+      }
+      remainingKeys.push(req);
+    }
+    if (remainingKeys.length > maxEntries) {
+      evictedEntries += await evictOldestPdfCacheEntries(cache, remainingKeys.length - maxEntries);
     }
   } catch {
     // Ignore housekeeping failures so viewer remains responsive.
@@ -140,7 +158,11 @@ export function schedulePdfCacheHousekeeping(): void {
   if (housekeepingScheduled || typeof window === "undefined") return;
   housekeepingScheduled = true;
   const run = () => {
-    void runPdfCacheHousekeeping();
+    void runPdfCacheHousekeeping().then(({ deletedLegacyBuckets, evictedEntries }) => {
+      logDevEvent("cache", "Chunk cache housekeeping complete", {
+        detail: `evicted ${evictedEntries} · legacy buckets ${deletedLegacyBuckets} · TTL 7d`,
+      });
+    });
   };
   const win = window as Window & {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -178,6 +200,11 @@ export async function readCachedPdfChunkWithMeta(
   try {
     const hit = await cache.match(keyUrl);
     if (!hit) return null;
+    const cachedAt = Number(hit.headers.get("x-lambda-cached-at") ?? "0");
+    if (Number.isFinite(cachedAt) && cachedAt > 0 && Date.now() - cachedAt > PDF_CHUNK_CACHE_TTL_MS) {
+      await cache.delete(keyUrl).catch(() => {});
+      return null;
+    }
     const buffer = await hit.arrayBuffer();
     if (buffer.byteLength !== expectedLength) {
       // Corrupt or partial entry: remove immediately and fall back to network.
@@ -247,6 +274,7 @@ export async function writeCachedPdfChunk(
       headers: {
         "Content-Type": "application/pdf",
         "Content-Length": String(expectedLength),
+        "X-Lambda-Cached-At": String(Date.now()),
         ...extraHeaders,
       },
     });

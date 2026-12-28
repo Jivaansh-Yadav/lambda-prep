@@ -9,6 +9,8 @@
 export const OFFLINE_PDF_CACHE_NAME = "offline-pdfs-v1";
 export const OFFLINE_PDF_INDEX_KEY = "lambda-prep:offline-pdfs:v1";
 export const OFFLINE_PDF_CHANGE_EVENT = "lambda-prep:offline-pdfs-changed";
+/** Keep offline-cached PDFs for 7 days (1 week) before automatically expiring. */
+export const OFFLINE_PDF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface OfflinePdfMeta {
   fileId: string;
@@ -19,6 +21,7 @@ export interface OfflinePdfMeta {
   classLabel?: string | undefined;
   href?: string | undefined;
   savedAt: number;
+  expiresAt?: number | undefined;
 }
 
 export interface SavePdfOfflineInput {
@@ -98,8 +101,15 @@ function writeOfflineIndex(items: OfflinePdfMeta[]): void {
   emitOfflineChange();
 }
 
-/** Lists all saved offline PDFs ordered newest-first. */
-export function listOfflinePdfs(): OfflinePdfMeta[] {
+export function isOfflineMetaExpired(meta: Pick<OfflinePdfMeta, "savedAt" | "expiresAt">, now: number = Date.now()): boolean {
+  const expiresAt =
+    typeof meta.expiresAt === "number" && Number.isFinite(meta.expiresAt)
+      ? meta.expiresAt
+      : meta.savedAt + OFFLINE_PDF_TTL_MS;
+  return expiresAt <= now;
+}
+
+function readRawOfflineIndex(): OfflinePdfMeta[] {
   const storage = getSafeStorage();
   if (!storage) return [];
   try {
@@ -113,6 +123,57 @@ export function listOfflinePdfs(): OfflinePdfMeta[] {
   } catch {
     return [];
   }
+}
+
+async function deleteCachedEntries(fileIds: readonly string[]): Promise<void> {
+  if (!hasCacheApi() || fileIds.length === 0) return;
+  try {
+    const cache = await window.caches.open(OFFLINE_PDF_CACHE_NAME);
+    await Promise.all(
+      fileIds.map((id) => cache.delete(buildOfflinePdfCacheKey(id)).catch(() => false)),
+    );
+  } catch {
+    // Ignore restricted WebView errors during background expiry cleanup.
+  }
+}
+
+/** Removes any offline PDF entries older than `OFFLINE_PDF_TTL_MS` (7 days). */
+export async function pruneExpiredOfflinePdfs(now: number = Date.now()): Promise<number> {
+  const all = readRawOfflineIndex();
+  const active: OfflinePdfMeta[] = [];
+  const expiredIds: string[] = [];
+  for (const item of all) {
+    if (isOfflineMetaExpired(item, now)) {
+      expiredIds.push(item.fileId);
+    } else {
+      active.push(item);
+    }
+  }
+  if (expiredIds.length === 0) return 0;
+  writeOfflineIndex(active);
+  await deleteCachedEntries(expiredIds);
+  return expiredIds.length;
+}
+
+/** Lists all non-expired saved offline PDFs ordered newest-first. */
+export function listOfflinePdfs(): OfflinePdfMeta[] {
+  const all = readRawOfflineIndex();
+  if (all.length === 0) return [];
+  const now = Date.now();
+  const active: OfflinePdfMeta[] = [];
+  const expiredIds: string[] = [];
+  for (const item of all) {
+    if (isOfflineMetaExpired(item, now)) {
+      expiredIds.push(item.fileId);
+    } else {
+      active.push(item);
+    }
+  }
+  if (expiredIds.length > 0) {
+    writeOfflineIndex(active);
+    void deleteCachedEntries(expiredIds);
+  }
+  return active;
 }
 
 export function getOfflinePdfMeta(fileId: string): OfflinePdfMeta | null {
@@ -364,6 +425,9 @@ export async function savePdfOffline(
       fullBytes.byteOffset + fullBytes.byteLength,
     ) as ArrayBuffer;
 
+    const savedAt = Date.now();
+    const expiresAt = savedAt + OFFLINE_PDF_TTL_MS;
+
     await cache.put(
       cacheKey,
       new Response(arrayBuffer, {
@@ -371,6 +435,8 @@ export async function savePdfOffline(
         headers: {
           "Content-Type": resolvedMime,
           "Content-Length": String(fullBytes.byteLength),
+          "X-Lambda-Saved-At": String(savedAt),
+          "X-Lambda-Expires-At": String(expiresAt),
         },
       }),
     );
@@ -383,7 +449,8 @@ export async function savePdfOffline(
       sizeBytes: fullBytes.byteLength,
       classLabel: input.classLabel,
       href: input.href,
-      savedAt: Date.now(),
+      savedAt,
+      expiresAt,
     };
 
     const existing = listOfflinePdfs().filter((item) => item.fileId !== fileId);
@@ -427,13 +494,27 @@ export async function readOfflinePdfBytes(
   if (!id) return null;
   try {
     const cache = await window.caches.open(OFFLINE_PDF_CACHE_NAME);
+    const now = Date.now();
+    const rawMeta = readRawOfflineIndex().find((item) => item.fileId === id) ?? null;
+    if (rawMeta && isOfflineMetaExpired(rawMeta, now)) {
+      await cache.delete(buildOfflinePdfCacheKey(id)).catch(() => {});
+      writeOfflineIndex(readRawOfflineIndex().filter((item) => item.fileId !== id));
+      return null;
+    }
+
     const matched = await cache.match(buildOfflinePdfCacheKey(id));
     if (!matched) {
       // Heal stale metadata index if OS evicted the cache bucket.
-      if (isPdfSavedOffline(id)) {
-        const next = listOfflinePdfs().filter((item) => item.fileId !== id);
+      if (rawMeta) {
+        const next = readRawOfflineIndex().filter((item) => item.fileId !== id);
         writeOfflineIndex(next);
       }
+      return null;
+    }
+    const headerExpiresAt = Number(matched.headers.get("x-lambda-expires-at") ?? "0");
+    if (Number.isFinite(headerExpiresAt) && headerExpiresAt > 0 && headerExpiresAt <= now) {
+      await cache.delete(buildOfflinePdfCacheKey(id)).catch(() => {});
+      writeOfflineIndex(readRawOfflineIndex().filter((item) => item.fileId !== id));
       return null;
     }
     const buf = await matched.arrayBuffer();
@@ -443,7 +524,7 @@ export async function readOfflinePdfBytes(
       expectedSizeBytes && Number.isFinite(expectedSizeBytes) && expectedSizeBytes > 0
         ? Math.trunc(expectedSizeBytes)
         : 0;
-    const meta = getOfflinePdfMeta(id);
+    const meta = rawMeta;
     const cachedMime = matched.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
     const kind =
       options?.kind ??

@@ -4,6 +4,7 @@
 - [Architecture](Architecture)
 - [Bookmarks & Student QoL](Bookmarks-and-Student-QoL)
 - [Resource Search](Resource-Search)
+- [PDF Viewer & Offline Cache](PDF-Viewer-and-Offline-Cache)
 - [Resource Pipeline](Resource-Pipeline)
 - [Doxxmarks hand-off](Doxxmarks-and-Revision-Notes)
 - [Admin & Analytics](Admin-and-Analytics)
@@ -11,4 +12,5 @@
 - [Deployment](Deployment)
 - [SEO & Short Links](SEO-and-Short-Links)
 - [Operations Runbook](Operations-Runbook)
+- [Changelog & Legacy Decisions](Changelog-and-Legacy-Decisions)
 - [Contributing](Contributing)

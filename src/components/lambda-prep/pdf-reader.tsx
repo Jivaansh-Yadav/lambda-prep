@@ -12,6 +12,7 @@ import {
   Copy,
   Download,
   Eraser,
+  ExternalLink,
   Eye,
   EyeOff,
   Feather,
@@ -86,8 +87,11 @@ import { formatDate, formatFileSize } from "@/lib/format";
 import {
   DEFAULT_PDF_CHUNK_SIZE,
   PdfRangeHttpError,
+  RATE_LIMIT_MAX_RETRIES,
+  RATE_LIMIT_RETRY_DELAY_MS,
   buildPdfDataRangeTransport,
   classifyPageNavigation,
+  isRateLimitedPdfError,
   openChunkedPdfSession,
   type ChunkedPdfSession,
   type PdfCacheSource,
@@ -95,6 +99,7 @@ import {
 import { pickRandomStudyTip, type PdfStudyTip } from "@/lib/pdf-study-tips";
 import { doxxmarksUrl } from "@/lib/doxxmarks";
 import { recordDoxxmarksClick } from "@/lib/outbound-tracking";
+import { logDevEvent } from "@/lib/dev-console";
 
 interface PdfReaderProps {
   fileId: string;
@@ -134,7 +139,7 @@ interface CachedPageText {
   height: number;
 }
 
-type ReaderStatus = "loading" | "ready" | "error";
+type ReaderStatus = "loading" | "ready" | "fallback" | "error";
 type LoadingPhase = "preparing" | "checksum" | "chunks" | "rendering" | "almost";
 type CursorToolMode = "select" | "hand";
 
@@ -586,6 +591,7 @@ export function PdfReader({
     setLoadingStage("Preparing…");
 
     const boot = async () => {
+      const bootStartedAt = performance.now();
       try {
         const [{ session, storageKind }, pdfjsLib, localSavedBytes] = await Promise.all([
           loadPdfSession(fileId),
@@ -626,6 +632,9 @@ export function PdfReader({
               await loadingTask.destroy();
               return;
             }
+            logDevEvent("offline", `Opened "${title}" from full offline copy`, {
+              detail: `${formatFileSize(localSavedBytes.byteLength)} · ${doc.numPages}p · ${Math.round(performance.now() - bootStartedAt)}ms`,
+            });
           } catch (offlineErr) {
             await loadingTask.destroy().catch(() => {});
             activeTask = null;
@@ -633,7 +642,9 @@ export function PdfReader({
             const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
             if (!offlineBytes && isOnline) {
               // Self-heal any corrupt/truncated legacy offline copy and stream online cleanly.
-              console.warn("Removing unreadable offline PDF copy and streaming online:", offlineErr);
+              logDevEvent("offline", `Removed unreadable offline copy of "${title}" — streaming online`, {
+                level: "warn",
+              });
               await removeOfflinePdf(fileId);
               setIsLoadedOffline(false);
               setIsEdgeCached(false);
@@ -646,112 +657,206 @@ export function PdfReader({
         }
 
         if (!doc) {
-          setLoadingPhase("checksum");
-          setLoadingStage(
-            md5Checksum
-              ? `Verifying MD5 checksum (${md5Checksum.slice(0, 8)})…`
-              : "Verifying MD5 checksum…",
-          );
+          const sleepWithAbort = (ms: number) =>
+            new Promise<void>((resolve) => {
+              if (cancelled || abortController.signal.aborted) {
+                resolve();
+                return;
+              }
+              const timer = window.setTimeout(() => {
+                abortController.signal.removeEventListener("abort", onAbort);
+                resolve();
+              }, ms);
+              const onAbort = () => {
+                window.clearTimeout(timer);
+                resolve();
+              };
+              abortController.signal.addEventListener("abort", onAbort, { once: true });
+            });
 
-          let chunkPhaseStarted = false;
-          const earlyStreamTimer = window.setTimeout(() => {
-            if (cancelled || docReady || chunkPhaseStarted) return;
-            setLoadingPhase("chunks");
-            setLoadingStage("Streaming chunks…");
-          }, 120);
+          const totalRateAttempts = RATE_LIMIT_MAX_RETRIES;
+          const retryWindowSecs = Math.max(1, Math.ceil(RATE_LIMIT_RETRY_DELAY_MS / 1000));
 
-          let rejectChunkLoad: ((err: unknown) => void) | null = null;
-          const chunkFailurePromise = new Promise<never>((_resolve, reject) => {
-            rejectChunkLoad = reject;
-          });
-          // Prevent unhandled rejection if boot completes before any late chunk error.
-          chunkFailurePromise.catch(() => {});
+          for (let rateAttempt = 0; rateAttempt <= totalRateAttempts; rateAttempt++) {
+            if (cancelled) return;
 
-          chunkSession = await openChunkedPdfSession({
-            url: inlineSrc,
-            fileId,
-            md5Checksum,
-            knownTotalBytes: fileSizeBytes,
-            signal: abortController.signal,
-            onProgress: (snap) => {
-              if (cancelled) return;
-              onCacheSourceChange?.(snap.cacheSource, snap.edgeColo);
-              if (docReady) return;
-              chunkPhaseStarted = true;
-              window.clearTimeout(earlyStreamTimer);
-              const pct =
-                snap.totalBytes <= DEFAULT_PDF_CHUNK_SIZE * 2
-                  ? Math.min(96, Math.max(18, Math.round((snap.bytesLoaded / snap.totalBytes) * 100)))
-                  : Math.min(88, 16 + snap.chunksLoaded * 18);
+            if (rateAttempt === 0) {
+              setLoadingPhase("checksum");
+              setLoadingStage(
+                md5Checksum
+                  ? `Verifying MD5 checksum (${md5Checksum.slice(0, 8)})…`
+                  : "Verifying MD5 checksum…",
+              );
+            } else {
+              setLoadingPhase("chunks");
+              setLoadingStage(`Server busy, trying again (${rateAttempt}/${totalRateAttempts})…`);
+            }
 
-              if (snap.chunksLoaded === 1 && snap.bytesLoaded >= snap.totalBytes) {
-                setLoadingPhase("rendering");
-                setLoadingStage("Rendering…");
-              } else if (snap.chunksLoaded <= 2) {
+            let chunkPhaseStarted = false;
+            const earlyStreamTimer = window.setTimeout(() => {
+              if (cancelled || docReady || chunkPhaseStarted) return;
+              if (rateAttempt === 0) {
                 setLoadingPhase("chunks");
-                setLoadingStage(`Streaming bytes · ${pct}%`);
-              } else {
+                setLoadingStage("Streaming chunks…");
+              }
+            }, 120);
+
+            let rejectChunkLoad: ((err: unknown) => void) | null = null;
+            const chunkFailurePromise = new Promise<never>((_resolve, reject) => {
+              rejectChunkLoad = reject;
+            });
+            // Prevent unhandled rejection if boot completes before any late chunk error.
+            chunkFailurePromise.catch(() => {});
+
+            try {
+              chunkSession = await openChunkedPdfSession({
+                url: inlineSrc,
+                fileId,
+                md5Checksum,
+                knownTotalBytes: fileSizeBytes,
+                signal: abortController.signal,
+                onProgress: (snap) => {
+                  if (cancelled) return;
+                  onCacheSourceChange?.(snap.cacheSource, snap.edgeColo);
+                  if (docReady) return;
+                  chunkPhaseStarted = true;
+                  window.clearTimeout(earlyStreamTimer);
+                  const pct =
+                    snap.totalBytes <= DEFAULT_PDF_CHUNK_SIZE * 2
+                      ? Math.min(96, Math.max(18, Math.round((snap.bytesLoaded / snap.totalBytes) * 100)))
+                      : Math.min(88, 16 + snap.chunksLoaded * 18);
+
+                  if (snap.chunksLoaded === 1 && snap.bytesLoaded >= snap.totalBytes) {
+                    setLoadingPhase("rendering");
+                    setLoadingStage("Rendering…");
+                  } else if (snap.chunksLoaded <= 2) {
+                    setLoadingPhase("chunks");
+                    setLoadingStage(`Streaming bytes · ${pct}%`);
+                  } else {
+                    setLoadingPhase("rendering");
+                    setLoadingStage("Rendering…");
+                  }
+                },
+                onError: (err) => {
+                  window.clearTimeout(earlyStreamTimer);
+                  if (cancelled) return;
+                  if (!docReady) {
+                    rejectChunkLoad?.(err);
+                  } else {
+                    console.warn("Background PDF byte-range fetch failed:", err);
+                  }
+                },
+              });
+              window.clearTimeout(earlyStreamTimer);
+              if (cancelled) {
+                chunkSession.abort();
+                return;
+              }
+              chunkSessionRef.current = chunkSession;
+              lastModePageRef.current = 1;
+              setIsEdgeCached(chunkSession.isEdgeCached);
+              setIsLinearized(chunkSession.isLinearized);
+              onCacheSourceChange?.(chunkSession.cacheSource, chunkSession.edgeColo);
+
+              if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
                 setLoadingPhase("rendering");
                 setLoadingStage("Rendering…");
               }
-            },
-            onError: (err) => {
-              window.clearTimeout(earlyStreamTimer);
-              if (cancelled) return;
-              if (!docReady) {
-                rejectChunkLoad?.(err);
-              } else {
-                console.warn("Background PDF byte-range fetch failed:", err);
+
+              const rangeTransport = buildPdfDataRangeTransport(
+                pdfjsLib.PDFDataRangeTransport,
+                chunkSession,
+                title,
+              );
+
+              const loadingTask = pdfjsLib.getDocument({
+                range: rangeTransport,
+                cMapUrl: "/pdfjs/cmaps/",
+                cMapPacked: true,
+                standardFontDataUrl: "/pdfjs/standard_fonts/",
+                wasmUrl: "/pdfjs/wasm/",
+                withCredentials: false,
+                rangeChunkSize: chunkSession.rangeChunkSize,
+                disableAutoFetch: true,
+                disableStream: true,
+                disableRange: false,
+              });
+              activeTask = loadingTask;
+
+              doc = await Promise.race([loadingTask.promise, chunkFailurePromise]);
+              if (cancelled) {
+                await loadingTask.destroy();
+                return;
               }
-            },
-          });
-          window.clearTimeout(earlyStreamTimer);
-          if (cancelled) {
-            chunkSession.abort();
-            return;
+              break;
+            } catch (attemptErr) {
+              window.clearTimeout(earlyStreamTimer);
+              chunkSession?.abort();
+              chunkSession = null;
+              chunkSessionRef.current = null;
+              if (activeTask) {
+                const taskToDestroy = activeTask;
+                activeTask = null;
+                await taskToDestroy.destroy().catch(() => {});
+              }
+              if (cancelled) return;
+
+              if (!isRateLimitedPdfError(attemptErr)) {
+                throw attemptErr;
+              }
+
+              if (rateAttempt < totalRateAttempts) {
+                const nextTry = rateAttempt + 1;
+                logDevEvent(
+                  "pdf",
+                  `Server busy (429/503), retrying (${nextTry}/${totalRateAttempts}) after ${retryWindowSecs}s`,
+                  { level: "warn", detail: title },
+                );
+                setLoadingPhase("chunks");
+                for (let secs = retryWindowSecs; secs >= 1; secs--) {
+                  if (cancelled || abortController.signal.aborted) return;
+                  setLoadingStage(
+                    `Server busy, trying again (${nextTry}/${totalRateAttempts}) in ${secs}s…`,
+                  );
+                  await sleepWithAbort(1000);
+                }
+                continue;
+              }
+
+              logDevEvent(
+                "pdf",
+                `Rate-limited after ${totalRateAttempts} retries — Drive preview fallback engaged`,
+                { level: "warn", detail: title },
+              );
+              setIsEdgeCached(false);
+              onCacheSourceChange?.(null, null);
+              setLoadError(
+                "The server is currently under heavy load, so we're showing the Google Drive preview instead.",
+              );
+              setStatus("fallback");
+              return;
+            }
           }
-          chunkSessionRef.current = chunkSession;
-          lastModePageRef.current = 1;
-          setIsEdgeCached(chunkSession.isEdgeCached);
-          setIsLinearized(chunkSession.isLinearized);
-          onCacheSourceChange?.(chunkSession.cacheSource, chunkSession.edgeColo);
+        }
 
-          if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
-            setLoadingPhase("rendering");
-            setLoadingStage("Rendering…");
-          }
-
-          const rangeTransport = buildPdfDataRangeTransport(
-            pdfjsLib.PDFDataRangeTransport,
-            chunkSession,
-            title,
-          );
-
-          const loadingTask = pdfjsLib.getDocument({
-            range: rangeTransport,
-            cMapUrl: "/pdfjs/cmaps/",
-            cMapPacked: true,
-            standardFontDataUrl: "/pdfjs/standard_fonts/",
-            wasmUrl: "/pdfjs/wasm/",
-            withCredentials: false,
-            rangeChunkSize: chunkSession.rangeChunkSize,
-            disableAutoFetch: true,
-            disableStream: true,
-            disableRange: false,
-          });
-          activeTask = loadingTask;
-
-          doc = await Promise.race([loadingTask.promise, chunkFailurePromise]);
-          if (cancelled) {
-            await loadingTask.destroy();
-            return;
-          }
+        if (!doc) {
+          throw new Error("Unable to initialize PDF document.");
         }
 
         docReady = true;
         setPdf(doc);
         setNumPages(doc.numPages);
         setStatus("ready");
+        if (chunkSession) {
+          const flags = [
+            `source:${chunkSession.cacheSource}`,
+            chunkSession.edgeColo ? `colo:${chunkSession.edgeColo}` : null,
+            chunkSession.isLinearized ? "linearized" : "standard",
+            `${doc.numPages}p`,
+            `${Math.round(performance.now() - bootStartedAt)}ms`,
+          ].filter(Boolean);
+          logDevEvent("pdf", `Stream ready for "${title}"`, { detail: flags.join(" · ") });
+        }
 
         if (session && hasRestorableSession(session)) {
           const targetPage = clampPageNumber(session.page, doc.numPages);
@@ -2308,7 +2413,7 @@ export function PdfReader({
       {/* Viewport */}
       <div
         ref={scrollRef}
-        className={`pdf-reader-viewport${isZooming ? " is-zooming" : ""}${drawActive ? " is-drawing" : ""}${cursorMode === "hand" && !drawActive ? " is-hand-tool" : ""}${layoutPrefs.scrollMode === "horizontal" ? " is-horizontal" : ""}`}
+        className={`pdf-reader-viewport${isZooming ? " is-zooming" : ""}${drawActive ? " is-drawing" : ""}${cursorMode === "hand" && !drawActive ? " is-hand-tool" : ""}${layoutPrefs.scrollMode === "horizontal" ? " is-horizontal" : ""}${status === "fallback" ? " is-fallback" : ""}`}
         onPointerDown={(e) => {
           activePointersRef.current.add(e.pointerId);
           // Hand pan tool: drag to pan smoothly in any direction.
@@ -2491,6 +2596,57 @@ export function PdfReader({
                   </div>
                 ))
               : pageRows.flat().map((pageNum) => renderPageNode(pageNum))}
+          </div>
+        )}
+
+        {status === "fallback" && (
+          <div className="pdf-fallback-wrap bg-background">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-amber-500/30 bg-amber-500/12 px-4 py-2.5 text-xs text-foreground"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Info size={15} className="shrink-0 text-amber-500" />
+                <p className="leading-snug font-medium">
+                  {loadError ??
+                    "The server is currently under heavy load, so we're showing the Google Drive preview instead."}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                >
+                  <RotateCcw size={13} />
+                  Retry full reader
+                </button>
+                <a
+                  href={`https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+                >
+                  <ExternalLink size={13} />
+                  Open in Drive
+                </a>
+                <a
+                  href={downloadSrc}
+                  download
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+                >
+                  <Download size={13} />
+                  {labels.download}
+                </a>
+              </div>
+            </div>
+            <iframe
+              src={`https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`}
+              title={title}
+              allow="autoplay"
+              className={inverted ? "resource-pdf-inverted" : undefined}
+            />
           </div>
         )}
 
