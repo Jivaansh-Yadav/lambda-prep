@@ -132,6 +132,12 @@ export function ContinueStudyingStrip({ classFilter }: { classFilter?: string })
               <div
                 key={item.fileId}
                 className="group relative flex min-h-[88px] items-center gap-3 rounded-xl border border-border bg-background p-4 transition-all hover:border-primary/45 hover:bg-accent/35"
+                data-pdf-preview-id={item.fileId}
+                data-pdf-preview-name={item.fileName}
+                data-pdf-preview-kind="pdf"
+                data-pdf-preview-meta={item.lastPage ? `Last read · Page ${item.lastPage}` : 'Recently opened'}
+                data-pdf-preview-context={item.classLabel || 'Resource'}
+                data-pdf-preview-tone="blue"
               >
                 <a href={item.href} className="flex min-w-0 flex-1 items-center gap-3.5">
                   <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">

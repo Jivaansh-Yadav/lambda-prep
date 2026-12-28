@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FileJson,
+  FileText,
   Folder,
   FolderOpen,
   HardDrive,
@@ -25,7 +26,11 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { getAdminSyncCatalog, scanAdminExtraDriveSource } from '@/lib/admin-server';
+import {
+  getAdminDriveSyncRoot,
+  listAdminDriveSyncChildren,
+  scanAdminExtraDriveSource,
+} from '@/lib/admin-server';
 import {
   clearRootDirHandle,
   downloadManifestJson,
@@ -42,22 +47,29 @@ import {
 } from '@/lib/browser-folder-sync';
 import {
   SYNC_MANIFEST_FILENAME,
+  applyLiveChildrenToDriveNode,
   buildDriveFolderUrl,
   buildFolderTreeFromFiles,
   buildMd5Manifest,
   collectAllFolderPaths,
+  collectLiveDriveFiles,
+  collectUnloadedLiveDriveFolderIds,
   computeMd5Audit,
+  createRootLiveDriveNode,
   extractDriveFolderId,
+  findLiveDriveNode,
   formatSpeed,
   getFolderSelectionState,
+  liveDriveNodeToSyncFolderNode,
   loadPersistedSyncSettings,
   sanitizePathSegment,
   sanitizeRelativeFolderPath,
   savePersistedSyncSettings,
   selectFilesForSync,
+  setLiveDriveNodeStatus,
   toggleFolderSubtree,
   type ExtraDriveSource,
-  type SyncFileEntry,
+  type LiveDriveFolderNode,
   type SyncFolderNode,
 } from '@/lib/resource-sync';
 import { formatCompactBytes } from '@/lib/pdf-range-transport';
@@ -172,7 +184,222 @@ function FolderTreeCheckbox({
   );
 }
 
-function FolderTreeBranch({
+function LiveDriveTreeBranch({
+  node,
+  depth,
+  selectedPaths,
+  expandedPaths,
+  onToggleExpand,
+  onToggleSelect,
+  onRefreshFolder,
+  onScanSubtree,
+  scanning,
+}: {
+  node: LiveDriveFolderNode;
+  depth: number;
+  selectedPaths: ReadonlySet<string>;
+  expandedPaths: ReadonlySet<string>;
+  onToggleExpand: (node: LiveDriveFolderNode) => void;
+  onToggleSelect: (node: LiveDriveFolderNode, checked: boolean) => void;
+  onRefreshFolder: (node: LiveDriveFolderNode) => void;
+  onScanSubtree: (node: LiveDriveFolderNode) => void;
+  scanning: boolean;
+}) {
+  const syncNode = useMemo(() => liveDriveNodeToSyncFolderNode(node), [node]);
+  const selectionState = getFolderSelectionState(selectedPaths, syncNode);
+  const canExpand = !node.loaded || node.children.length > 0 || node.files.length > 0;
+  const isExpanded = expandedPaths.has(node.path);
+  const missingMd5 = Math.max(0, node.fileCount - node.md5Count);
+
+  return (
+    <div>
+      <div
+        className="group flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/50"
+        style={{ paddingLeft: `${Math.min(depth, 8) * 18 + 8}px` }}
+      >
+        {canExpand ? (
+          <button
+            type="button"
+            onClick={() => onToggleExpand(node)}
+            aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${node.name}`}
+            aria-expanded={isExpanded}
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            {node.loading ? (
+              <Loader2 size={13} className="animate-spin text-primary" />
+            ) : isExpanded ? (
+              <ChevronDown size={14} />
+            ) : (
+              <ChevronRight size={14} />
+            )}
+          </button>
+        ) : (
+          <span className="h-5 w-5 shrink-0" aria-hidden="true" />
+        )}
+
+        <FolderTreeCheckbox
+          state={selectionState}
+          label={`Select folder ${node.path}`}
+          onChange={(checked) => onToggleSelect(node, checked)}
+        />
+
+        <button
+          type="button"
+          onClick={() => (canExpand ? onToggleExpand(node) : onToggleSelect(node, selectionState !== 'checked'))}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          {isExpanded && canExpand ? (
+            <FolderOpen size={15} className="shrink-0 text-primary" />
+          ) : (
+            <Folder size={15} className="shrink-0 text-muted-foreground" />
+          )}
+          <span className="truncate text-sm font-medium text-foreground" title={node.name}>
+            {node.name}
+          </span>
+          {node.isRoot && (
+            <span className="hidden rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 sm:inline">
+              Live Drive
+            </span>
+          )}
+          {!node.loaded && !node.loading && (
+            <span className="hidden rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
+              Click to load
+            </span>
+          )}
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground">
+          {!node.fullyLoaded && node.loaded && (
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => onScanSubtree(node)}
+              title="Recursively scan all subfolders inside this folder from Google Drive"
+              className="hidden rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50 sm:inline-flex"
+            >
+              Scan subtree
+            </button>
+          )}
+          {missingMd5 > 0 && (
+            <span
+              className="hidden rounded-full bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300 sm:inline"
+              title={`${missingMd5} file${missingMd5 === 1 ? '' : 's'} without MD5 checksum`}
+            >
+              {missingMd5} no MD5
+            </span>
+          )}
+          <span title={node.loaded ? 'Loaded files' : 'Not fetched yet'}>
+            {node.loaded || node.fileCount > 0 ? node.fileCount : '—'}
+          </span>
+          <span className="hidden min-w-[58px] text-right sm:inline">
+            {node.loaded || node.totalBytes > 0 ? formatBytes(node.totalBytes) : '—'}
+          </span>
+          <button
+            type="button"
+            onClick={() => onRefreshFolder(node)}
+            disabled={node.loading}
+            aria-label={`Refresh ${node.name} from Google Drive`}
+            title="Refresh this folder live from Google Drive"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-60 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100 disabled:opacity-40"
+          >
+            <RefreshCw size={12} className={node.loading ? 'animate-spin' : undefined} />
+          </button>
+          <a
+            href={buildDriveFolderUrl(node.folderId)}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${node.name} in Google Drive`}
+            title="Open in Google Drive"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-60 transition-opacity hover:bg-muted hover:text-primary group-hover:opacity-100"
+          >
+            <ExternalLink size={12} />
+          </a>
+        </div>
+      </div>
+
+      {node.error && (
+        <div
+          className="flex items-center justify-between gap-2 py-1 pr-3 text-xs text-rose-600 dark:text-rose-400"
+          style={{ paddingLeft: `${Math.min(depth + 1, 8) * 18 + 20}px` }}
+        >
+          <span className="truncate">{node.error}</span>
+          <button
+            type="button"
+            onClick={() => onRefreshFolder(node)}
+            className="shrink-0 font-semibold hover:underline"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {isExpanded && node.loaded && (
+        <div>
+          {node.children.map((child) => (
+            <LiveDriveTreeBranch
+              key={child.folderId}
+              node={child}
+              depth={depth + 1}
+              selectedPaths={selectedPaths}
+              expandedPaths={expandedPaths}
+              onToggleExpand={onToggleExpand}
+              onToggleSelect={onToggleSelect}
+              onRefreshFolder={onRefreshFolder}
+              onScanSubtree={onScanSubtree}
+              scanning={scanning}
+            />
+          ))}
+
+          {node.files.map((file) => (
+            <div
+              key={file.id}
+              className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/35"
+              style={{ paddingLeft: `${Math.min(depth + 1, 8) * 18 + 28}px` }}
+            >
+              <FileText size={13} className="shrink-0 text-muted-foreground/80" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-foreground/85" title={file.name}>
+                {file.name}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                {file.size ? formatBytes(file.size) : '—'}
+              </span>
+              {file.md5Checksum ? (
+                <span className="hidden rounded bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300 sm:inline">
+                  MD5
+                </span>
+              ) : (
+                <span className="hidden rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-300 sm:inline">
+                  No MD5
+                </span>
+              )}
+              <a
+                href={file.driveUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${file.name} in Google Drive`}
+                title="Open file in Google Drive"
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:text-primary"
+              >
+                <ExternalLink size={11} />
+              </a>
+            </div>
+          ))}
+
+          {node.children.length === 0 && node.files.length === 0 && (
+            <p
+              className="py-1 text-xs italic text-muted-foreground"
+              style={{ paddingLeft: `${Math.min(depth + 1, 8) * 18 + 28}px` }}
+            >
+              Empty folder on Google Drive
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExtraFolderTreeBranch({
   node,
   depth,
   selectedPaths,
@@ -229,14 +456,14 @@ function FolderTreeBranch({
             <Folder size={15} className="shrink-0 text-muted-foreground" />
           )}
           <span className="truncate text-sm font-medium text-foreground">{node.name}</span>
+          <span className="hidden rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
+            Extra
+          </span>
         </button>
 
         <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
           {missingMd5 > 0 && (
-            <span
-              className="hidden rounded-full bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300 sm:inline"
-              title={`${missingMd5} file${missingMd5 === 1 ? '' : 's'} without MD5 checksum`}
-            >
+            <span className="hidden rounded-full bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300 sm:inline">
               {missingMd5} no MD5
             </span>
           )}
@@ -248,7 +475,7 @@ function FolderTreeBranch({
       {hasChildren && isExpanded && (
         <div>
           {node.children.map((child) => (
-            <FolderTreeBranch
+            <ExtraFolderTreeBranch
               key={child.path}
               node={child}
               depth={depth + 1}
@@ -262,6 +489,24 @@ function FolderTreeBranch({
       )}
     </div>
   );
+}
+
+function filterLiveTreeByQuery(node: LiveDriveFolderNode, query: string): LiveDriveFolderNode | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return node;
+  if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) {
+    return node;
+  }
+  const matchingFiles = node.files.filter((f) => f.name.toLowerCase().includes(q));
+  const matchingChildren = node.children
+    .map((child) => filterLiveTreeByQuery(child, q))
+    .filter((child): child is LiveDriveFolderNode => child !== null);
+  if (matchingChildren.length === 0 && matchingFiles.length === 0) return null;
+  return {
+    ...node,
+    files: matchingFiles,
+    children: matchingChildren,
+  };
 }
 
 function filterTreeByQuery(nodes: readonly SyncFolderNode[], query: string): SyncFolderNode[] {
@@ -282,6 +527,17 @@ function filterTreeByQuery(nodes: readonly SyncFolderNode[], query: string): Syn
   return out;
 }
 
+function collectLiveFolderPaths(node: LiveDriveFolderNode | null): string[] {
+  if (!node) return [];
+  const out: string[] = [];
+  const walk = (n: LiveDriveFolderNode) => {
+    out.push(n.path);
+    for (const c of n.children) walk(c);
+  };
+  walk(node);
+  return out;
+}
+
 export function SyncResourcesPanel({
   active = false,
   onStatusChange,
@@ -289,10 +545,20 @@ export function SyncResourcesPanel({
   active?: boolean;
   onStatusChange?: (status: { running: boolean; paused: boolean }) => void;
 }) {
-  const [catalogFiles, setCatalogFiles] = useState<SyncFileEntry[]>([]);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [driveRoot, setDriveRoot] = useState<LiveDriveFolderNode | null>(null);
+  const driveRootRef = useRef<LiveDriveFolderNode | null>(null);
+  driveRootRef.current = driveRoot;
+
+  const [rootFolderUrl, setRootFolderUrl] = useState<string | null>(null);
+  const [driveLoaded, setDriveLoaded] = useState(false);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [lastFetchedAt, setLastFetchedAt] = useState<string | null>(null);
+
+  // Live concurrent Drive BFS scan state
+  const [scanningTree, setScanningTree] = useState(false);
+  const [scanStats, setScanStats] = useState<{ scanned: number; queued: number; label: string } | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
@@ -350,6 +616,12 @@ export function SyncResourcesPanel({
     onStatusChange?.({ running: isRunning, paused: isPaused });
   }, [isRunning, isPaused, onStatusChange]);
 
+  useEffect(() => {
+    return () => {
+      scanAbortRef.current?.abort();
+    };
+  }, []);
+
   // Load persisted settings + saved folder handle on mount
   useEffect(() => {
     const saved = loadPersistedSyncSettings();
@@ -371,48 +643,224 @@ export function SyncResourcesPanel({
     }
   }, []);
 
-  const loadCatalog = useCallback(async () => {
-    setCatalogLoading(true);
-    setCatalogError(null);
+  const loadDriveRoot = useCallback(async () => {
+    scanAbortRef.current?.abort();
+    setScanningTree(false);
+    setScanStats(null);
+    setDriveLoading(true);
+    setDriveError(null);
     try {
-      const res = await getAdminSyncCatalog({ data: {} });
-      setCatalogFiles(res.files);
-      setCatalogLoaded(true);
-      const initialTree = buildFolderTreeFromFiles(res.files);
+      const res = await getAdminDriveSyncRoot({ data: {} });
+      if (!res.configured) {
+        setDriveRoot(null);
+        setRootFolderUrl(null);
+        setDriveError(res.reason);
+        setDriveLoaded(true);
+        return;
+      }
+      const nextRoot = createRootLiveDriveNode(
+        res.rootFolderId,
+        res.rootFolderName,
+        res.children,
+        res.fetchedAt,
+      );
+      setDriveRoot(nextRoot);
+      setRootFolderUrl(res.rootFolderUrl);
+      setLastFetchedAt(res.fetchedAt);
+      setDriveLoaded(true);
       setExpandedPaths((prev) => {
-        if (prev.size > 0) return prev;
-        const defaults = new Set<string>();
-        for (const root of initialTree) defaults.add(root.path);
-        return defaults;
+        const next = new Set(prev);
+        next.add(nextRoot.path);
+        return next;
       });
     } catch (err) {
-      setCatalogError(err instanceof Error ? err.message : 'Could not load resource catalog.');
+      setDriveRoot(null);
+      setRootFolderUrl(null);
+      setDriveError(err instanceof Error ? err.message : 'Could not fetch Google Drive folder tree.');
+      setDriveLoaded(true);
     } finally {
-      setCatalogLoading(false);
+      setDriveLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (active && !catalogLoaded && !catalogLoading) {
-      void loadCatalog();
+    if (active && !driveLoaded && !driveLoading) {
+      void loadDriveRoot();
     }
-  }, [active, catalogLoaded, catalogLoading, loadCatalog]);
+  }, [active, driveLoaded, driveLoading, loadDriveRoot]);
 
-  const allFiles = useMemo(() => {
-    const extraFlat = extraSources.flatMap((s) => s.files);
-    return [...catalogFiles, ...extraFlat];
-  }, [catalogFiles, extraSources]);
+  const fetchSingleDriveFolder = useCallback(async (folderId: string): Promise<boolean> => {
+    setDriveRoot((prev) => (prev ? setLiveDriveNodeStatus(prev, folderId, { loading: true, error: null }) : prev));
+    try {
+      const res = await listAdminDriveSyncChildren({ data: { folderId } });
+      if (!res.ok) {
+        setDriveRoot((prev) =>
+          prev ? setLiveDriveNodeStatus(prev, folderId, { loading: false, error: res.reason }) : prev,
+        );
+        return false;
+      }
+      setDriveRoot((prev) =>
+        prev ? applyLiveChildrenToDriveNode(prev, folderId, res.children, res.fetchedAt) : prev,
+      );
+      setLastFetchedAt(res.fetchedAt);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not load folder from Google Drive.';
+      setDriveRoot((prev) =>
+        prev ? setLiveDriveNodeStatus(prev, folderId, { loading: false, error: message }) : prev,
+      );
+      return false;
+    }
+  }, []);
 
-  const fullTree = useMemo(() => buildFolderTreeFromFiles(allFiles), [allFiles]);
-  const allFolderPaths = useMemo(() => collectAllFolderPaths(fullTree), [fullTree]);
+  const crawlSubtreeLive = useCallback(
+    async (startFolderId: string, label: string, options?: { autoSelect?: boolean }) => {
+      const autoSelect = Boolean(options?.autoSelect);
+      const startNode = findLiveDriveNode(driveRootRef.current, startFolderId);
+      if (!startNode) return;
 
-  const visibleTree = useMemo(() => filterTreeByQuery(fullTree, treeQuery), [fullTree, treeQuery]);
+      scanAbortRef.current?.abort();
+      const ac = new AbortController();
+      scanAbortRef.current = ac;
+      setScanningTree(true);
+
+      const queue = new Set<string>(collectUnloadedLiveDriveFolderIds(startNode));
+      const visited = new Set<string>();
+      let scanned = 0;
+
+      const updateProgress = () => {
+        setScanStats({ scanned, queued: queue.size, label });
+      };
+      updateProgress();
+
+      const runWorker = async () => {
+        while (!ac.signal.aborted) {
+          const nextId = queue.values().next().value as string | undefined;
+          if (!nextId) return;
+          queue.delete(nextId);
+          if (visited.has(nextId)) continue;
+          visited.add(nextId);
+
+          setDriveRoot((prev) => {
+            if (!prev) return prev;
+            const next = setLiveDriveNodeStatus(prev, nextId, { loading: true, error: null });
+            driveRootRef.current = next;
+            return next;
+          });
+
+          let res: Awaited<ReturnType<typeof listAdminDriveSyncChildren>> | null = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (ac.signal.aborted) return;
+            try {
+              const candidate = await listAdminDriveSyncChildren({ data: { folderId: nextId } });
+              if (candidate.ok) {
+                res = candidate;
+                break;
+              }
+              if (/429|503|rate/i.test(candidate.reason) && attempt < 2) {
+                await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+                continue;
+              }
+              res = candidate;
+              break;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Drive fetch failed.';
+              if (/429|503|rate/i.test(msg) && attempt < 2) {
+                await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+                continue;
+              }
+              res = { ok: false, reason: msg };
+              break;
+            }
+          }
+
+          if (ac.signal.aborted) return;
+
+          if (res?.ok) {
+            const currentRoot = driveRootRef.current;
+            if (currentRoot) {
+              const nextRoot = applyLiveChildrenToDriveNode(currentRoot, nextId, res.children, res.fetchedAt);
+              driveRootRef.current = nextRoot;
+              setDriveRoot(nextRoot);
+              if (autoSelect) {
+                const startAfter = findLiveDriveNode(nextRoot, startFolderId);
+                if (startAfter) {
+                  const syncStart = liveDriveNodeToSyncFolderNode(startAfter);
+                  setSelectedPaths((prev) => toggleFolderSubtree(prev, syncStart, true));
+                }
+              }
+            }
+            setLastFetchedAt(res.fetchedAt);
+            for (const child of res.children) {
+              if (child.isFolder && !visited.has(child.id)) {
+                queue.add(child.id);
+              }
+            }
+          } else if (res) {
+            setDriveRoot((prev) => {
+              if (!prev) return prev;
+              const next = setLiveDriveNodeStatus(prev, nextId, { loading: false, error: res.reason });
+              driveRootRef.current = next;
+              return next;
+            });
+          }
+
+          scanned += 1;
+          updateProgress();
+        }
+      };
+
+      try {
+        const workers = Array.from({ length: 3 }, () => runWorker());
+        await Promise.all(workers);
+      } finally {
+        if (scanAbortRef.current === ac) {
+          scanAbortRef.current = null;
+          setScanningTree(false);
+          setScanStats(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const stopTreeScan = useCallback(() => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setScanningTree(false);
+    setScanStats(null);
+  }, []);
+
+  const liveDriveFiles = useMemo(() => collectLiveDriveFiles(driveRoot), [driveRoot]);
+  const extraFiles = useMemo(() => extraSources.flatMap((s) => s.files), [extraSources]);
+  const allFiles = useMemo(() => [...liveDriveFiles, ...extraFiles], [liveDriveFiles, extraFiles]);
+
+  const liveSyncTree = useMemo(
+    () => (driveRoot ? [liveDriveNodeToSyncFolderNode(driveRoot)] : []),
+    [driveRoot],
+  );
+  const extraTree = useMemo(() => buildFolderTreeFromFiles(extraFiles), [extraFiles]);
+  const fullTree = useMemo(() => [...liveSyncTree, ...extraTree], [liveSyncTree, extraTree]);
+
+  const allFolderPaths = useMemo(
+    () => [...collectLiveFolderPaths(driveRoot), ...collectAllFolderPaths(extraTree)],
+    [driveRoot, extraTree],
+  );
+
+  const visibleLiveTree = useMemo(
+    () => (driveRoot ? filterLiveTreeByQuery(driveRoot, treeQuery) : null),
+    [driveRoot, treeQuery],
+  );
+  const visibleExtraTree = useMemo(() => filterTreeByQuery(extraTree, treeQuery), [extraTree, treeQuery]);
 
   // Auto-expand branches while searching inside the tree
   const effectiveExpandedPaths = useMemo(() => {
     if (!treeQuery.trim()) return expandedPaths;
-    return new Set(collectAllFolderPaths(visibleTree));
-  }, [expandedPaths, treeQuery, visibleTree]);
+    return new Set([
+      ...collectLiveFolderPaths(visibleLiveTree),
+      ...collectAllFolderPaths(visibleExtraTree),
+    ]);
+  }, [expandedPaths, treeQuery, visibleLiveTree, visibleExtraTree]);
 
   const syncSelection = useMemo(
     () =>
@@ -436,10 +884,10 @@ export function SyncResourcesPanel({
     () =>
       buildMd5Manifest({
         files: syncSelection.files.length > 0 ? syncSelection.files : allFiles,
-        rootFolderName: rootHandle?.name ?? 'LambdaPrep',
+        rootFolderName: rootHandle?.name ?? driveRoot?.name ?? 'Google Drive',
         extraSources,
       }),
-    [syncSelection.files, allFiles, rootHandle?.name, extraSources],
+    [syncSelection.files, allFiles, rootHandle?.name, driveRoot?.name, extraSources],
   );
 
   const persistSettings = useCallback(
@@ -664,7 +1112,7 @@ export function SyncResourcesPanel({
     persistSettings({ extras: nextExtras });
   }
 
-  function handleToggleExpand(path: string) {
+  function handleToggleExpandPath(path: string) {
     setExpandedPaths((prev) => {
       const next = new Set(prev);
       if (next.has(path)) next.delete(path);
@@ -673,7 +1121,31 @@ export function SyncResourcesPanel({
     });
   }
 
-  function handleToggleSelectNode(node: SyncFolderNode, checked: boolean) {
+  function handleToggleLiveExpand(node: LiveDriveFolderNode) {
+    const currentlyExpanded = expandedPaths.has(node.path);
+    handleToggleExpandPath(node.path);
+    if (!currentlyExpanded && !node.loaded && !node.loading) {
+      void fetchSingleDriveFolder(node.folderId);
+    }
+  }
+
+  function handleToggleLiveSelect(node: LiveDriveFolderNode, checked: boolean) {
+    const syncNode = liveDriveNodeToSyncFolderNode(node);
+    setSelectedPaths((prev) => toggleFolderSubtree(prev, syncNode, checked));
+    if (checked && !node.fullyLoaded && !scanningTree) {
+      void crawlSubtreeLive(node.folderId, node.name, { autoSelect: true });
+    }
+  }
+
+  function handleRefreshLiveFolder(node: LiveDriveFolderNode) {
+    void fetchSingleDriveFolder(node.folderId);
+  }
+
+  function handleScanSubtree(node: LiveDriveFolderNode) {
+    void crawlSubtreeLive(node.folderId, node.name);
+  }
+
+  function handleToggleExtraSelect(node: SyncFolderNode, checked: boolean) {
     setSelectedPaths((prev) => toggleFolderSubtree(prev, node, checked));
   }
 
@@ -722,21 +1194,32 @@ export function SyncResourcesPanel({
             Sync resources
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Mirror selected resource folders straight to a local disk folder and generate{' '}
+            Mirrors the live Google Drive folder tree directly and writes{' '}
             <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{SYNC_MANIFEST_FILENAME}</code>{' '}
             at the root.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {rootFolderUrl && (
+            <a
+              href={rootFolderUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <ExternalLink size={13} />
+              Open Drive root
+            </a>
+          )}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void loadCatalog()}
-            disabled={catalogLoading}
+            onClick={() => void loadDriveRoot()}
+            disabled={driveLoading}
           >
-            {catalogLoading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-            Refresh catalog
+            {driveLoading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+            Refresh from Drive
           </Button>
           <Button
             type="button"
@@ -750,9 +1233,9 @@ export function SyncResourcesPanel({
         </div>
       </div>
 
-      {catalogError && (
+      {driveError && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
-          {catalogError}
+          {driveError}
         </div>
       )}
 
@@ -956,7 +1439,7 @@ export function SyncResourcesPanel({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={!pickerSupported || catalogLoading}
+                  disabled={!pickerSupported || driveLoading || scanningTree}
                   onClick={() => void handleSaveAndStartSync()}
                 >
                   <Play size={14} />
@@ -1150,11 +1633,19 @@ export function SyncResourcesPanel({
         )}
       </CollapsibleSection>
 
-      {/* 3. Select Folders to Sync (Tree View) */}
+      {/* 3. Live Google Drive Folder Tree */}
       <CollapsibleSection
         id="sync-folder-tree"
-        title="Select Folders to Sync"
-        description={`${allFolderPaths.length} folders available · every folder and subfolder is individually selectable`}
+        title="Live Google Drive Folder Tree"
+        description={
+          driveRoot
+            ? `${driveRoot.name} · ${allFolderPaths.length} folders discovered · ${allFiles.length} live files loaded${
+                lastFetchedAt
+                  ? ` · updated ${new Date(lastFetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                  : ''
+              }`
+            : 'Exact live folder structure fetched directly from Google Drive'
+        }
         icon={<FolderOpen size={16} />}
         badge={
           <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-foreground">
@@ -1165,17 +1656,45 @@ export function SyncResourcesPanel({
         onToggle={() => setOpenTree((v) => !v)}
       >
         <div className="space-y-3">
+          {scanningTree && scanStats && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2 text-xs text-foreground">
+              <span className="flex items-center gap-2 font-medium">
+                <Loader2 size={14} className="animate-spin text-primary" />
+                Scanning <strong className="truncate">{scanStats.label}</strong> live from Google Drive ·{' '}
+                <span className="tabular-nums">
+                  {scanStats.scanned} folder{scanStats.scanned === 1 ? '' : 's'} scanned · {scanStats.queued} queued ·{' '}
+                  {liveDriveFiles.length} files
+                </span>
+              </span>
+              <Button type="button" size="sm" variant="outline" onClick={stopTreeScan} className="h-7 px-2.5 text-xs">
+                <Square size={12} />
+                Stop scan
+              </Button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-[200px] flex-1">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={treeQuery}
                 onChange={(e) => setTreeQuery(e.target.value)}
-                placeholder="Search folders, classes, subjects…"
-                aria-label="Search sync folders"
+                placeholder="Filter loaded Drive folders & files…"
+                aria-label="Search live Google Drive folders"
                 className="h-9 pl-8 text-sm"
               />
             </div>
+            {driveRoot && !driveRoot.fullyLoaded && !scanningTree && (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={() => void crawlSubtreeLive(driveRoot.folderId, driveRoot.name)}
+              >
+                <RefreshCw size={13} />
+                Scan full tree
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -1183,7 +1702,7 @@ export function SyncResourcesPanel({
               onClick={() => setSelectedPaths(new Set(allFolderPaths))}
               disabled={allFolderPaths.length === 0}
             >
-              Select all
+              Select loaded
             </Button>
             <Button
               type="button"
@@ -1212,28 +1731,47 @@ export function SyncResourcesPanel({
             </Button>
           </div>
 
-          <div className="max-h-[420px] overflow-y-auto rounded-xl border border-border/70 bg-card p-2">
-            {catalogLoading && !catalogLoaded ? (
+          <div className="max-h-[460px] overflow-y-auto rounded-xl border border-border/70 bg-card p-2">
+            {driveLoading && !driveLoaded ? (
               <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
                 <Loader2 size={16} className="animate-spin" />
-                Loading folder tree…
+                Fetching live folder tree from Google Drive…
               </div>
-            ) : visibleTree.length === 0 ? (
+            ) : !visibleLiveTree && visibleExtraTree.length === 0 ? (
               <p className="py-10 text-center text-sm text-muted-foreground">
-                {treeQuery.trim() ? 'No folders match that search.' : 'No folders loaded yet.'}
+                {treeQuery.trim()
+                  ? 'No loaded Drive folders or files match that filter.'
+                  : driveError
+                    ? 'Google Drive could not be reached. Check Drive integration settings and click Refresh from Drive.'
+                    : 'No folders found in Google Drive yet.'}
               </p>
             ) : (
-              visibleTree.map((root) => (
-                <FolderTreeBranch
-                  key={root.path}
-                  node={root}
-                  depth={0}
-                  selectedPaths={selectedPaths}
-                  expandedPaths={effectiveExpandedPaths}
-                  onToggleExpand={handleToggleExpand}
-                  onToggleSelect={handleToggleSelectNode}
-                />
-              ))
+              <>
+                {visibleLiveTree && (
+                  <LiveDriveTreeBranch
+                    node={visibleLiveTree}
+                    depth={0}
+                    selectedPaths={selectedPaths}
+                    expandedPaths={effectiveExpandedPaths}
+                    onToggleExpand={handleToggleLiveExpand}
+                    onToggleSelect={handleToggleLiveSelect}
+                    onRefreshFolder={handleRefreshLiveFolder}
+                    onScanSubtree={handleScanSubtree}
+                    scanning={scanningTree}
+                  />
+                )}
+                {visibleExtraTree.map((root) => (
+                  <ExtraFolderTreeBranch
+                    key={root.path}
+                    node={root}
+                    depth={0}
+                    selectedPaths={selectedPaths}
+                    expandedPaths={effectiveExpandedPaths}
+                    onToggleExpand={handleToggleExpandPath}
+                    onToggleSelect={handleToggleExtraSelect}
+                  />
+                ))}
+              </>
             )}
           </div>
         </div>

@@ -934,6 +934,17 @@ function BookmarksPage() {
                 <li
                   key={entry.fileId}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 transition-colors hover:border-primary/35"
+                  data-pdf-preview-id={entry.fileId}
+                  data-pdf-preview-name={entry.fileName}
+                  data-pdf-preview-kind="pdf"
+                  data-pdf-preview-meta="Bookmarked resource"
+                  data-pdf-preview-context={[
+                    entry.classLabel,
+                    ...entry.labelIds.map((id) => listNameById.get(id)).filter(Boolean),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  data-pdf-preview-tone="blue"
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">

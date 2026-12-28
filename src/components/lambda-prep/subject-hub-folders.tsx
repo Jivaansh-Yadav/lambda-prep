@@ -186,6 +186,13 @@ export function SubjectHubFolders({ sections }: SubjectHubFoldersProps) {
                               rel="noopener noreferrer"
                               className={`resource-file-card tone-${kindMeta.tone}${isHiddenOverflow ? ' is-overflow-hidden' : ''}`}
                               aria-label={`${resource.title} — ${t('subjectHub.openResource')}`}
+                              data-pdf-preview-id={resource.id}
+                              data-pdf-preview-name={resource.title}
+                              data-pdf-preview-kind={resource.kind}
+                              data-pdf-preview-size={resource.sizeLabel ?? ''}
+                              data-pdf-preview-meta={[FILE_KIND_LABEL[resource.kind], provenance].filter(Boolean).join(' · ')}
+                              data-pdf-preview-context={section.group}
+                              data-pdf-preview-tone={kindMeta.tone}
                             >
                               <span className="resource-file-icon" aria-hidden="true">
                                 <Icon size={26} strokeWidth={1.6} />

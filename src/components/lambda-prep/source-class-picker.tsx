@@ -87,10 +87,17 @@ function FileCard({ item, onClick }: { item: ResourceItem; onClick: () => void }
   const Icon = meta.icon;
   const isPdf = kind === 'pdf';
   const sizeBytes = item.size == null ? null : Number(item.size);
+  const sizeLabel = formatFileSize(sizeBytes);
   return (
     <button
       type="button"
       className={`resource-file-card tone-${meta.tone}`}
+      data-pdf-preview-id={item.id}
+      data-pdf-preview-name={item.name}
+      data-pdf-preview-kind={kind}
+      data-pdf-preview-size={sizeLabel ?? ''}
+      data-pdf-preview-meta={meta.label}
+      data-pdf-preview-tone={meta.tone}
       onClick={onClick}
       onMouseEnter={
         isPdf
@@ -138,6 +145,13 @@ function SearchFileCard({
     <button
       type="button"
       className={`resource-file-card tone-${meta.tone}`}
+      data-pdf-preview-id={entry.item.id}
+      data-pdf-preview-name={entry.item.name}
+      data-pdf-preview-kind={entry.fileKind}
+      data-pdf-preview-size={sizeLabel ?? ''}
+      data-pdf-preview-meta={[meta.label, entry.primaryYear].filter(Boolean).join(' · ')}
+      data-pdf-preview-context={contextTrail}
+      data-pdf-preview-tone={meta.tone}
       onClick={onClick}
       onMouseEnter={
         isPdf
@@ -201,6 +215,13 @@ function HitFileCard({
       to={sourcePath}
       search={{ class: entry.classSlug, subject: subjectLabel, file: entry.item.id, stream }}
       className={`resource-file-card tone-${meta.tone}`}
+      data-pdf-preview-id={entry.item.id}
+      data-pdf-preview-name={entry.item.name}
+      data-pdf-preview-kind={entry.fileKind}
+      data-pdf-preview-size={sizeLabel ?? ''}
+      data-pdf-preview-meta={[meta.label, entry.primaryYear].filter(Boolean).join(' · ')}
+      data-pdf-preview-context={locationParts.join(' · ')}
+      data-pdf-preview-tone={meta.tone}
       onMouseEnter={
         isPdf
           ? () =>

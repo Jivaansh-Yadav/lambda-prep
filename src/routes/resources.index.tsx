@@ -87,6 +87,13 @@ function GlobalHitCard({
       search={{ class: entry.classSlug, subject: entry.subject, file: entry.item.id }}
       title={entry.item.name}
       className={`resource-file-card tone-${meta.tone}`}
+      data-pdf-preview-id={entry.item.id}
+      data-pdf-preview-name={entry.item.name}
+      data-pdf-preview-kind={entry.fileKind}
+      data-pdf-preview-size={sizeLabel ?? ''}
+      data-pdf-preview-meta={[meta.label, sourceLabel, entry.primaryYear].filter(Boolean).join(' · ')}
+      data-pdf-preview-context={locationParts.join(' · ')}
+      data-pdf-preview-tone={meta.tone}
     >
       <FileRatingBadge fileId={entry.item.id} />
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>

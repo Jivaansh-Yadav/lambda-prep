@@ -13,6 +13,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { Header, Footer, ContactMessageDialog } from "@/components/lambda-prep/shell";
 import { TimetableAnnouncementModal } from "@/components/lambda-prep/timetable-announcement-modal";
+import { PdfCardHoverPreview } from "@/components/lambda-prep/pdf-card-hover-preview";
 import { DoxxmarksLink } from "@/components/lambda-prep/doxxmarks-link";
 import { SITE_URL, OG_IMAGE } from "@/lib/lambda-prep";
 import appCss from "../styles.css?url";
@@ -505,6 +506,7 @@ function RootComponent() {
             </div>
           </div>
           <Footer />
+          <PdfCardHoverPreview />
           {pathname !== "/offline" && isOnline && <TimetableAnnouncementModal />}
         </I18nProvider>
       </ThemeProvider>

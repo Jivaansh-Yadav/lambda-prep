@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyLiveChildrenToDriveNode,
   buildFolderTreeFromFiles,
   buildMd5Manifest,
+  collectLiveDriveFiles,
+  collectUnloadedLiveDriveFolderIds,
   computeMd5Audit,
+  createRootLiveDriveNode,
   createTokenBucketLimiter,
   extractDriveFolderId,
   getFolderSelectionState,
+  liveDriveNodeToSyncFolderNode,
   selectFilesForSync,
   toggleFolderSubtree,
   type SyncFileEntry,
@@ -202,5 +207,83 @@ describe("resource-sync pure helpers", () => {
     const start = Date.now();
     await consume(10_000_000);
     expect(Date.now() - start).toBeLessThan(100);
+  });
+
+  it("mirrors live Google Drive folders, preserves loaded subtrees on refresh, and rebases renamed paths", () => {
+    const root0 = createRootLiveDriveNode("drive_root", "Lambda Prep Drive", [
+      {
+        id: "folder_icse",
+        name: "ICSE Class 10",
+        mimeType: "application/vnd.google-apps.folder",
+        isFolder: true,
+        size: null,
+        md5Checksum: null,
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/drive/folders/folder_icse",
+      },
+      {
+        id: "file_root_readme",
+        name: "README.pdf",
+        mimeType: "application/pdf",
+        isFolder: false,
+        size: 512,
+        md5Checksum: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/file/d/file_root_readme/view",
+      },
+    ]);
+
+    expect(root0.loaded).toBe(true);
+    expect(root0.fullyLoaded).toBe(false);
+    expect(root0.fileCount).toBe(1);
+    expect(collectUnloadedLiveDriveFolderIds(root0)).toEqual(["folder_icse"]);
+
+    const root1 = applyLiveChildrenToDriveNode(root0, "folder_icse", [
+      {
+        id: "file_math",
+        name: "Maths Prelim.pdf",
+        mimeType: "application/pdf",
+        isFolder: false,
+        size: 2048,
+        md5Checksum: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/file/d/file_math/view",
+      },
+    ]);
+
+    expect(root1.fullyLoaded).toBe(true);
+    expect(root1.fileCount).toBe(2);
+    expect(root1.md5Count).toBe(2);
+    expect(root1.totalBytes).toBe(2560);
+    expect(collectLiveDriveFiles(root1).map((f) => f.relativePath)).toEqual([
+      "Lambda Prep Drive/README.pdf",
+      "Lambda Prep Drive/ICSE Class 10/Maths Prelim.pdf",
+    ]);
+
+    // Refreshing root with a renamed folder preserves already-loaded children and rebases paths.
+    const root2 = applyLiveChildrenToDriveNode(root1, "drive_root", [
+      {
+        id: "folder_icse",
+        name: "ICSE 10 Boards",
+        mimeType: "application/vnd.google-apps.folder",
+        isFolder: true,
+        size: null,
+        md5Checksum: null,
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/drive/folders/folder_icse",
+      },
+    ]);
+
+    expect(root2.fullyLoaded).toBe(true);
+    expect(root2.children[0]?.name).toBe("ICSE 10 Boards");
+    expect(root2.children[0]?.files[0]?.relativePath).toBe("Lambda Prep Drive/ICSE 10 Boards/Maths Prelim.pdf");
+
+    const syncNode = liveDriveNodeToSyncFolderNode(root2);
+    expect(syncNode.fileCount).toBe(1);
+    expect(syncNode.children[0]?.name).toBe("ICSE 10 Boards");
   });
 });

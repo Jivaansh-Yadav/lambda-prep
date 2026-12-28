@@ -23,6 +23,7 @@ import {
   type AnalyticsWindow,
 } from "./admin-ranges";
 import {
+  getDriveFileMetadataReadOnly,
   getDriveIntegrationConfig,
   isDriveFolder,
   isDriveId,
@@ -67,6 +68,7 @@ import {
   normalizeSyncMd5,
   sanitizePathSegment,
   sanitizeRelativeFolderPath,
+  type LiveDriveEntry,
   type SyncFileEntry,
 } from "./resource-sync";
 import { chunkWindows, type RumWindow } from "./rum-windows";
@@ -2848,6 +2850,115 @@ export const scanAdminExtraDriveSource = createServerFn({ method: "POST" })
       };
     }
   });
+
+function mapDriveEntryToLiveEntry(entry: DriveFileEntry): LiveDriveEntry {
+  const sizeNum = entry.size ? Number(entry.size) : NaN;
+  const size = Number.isFinite(sizeNum) && sizeNum > 0 ? Math.trunc(sizeNum) : null;
+  const folder = isDriveFolder(entry);
+  return {
+    id: entry.id,
+    name: entry.name,
+    mimeType: entry.mimeType ?? null,
+    isFolder: folder,
+    size: folder ? null : size,
+    md5Checksum: folder ? null : normalizeSyncMd5(entry.md5Checksum),
+    createdTime: entry.createdTime ?? null,
+    modifiedTime: entry.modifiedTime ?? null,
+    driveUrl: entry.webViewLink || buildDriveFileUrl(entry.id),
+  };
+}
+
+export type AdminDriveSyncRootResult =
+  | {
+      configured: true;
+      rootFolderId: string;
+      rootFolderName: string;
+      rootFolderUrl: string;
+      children: LiveDriveEntry[];
+      fetchedAt: string;
+    }
+  | { configured: false; reason: string };
+
+/**
+ * Fetches the configured Google Drive root folder metadata and its direct
+ * children live from the Drive API. Used by Admin -> Sync resources so the
+ * folder tree always mirrors Google Drive with zero static catalog data.
+ */
+export const getAdminDriveSyncRoot = createServerFn({ method: "POST" })
+  .validator(() => ({}))
+  .handler(async (): Promise<AdminDriveSyncRootResult> => {
+    await requirePasscode();
+    const config = await getDriveIntegrationConfig();
+    if (!config) {
+      return { configured: false, reason: "Google Drive integration is not configured yet." };
+    }
+    try {
+      const [meta, rawChildren] = await Promise.all([
+        getDriveFileMetadataReadOnly(config, config.folderId),
+        listDriveFolderFilesReadOnly(config, config.folderId),
+      ]);
+      const rootName = meta?.name?.trim() || "Google Drive";
+      return {
+        configured: true,
+        rootFolderId: config.folderId,
+        rootFolderName: rootName,
+        rootFolderUrl: `https://drive.google.com/drive/folders/${encodeURIComponent(config.folderId)}`,
+        children: rawChildren.map(mapDriveEntryToLiveEntry),
+        fetchedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      return {
+        configured: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+
+export type AdminDriveSyncChildrenResult =
+  | {
+      ok: true;
+      folderId: string;
+      children: LiveDriveEntry[];
+      fetchedAt: string;
+    }
+  | { ok: false; reason: string };
+
+/**
+ * Live-lists the direct subfolders and files inside any Google Drive folder ID.
+ * Drives lazy tree expansion and concurrent client-driven BFS crawling without
+ * hitting serverless timeout limits.
+ */
+export const listAdminDriveSyncChildren = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const d = (data ?? {}) as { folderId?: unknown };
+    const folderId = typeof d.folderId === "string" ? d.folderId.trim() : "";
+    if (!folderId || !isDriveId(folderId)) {
+      throw new Error("Invalid Google Drive folder ID.");
+    }
+    return { folderId };
+  })
+  .handler(async ({ data }): Promise<AdminDriveSyncChildrenResult> => {
+    await requirePasscode();
+    const config = await getDriveIntegrationConfig();
+    if (!config) {
+      return { ok: false, reason: "Google Drive integration is not configured yet." };
+    }
+    try {
+      const rawChildren = await listDriveFolderFilesReadOnly(config, data.folderId);
+      return {
+        ok: true,
+        folderId: data.folderId,
+        children: rawChildren.map(mapDriveEntryToLiveEntry),
+        fetchedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+
 
 
 

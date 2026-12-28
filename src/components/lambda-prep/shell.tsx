@@ -362,7 +362,7 @@ export function Header() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [open]);
 
-  return <header className="site-header"><div className="container header-inner" ref={navRef}><Brand /><Link to="/contribute" onClick={() => setOpen(false)} className="header-contribute-link"><HeartHandshake size={15} /><span className="header-contribute-full">{t('footer.contribute')}</span><span className="header-contribute-compact">{t('header.contributeShort')}</span><span className="header-contribute-sheen" aria-hidden="true" /></Link><nav id="primary-nav" className={`quick-nav ${open ? 'is-open' : ''}`} aria-label="Main navigation">
+  return <header className="site-header"><div className="container header-inner" ref={navRef}><Brand /><Link to="/contribute" onClick={() => setOpen(false)} className="header-contribute-link" aria-label={t('footer.contribute')} title={t('footer.contribute')}><HeartHandshake size={15} /><span className="header-contribute-full">{t('footer.contribute')}</span><span className="header-contribute-compact">{t('header.contributeShort')}</span><span className="header-contribute-sheen" aria-hidden="true" /></Link><nav id="primary-nav" className={`quick-nav ${open ? 'is-open' : ''}`} aria-label="Main navigation">
     <Link to="/" onClick={() => setOpen(false)} className={`nav-link ${isHome ? 'nav-active' : ''}`}><Home size={16} />{t('nav.home')}</Link>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -400,8 +400,7 @@ export function Header() {
     </DropdownMenu>
     <DoxxmarksLink entry="lp" board="ICSE" onClick={() => setOpen(false)} className="nav-link"><MonitorPlay size={16} />{t('nav.doxxmarks')}</DoxxmarksLink>
     <Link to="/resources" onClick={() => setOpen(false)} className="nav-link" activeProps={{ className: 'nav-link nav-active' }}><FileStack size={16} />{t('nav.resources')}</Link>
-    <ThemeToggle />
-  </nav><HeaderBookmarksButton /><QuickSearch /><Button ref={menuButtonRef} variant="ghost" size="icon" className="mobile-menu" aria-label={open ? t('nav.close') : t('nav.open')} aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</Button></div></header>;
+  </nav><div className="header-right-actions"><HeaderBookmarksButton /><QuickSearch /><ThemeToggle /></div><Button ref={menuButtonRef} variant="ghost" size="icon" className="mobile-menu" aria-label={open ? t('nav.close') : t('nav.open')} aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</Button></div></header>;
 }
 
 export function Footer() {

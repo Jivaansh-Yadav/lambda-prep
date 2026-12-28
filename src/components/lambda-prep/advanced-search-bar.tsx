@@ -81,6 +81,8 @@ const CLASS_SHORT_LABELS: Record<string, string> = {
   'isc-12': 'ISC 12',
 };
 
+const CLASS_ORDER = ['icse-9', 'icse-10', 'isc-11', 'isc-12'] as const;
+
 function toggleInArray<T>(list: readonly T[], value: T): T[] {
   return list.includes(value) ? list.filter(v => v !== value) : [...list, value];
 }
@@ -609,9 +611,37 @@ export function AdvancedSearchBar({
         </div>
       )}
 
-      {/* Quick one-click category filter buttons when corpus has tagged resources */}
-      {quickCategories.length > 0 && (
-        <div className="adv-quick-bar" role="group" aria-label="Quick resource category filters">
+      {/* Quick one-click class & category filter buttons */}
+      {((showClassFilter && facets.classSlugs.length > 0) || quickCategories.length > 0) && (
+        <div className="adv-quick-bar" role="group" aria-label="Quick class and resource category filters">
+          {showClassFilter && facets.classSlugs.length > 0 && (
+            <>
+              {[...facets.classSlugs]
+                .sort((a, b) => {
+                  const ai = CLASS_ORDER.indexOf(a.value as (typeof CLASS_ORDER)[number]);
+                  const bi = CLASS_ORDER.indexOf(b.value as (typeof CLASS_ORDER)[number]);
+                  return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+                })
+                .map(cls => {
+                  const active = filters.classSlugs.includes(cls.value);
+                  return (
+                    <button
+                      key={`class-${cls.value}`}
+                      type="button"
+                      aria-pressed={active}
+                      className={`adv-facet-btn adv-facet-btn-class${active ? ' is-selected' : ''}`}
+                      onClick={() => update({ classSlugs: toggleInArray(filters.classSlugs, cls.value) })}
+                    >
+                      <span>{CLASS_SHORT_LABELS[cls.value] ?? cls.label}</span>
+                      <span className="adv-facet-num">{formatCount(cls.count)}</span>
+                    </button>
+                  );
+                })}
+              {quickCategories.length > 0 && (
+                <span className="adv-quick-divider" aria-hidden="true" />
+              )}
+            </>
+          )}
           {quickCategories.map(cat => {
             const active = filters.categories.includes(cat.value);
             return (

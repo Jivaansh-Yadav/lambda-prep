@@ -617,3 +617,291 @@ export function formatSpeed(bytesPerSec: number): string {
   if (bytesPerSec >= 1024) return `${Math.round(bytesPerSec / 1024)} KB/s`;
   return `${Math.round(bytesPerSec)} B/s`;
 }
+
+// ---------------------------------------------------------------------
+// Live Google Drive folder tree (mirrors exact Drive hierarchy, zero static catalog)
+// ---------------------------------------------------------------------
+
+export interface LiveDriveEntry {
+  id: string;
+  name: string;
+  mimeType: string | null;
+  isFolder: boolean;
+  size: number | null;
+  md5Checksum: string | null;
+  createdTime: string | null;
+  modifiedTime: string | null;
+  driveUrl: string;
+}
+
+export interface LiveDriveFolderNode {
+  folderId: string;
+  /** Exact relative Drive folder path joined with `/` using sanitized cross-OS segments. */
+  path: string;
+  /** Exact folder name as returned by Google Drive. */
+  name: string;
+  isRoot?: boolean | undefined;
+  /** True once direct children of this folder have been live-fetched from Google Drive. */
+  loaded: boolean;
+  loading?: boolean | undefined;
+  error?: string | null | undefined;
+  lastFetchedAt?: string | null | undefined;
+  files: SyncFileEntry[];
+  children: LiveDriveFolderNode[];
+  /** Recursive count of currently loaded files under this folder. */
+  fileCount: number;
+  /** Recursive count of currently loaded files with a valid 32-char MD5 checksum. */
+  md5Count: number;
+  /** Recursive sum of known file sizes across loaded files. */
+  totalBytes: number;
+  /** Recursive count of currently known subfolders (including unloaded descendants). */
+  subfolderCount: number;
+  /** True when this folder AND every discovered descendant folder have been live-fetched. */
+  fullyLoaded: boolean;
+}
+
+function recomputeLiveDriveStats(
+  node: Omit<LiveDriveFolderNode, "fileCount" | "md5Count" | "totalBytes" | "subfolderCount" | "fullyLoaded">,
+): LiveDriveFolderNode {
+  const children = node.children
+    .map((child) => recomputeLiveDriveStats(child))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+  let fileCount = node.files.length;
+  let md5Count = 0;
+  let totalBytes = 0;
+  let subfolderCount = children.length;
+  let fullyLoaded = node.loaded;
+
+  for (const file of node.files) {
+    if (normalizeSyncMd5(file.md5Checksum)) md5Count += 1;
+    if (file.size && file.size > 0) totalBytes += file.size;
+  }
+  for (const child of children) {
+    fileCount += child.fileCount;
+    md5Count += child.md5Count;
+    totalBytes += child.totalBytes;
+    subfolderCount += child.subfolderCount;
+    if (!child.fullyLoaded) fullyLoaded = false;
+  }
+
+  return {
+    ...node,
+    files: [...node.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })),
+    children,
+    fileCount,
+    md5Count,
+    totalBytes,
+    subfolderCount,
+    fullyLoaded,
+  };
+}
+
+export function createRootLiveDriveNode(
+  folderId: string,
+  name: string,
+  initialChildren?: readonly LiveDriveEntry[],
+  fetchedAt?: string | null,
+): LiveDriveFolderNode {
+  const safeName = sanitizePathSegment(name, "Google Drive");
+  const base: LiveDriveFolderNode = {
+    folderId,
+    path: safeName,
+    name: name.trim() || "Google Drive",
+    isRoot: true,
+    loaded: false,
+    loading: false,
+    error: null,
+    lastFetchedAt: null,
+    files: [],
+    children: [],
+    fileCount: 0,
+    md5Count: 0,
+    totalBytes: 0,
+    subfolderCount: 0,
+    fullyLoaded: false,
+  };
+  if (!initialChildren) return base;
+  return applyLiveChildrenToDriveNode(base, folderId, initialChildren, fetchedAt);
+}
+
+/**
+ * Immutably updates `targetFolderId` with freshly fetched Google Drive children,
+ * using exact Drive folder and file names (sanitized only for local disk paths).
+ * Preserves already-loaded descendant state for subfolders that still exist.
+ */
+export function applyLiveChildrenToDriveNode(
+  root: LiveDriveFolderNode,
+  targetFolderId: string,
+  entries: readonly LiveDriveEntry[],
+  fetchedAt: string | null = new Date().toISOString(),
+): LiveDriveFolderNode {
+  const update = (node: LiveDriveFolderNode): LiveDriveFolderNode => {
+    if (node.folderId === targetFolderId) {
+      const existingById = new Map<string, LiveDriveFolderNode>();
+      for (const child of node.children) existingById.set(child.folderId, child);
+
+      const nextChildren: LiveDriveFolderNode[] = [];
+      const nextFiles: SyncFileEntry[] = [];
+      const safeFolderPath = sanitizeRelativeFolderPath(node.path) || sanitizePathSegment(node.name, "Drive");
+
+      for (const entry of entries) {
+        if (entry.isFolder) {
+          const safeChildSeg = sanitizePathSegment(entry.name, entry.id);
+          const childPath = `${safeFolderPath}/${safeChildSeg}`;
+          const prev = existingById.get(entry.id);
+          if (prev) {
+            // Rebase descendant paths if folder was renamed on Google Drive.
+            const rebase = (sub: LiveDriveFolderNode, newPath: string): LiveDriveFolderNode => ({
+              ...sub,
+              path: newPath,
+              files: sub.files.map((f) => ({
+                ...f,
+                folderPath: newPath,
+                relativePath: `${newPath}/${sanitizePathSegment(f.name, f.id)}`,
+              })),
+              children: sub.children.map((gc) =>
+                rebase(gc, `${newPath}/${sanitizePathSegment(gc.name, gc.folderId)}`),
+              ),
+            });
+            nextChildren.push(rebase({ ...prev, name: entry.name }, childPath));
+          } else {
+            nextChildren.push({
+              folderId: entry.id,
+              path: childPath,
+              name: entry.name,
+              loaded: false,
+              loading: false,
+              error: null,
+              lastFetchedAt: null,
+              files: [],
+              children: [],
+              fileCount: 0,
+              md5Count: 0,
+              totalBytes: 0,
+              subfolderCount: 0,
+              fullyLoaded: false,
+            });
+          }
+          continue;
+        }
+
+        const safeFileName = sanitizePathSegment(entry.name, entry.id);
+        nextFiles.push({
+          id: entry.id,
+          name: entry.name,
+          folderPath: safeFolderPath,
+          relativePath: `${safeFolderPath}/${safeFileName}`,
+          source: "community",
+          md5Checksum: normalizeSyncMd5(entry.md5Checksum),
+          size: entry.size && entry.size > 0 ? Math.trunc(entry.size) : null,
+          mimeType: entry.mimeType ?? null,
+          createdTime: entry.createdTime ?? null,
+          modifiedTime: entry.modifiedTime ?? null,
+          driveUrl: entry.driveUrl || buildDriveFileUrl(entry.id),
+        });
+      }
+
+      return recomputeLiveDriveStats({
+        ...node,
+        loaded: true,
+        loading: false,
+        error: null,
+        lastFetchedAt: fetchedAt,
+        files: nextFiles,
+        children: nextChildren,
+      });
+    }
+
+    let changed = false;
+    const updatedChildren = node.children.map((child) => {
+      const next = update(child);
+      if (next !== child) changed = true;
+      return next;
+    });
+    if (!changed) return node;
+    return recomputeLiveDriveStats({ ...node, children: updatedChildren });
+  };
+
+  return update(root);
+}
+
+/** Updates only the loading/error flags for a single live Drive folder node. */
+export function setLiveDriveNodeStatus(
+  root: LiveDriveFolderNode,
+  targetFolderId: string,
+  status: { loading?: boolean; error?: string | null },
+): LiveDriveFolderNode {
+  const update = (node: LiveDriveFolderNode): LiveDriveFolderNode => {
+    if (node.folderId === targetFolderId) {
+      return {
+        ...node,
+        ...(status.loading !== undefined ? { loading: status.loading } : {}),
+        ...(status.error !== undefined ? { error: status.error } : {}),
+      };
+    }
+    let changed = false;
+    const nextChildren = node.children.map((child) => {
+      const next = update(child);
+      if (next !== child) changed = true;
+      return next;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+  };
+  return update(root);
+}
+
+/** Finds a live Drive folder node by its Drive folder ID. */
+export function findLiveDriveNode(
+  root: LiveDriveFolderNode | null,
+  folderId: string,
+): LiveDriveFolderNode | null {
+  if (!root) return null;
+  if (root.folderId === folderId) return root;
+  for (const child of root.children) {
+    const found = findLiveDriveNode(child, folderId);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Lists all unloaded Drive folder IDs under a subtree (breadth-first). */
+export function collectUnloadedLiveDriveFolderIds(node: LiveDriveFolderNode): string[] {
+  const out: string[] = [];
+  const queue: LiveDriveFolderNode[] = [node];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (!current.loaded) {
+      out.push(current.folderId);
+      continue;
+    }
+    for (const child of current.children) queue.push(child);
+  }
+  return out;
+}
+
+/** Collects all loaded files inside a live Drive subtree. */
+export function collectLiveDriveFiles(node: LiveDriveFolderNode | null): SyncFileEntry[] {
+  if (!node) return [];
+  const out: SyncFileEntry[] = [];
+  const walk = (n: LiveDriveFolderNode) => {
+    out.push(...n.files);
+    for (const child of n.children) walk(child);
+  };
+  walk(node);
+  return out;
+}
+
+/** Adapts a `LiveDriveFolderNode` to `SyncFolderNode` so shared selection/sync helpers stay DRY. */
+export function liveDriveNodeToSyncFolderNode(node: LiveDriveFolderNode): SyncFolderNode {
+  return {
+    path: node.path,
+    name: node.name,
+    files: node.files,
+    children: node.children.map(liveDriveNodeToSyncFolderNode),
+    fileCount: node.fileCount,
+    md5Count: node.md5Count,
+    totalBytes: node.totalBytes,
+  };
+}
+
