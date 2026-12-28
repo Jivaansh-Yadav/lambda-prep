@@ -152,17 +152,22 @@ export function schedulePdfCacheHousekeeping(): void {
   }
 }
 
+export interface CachedPdfChunkResult {
+  data: Uint8Array;
+  headers: Headers;
+}
+
 /**
- * Reads an exact byte-range chunk from `pdf-chunks-v1`.
+ * Reads an exact byte-range chunk plus its stored response headers from `pdf-chunks-v1`.
  * Verifies `byteLength === (endByteInclusive - startByte + 1)`; if corrupt or
  * zero-byte, deletes the entry and returns `null` so the caller refetches live.
  */
-export async function readCachedPdfChunk(
+export async function readCachedPdfChunkWithMeta(
   fileId: string,
   md5Checksum: string | null | undefined,
   startByte: number,
   endByteInclusive: number,
-): Promise<Uint8Array | null> {
+): Promise<CachedPdfChunkResult | null> {
   const expectedLength = endByteInclusive - startByte + 1;
   if (expectedLength <= 0) return null;
 
@@ -179,10 +184,25 @@ export async function readCachedPdfChunk(
       await cache.delete(keyUrl).catch(() => {});
       return null;
     }
-    return new Uint8Array(buffer);
+    return { data: new Uint8Array(buffer), headers: hit.headers };
   } catch {
     return null;
   }
+}
+
+/**
+ * Reads an exact byte-range chunk from `pdf-chunks-v1`.
+ * Verifies `byteLength === (endByteInclusive - startByte + 1)`; if corrupt or
+ * zero-byte, deletes the entry and returns `null` so the caller refetches live.
+ */
+export async function readCachedPdfChunk(
+  fileId: string,
+  md5Checksum: string | null | undefined,
+  startByte: number,
+  endByteInclusive: number,
+): Promise<Uint8Array | null> {
+  const result = await readCachedPdfChunkWithMeta(fileId, md5Checksum, startByte, endByteInclusive);
+  return result ? result.data : null;
 }
 
 /**

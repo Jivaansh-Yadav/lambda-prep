@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Cloud, HardDrive, Zap } from "lucide-react";
+import { Cloud, HardDrive, MapPin, Zap } from "lucide-react";
+import { formatEdgeLocation } from "@/lib/cf-edge-colo";
 import type { PdfCacheSource } from "@/lib/pdf-range-transport";
 
 interface CacheSourceMeta {
@@ -39,7 +40,7 @@ const CACHE_SOURCE_META: Record<PdfCacheSource, CacheSourceMeta> = {
   },
   miss: {
     key: "miss",
-    label: "Google Drive",
+    label: "Centralized",
     title: "Streaming from central origin",
     shortDesc:
       "Coming from the centralized server (slightly slower) while caching into nearby regional servers so other students load it fast.",
@@ -55,14 +56,16 @@ const SOURCE_ORDER: readonly PdfCacheSource[] = ["browser", "hit", "miss"];
 
 interface CacheSourceBadgeProps {
   source: PdfCacheSource | null;
+  edgeColo?: string | null | undefined;
 }
 
 /**
  * Compact colorful delivery-tier badge shown beside the resource title.
  * Hovering or clicking opens a legend popup explaining all three streaming
- * tiers (Device Cache, Edge Cache, and Google Drive origin).
+ * tiers (Offline Cache, Edge Cache, and Centralized origin) plus the serving
+ * edge city extracted from the response's 3-letter IATA code.
  */
-export function CacheSourceBadge({ source }: CacheSourceBadgeProps) {
+export function CacheSourceBadge({ source, edgeColo }: CacheSourceBadgeProps) {
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -103,6 +106,14 @@ export function CacheSourceBadge({ source }: CacheSourceBadgeProps) {
 
   const active = CACHE_SOURCE_META[source];
   const ActiveIcon = active.Icon;
+  const edgeLocation = formatEdgeLocation(edgeColo);
+  const edgeCityCaption = edgeLocation
+    ? source === "hit"
+      ? `Cached in ${edgeLocation.label}`
+      : source === "browser"
+        ? `Last cached via ${edgeLocation.label}`
+        : `Caching via ${edgeLocation.label}`
+    : null;
 
   return (
     <div
@@ -141,6 +152,7 @@ export function CacheSourceBadge({ source }: CacheSourceBadgeProps) {
           role="dialog"
           aria-label="How this PDF is delivered"
           data-testid="pdf-cache-popover"
+          data-edge-colo={edgeLocation?.code}
           className="absolute left-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-3.5 text-left shadow-xl sm:w-80"
         >
           <p className="text-xs font-semibold text-foreground">
@@ -149,6 +161,16 @@ export function CacheSourceBadge({ source }: CacheSourceBadgeProps) {
           <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
             {active.title} — {active.shortDesc}
           </p>
+
+          {edgeCityCaption && (
+            <div
+              data-testid="pdf-edge-location"
+              className="mt-2.5 flex items-center gap-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-2.5 py-1.5 text-[11.5px] font-medium text-sky-800 dark:text-sky-200"
+            >
+              <MapPin size={13} className="shrink-0 text-sky-600 dark:text-sky-300" aria-hidden="true" />
+              <span className="min-w-0 truncate">{edgeCityCaption}</span>
+            </div>
+          )}
 
           <div className="mt-3 space-y-2 border-t border-border/80 pt-2.5">
             {SOURCE_ORDER.map((key) => {
@@ -168,10 +190,15 @@ export function CacheSourceBadge({ source }: CacheSourceBadgeProps) {
                     <ItemIcon size={13} aria-hidden="true" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-semibold text-foreground">
                         {item.label}
                       </span>
+                      {key === "hit" && edgeLocation && (
+                        <span className="text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
+                          · {edgeLocation.label}
+                        </span>
+                      )}
                       {isCurrent && (
                         <span className="rounded bg-foreground/10 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-foreground">
                           Now

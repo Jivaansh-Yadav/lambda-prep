@@ -1,5 +1,16 @@
 import type { PDFDataRangeTransport } from "pdfjs-dist";
-import { readCachedPdfChunk, writeCachedPdfChunk } from "./pdf-cache-api";
+import { extractEdgeColo } from "./cf-edge-colo";
+import {
+  readCachedPdfChunk,
+  readCachedPdfChunkWithMeta,
+  writeCachedPdfChunk,
+} from "./pdf-cache-api";
+import {
+  LINEARIZED_FIRST_PAGE_WARMUP_MAX_BYTES,
+  LINEARIZED_PAGE_CHUNK_BYTES,
+  parseLinearizedPdfHeader,
+  type LinearizedPdfInfo,
+} from "./pdf-linearization";
 
 /** Default initial/jump byte-range cutoff (512 KiB) for fast cold Drive cover paint. */
 export const DEFAULT_PDF_CHUNK_SIZE = 512 * 1024;
@@ -130,6 +141,7 @@ export function resolveAdaptiveFetchWindow(options: {
   alignToBlocks?: boolean;
   cacheSource?: PdfCacheSource;
   networkInvocations?: number;
+  isLinearized?: boolean;
 }): { fetchBegin: number; fetchEnd: number; targetBytes: number } {
   const {
     totalBytes,
@@ -139,6 +151,7 @@ export function resolveAdaptiveFetchWindow(options: {
     alignToBlocks = true,
     cacheSource = "miss",
     networkInvocations = 0,
+    isLinearized = false,
   } = options;
   const rawBegin = Math.max(0, Math.floor(options.begin));
   const requestedEnd = Math.min(totalBytes, Math.floor(options.end));
@@ -150,16 +163,18 @@ export function resolveAdaptiveFetchWindow(options: {
     networkInvocations,
   );
 
-  // During the first 4 network invocations on a warm CF Edge Cache HIT, return exact
-  // 512 KiB slices (no 2 MiB / 4 MiB expansion) so Page 1 & xref render fast.
+  // Linearized PDFs organize page objects + streams contiguously, so fetch the
+  // exact demanded range with zero 2 MiB / 4 MiB / 8 MiB over-fetching.
+  // During the first 4 network invocations on a warm CF Edge Cache HIT, also keep
+  // exact 512 KiB slices so Page 1 & xref render fast.
   const exactHitBootstrap =
     cacheSource === "hit" && networkInvocations < EDGE_HIT_INITIAL_CHUNKS;
 
-  if (!alignToBlocks || exactHitBootstrap) {
+  if (!alignToBlocks || exactHitBootstrap || isLinearized) {
     return {
       fetchBegin: rawBegin,
       fetchEnd: requestedEnd,
-      targetBytes,
+      targetBytes: isLinearized ? Math.max(0, requestedEnd - rawBegin) : targetBytes,
     };
   }
 
@@ -203,6 +218,8 @@ export interface ChunkProgressSnapshot {
   targetChunkBytes: number;
   isEdgeCached: boolean;
   cacheSource: PdfCacheSource;
+  /** 3-letter Cloudflare IATA edge code (e.g. `"BOM"`), extracted from `X-Lambda-Edge-Colo` or `CF-Ray`. */
+  edgeColo: string | null;
 }
 
 export class PdfRangeHttpError extends Error {
@@ -270,9 +287,15 @@ export interface ChunkedPdfSession {
   isEdgeCached: boolean;
   /** Exact cache origin of the initial chunk (`browser`, `hit`, or `miss`). */
   cacheSource: PdfCacheSource;
+  /** 3-letter Cloudflare IATA edge code (e.g. `"BOM"`) if present in response/cached headers. */
+  edgeColo: string | null;
+  /** True when the PDF header contains an ISO 32000-1 Annex F `/Linearized` dictionary (or `X-Lambda-Linearized: 1`). */
+  isLinearized: boolean;
+  /** Parsed linearization metadata (`/L`, `/E`, `/N`, `/H`) when available in the opening bytes. */
+  linearizedInfo: LinearizedPdfInfo | null;
   /** Adaptive profile chosen for this PDF's byte size. */
   profile: AdaptiveChunkProfile;
-  /** Recommended PDF.js `rangeChunkSize` (512 KiB cutoff on jumps / Drive cold opens). */
+  /** Recommended PDF.js `rangeChunkSize` (256 KiB for linearized PDFs, 512 KiB for unlinearized). */
   rangeChunkSize: number;
   /** Current navigation mode (`cover`, `sequential`, or `jump`). */
   getMode: () => PdfChunkMode;
@@ -413,26 +436,34 @@ export async function openChunkedPdfSession({
   let progressiveDone = false;
   let isEdgeCached = false;
   let cacheSource: PdfCacheSource = "miss";
+  let edgeColo: string | null = null;
+  let linearizedHeaderFlag = false;
+  let networkHitHeader = false;
+  let fetchedFromNetwork = false;
 
   if (canUseBrowserCache && fileId) {
-    const browserHit = await readCachedPdfChunk(fileId, md5Checksum, 0, firstEndInclusive);
+    const browserHit = await readCachedPdfChunkWithMeta(fileId, md5Checksum, 0, firstEndInclusive);
     if (browserHit) {
-      firstBytes = browserHit;
+      firstBytes = browserHit.data;
+      edgeColo = extractEdgeColo(browserHit.headers);
       totalBytes =
-        knownTotalBytes && knownTotalBytes > 0 ? knownTotalBytes : browserHit.byteLength;
-      progressiveDone = browserHit.byteLength >= totalBytes;
+        knownTotalBytes && knownTotalBytes > 0 ? knownTotalBytes : browserHit.data.byteLength;
+      progressiveDone = browserHit.data.byteLength >= totalBytes;
       isEdgeCached = true;
       cacheSource = "browser";
     }
   }
 
   if (!firstBytes) {
+    fetchedFromNetwork = true;
     networkInvocations += 1;
     const firstRes = await fetchWithRetry(0, firstEndInclusive);
     firstBytes = new Uint8Array(await firstRes.arrayBuffer());
-    const hitHeader = firstRes.headers.get("x-lambda-cache")?.toUpperCase() === "HIT";
-    isEdgeCached = hitHeader;
-    cacheSource = hitHeader ? "hit" : "miss";
+    networkHitHeader = firstRes.headers.get("x-lambda-cache")?.toUpperCase() === "HIT";
+    linearizedHeaderFlag = firstRes.headers.get("x-lambda-linearized") === "1";
+    edgeColo = extractEdgeColo(firstRes.headers);
+    isEdgeCached = networkHitHeader;
+    cacheSource = networkHitHeader ? "hit" : "miss";
 
     if (firstRes.status === 206) {
       const parsedRange = parseContentRangeHeader(firstRes.headers.get("content-range"));
@@ -445,14 +476,19 @@ export async function openChunkedPdfSession({
       totalBytes = firstBytes.byteLength;
       progressiveDone = true;
     }
+  }
 
-    // Store initial chunk in Browser Cache API asynchronously (never blocks first paint).
-    if (canUseBrowserCache && fileId && firstBytes.byteLength > 0) {
-      const storedEnd = firstBytes.byteLength - 1;
-      void writeCachedPdfChunk(fileId, md5Checksum, 0, storedEnd, firstBytes, {
-        "X-Lambda-Cache": hitHeader ? "HIT" : "MISS",
-      });
-    }
+  const linearizedInfo = parseLinearizedPdfHeader(firstBytes);
+  const isLinearized = linearizedInfo !== null || linearizedHeaderFlag;
+
+  // Store initial chunk in Browser Cache API asynchronously (never blocks first paint).
+  if (fetchedFromNetwork && canUseBrowserCache && fileId && firstBytes.byteLength > 0) {
+    const storedEnd = firstBytes.byteLength - 1;
+    void writeCachedPdfChunk(fileId, md5Checksum, 0, storedEnd, firstBytes, {
+      "X-Lambda-Cache": networkHitHeader ? "HIT" : "MISS",
+      "X-Lambda-Linearized": isLinearized ? "1" : "0",
+      ...(edgeColo ? { "X-Lambda-Edge-Colo": edgeColo } : {}),
+    });
   }
 
   // Refine profile using the authoritative totalBytes returned by Content-Range.
@@ -460,7 +496,9 @@ export async function openChunkedPdfSession({
   const rangeChunkSize =
     chunkSize && chunkSize > 0
       ? Math.max(64 * KiB, Math.min(profile.jumpChunkBytes, Math.floor(chunkSize)))
-      : profile.coverChunkBytes;
+      : isLinearized
+        ? Math.min(profile.coverChunkBytes, LINEARIZED_PAGE_CHUNK_BYTES)
+        : profile.coverChunkBytes;
 
   cachedRanges.push({
     start: 0,
@@ -479,6 +517,7 @@ export async function openChunkedPdfSession({
     targetChunkBytes: initialCoverChunk,
     isEdgeCached,
     cacheSource,
+    edgeColo,
   });
 
   const setNavigationMode = (nextMode: PdfChunkMode, page?: number) => {
@@ -508,6 +547,7 @@ export async function openChunkedPdfSession({
     fetchEnd: number,
     targetBytes: number,
     modeLabel: PdfChunkMode,
+    suppressErrorCallback = false,
   ): Promise<Uint8Array> => {
     const fetchKey = `${fetchBegin}:${fetchEnd}`;
     const existingExpanded = inFlight.get(fetchKey);
@@ -519,6 +559,10 @@ export async function openChunkedPdfSession({
       try {
         networkInvocations += 1;
         const res = await fetchWithRetry(fetchBegin, fetchEnd - 1);
+        const chunkColo = extractEdgeColo(res.headers);
+        if (!edgeColo && chunkColo) {
+          edgeColo = chunkColo;
+        }
         const buf = new Uint8Array(await res.arrayBuffer());
         const expectedFetchLen = fetchEnd - fetchBegin;
         const storedWindow =
@@ -550,48 +594,58 @@ export async function openChunkedPdfSession({
           targetChunkBytes: targetBytes,
           isEdgeCached,
           cacheSource,
+          edgeColo,
         });
 
-        // Persist canonical 2 MiB aligned blocks (plus exact HIT bootstrap 512 KiB slices
-        // so reopening Page 1 hits Browser Cache API with zero network requests).
+        // Persist fetched chunks in Browser Cache API so revisits hit local storage instantly.
+        // - Linearized PDFs: store the exact demanded page slice (zero 2 MiB amplification).
+        // - Unlinearized PDFs: store canonical 2 MiB aligned blocks (plus HIT bootstrap 512 KiB slices).
         if (canUseBrowserCache && fileId && storedWindow.byteLength === expectedFetchLen) {
           const winEnd = fetchBegin + storedWindow.byteLength;
-          // If this window finishes Block 0 right after the initial 512 KiB cover fetch,
-          // stitch into one canonical Block 0 entry (0..blockEnd) for instant future reopens.
-          if (
-            firstBytes &&
-            fetchBegin === firstBytes.byteLength &&
-            winEnd === Math.min(totalBytes, ALIGNED_BLOCK_BYTES)
-          ) {
-            const fullBlock0 = new Uint8Array(winEnd);
-            fullBlock0.set(firstBytes, 0);
-            fullBlock0.set(storedWindow, firstBytes.byteLength);
-            cachedRanges.push({ start: 0, end: winEnd, data: fullBlock0 });
-            void writeCachedPdfChunk(fileId, md5Checksum, 0, winEnd - 1, fullBlock0);
-          }
-          const firstBlockIdx = Math.ceil(fetchBegin / ALIGNED_BLOCK_BYTES);
-          const lastBlockIdx = Math.floor((winEnd - 1) / ALIGNED_BLOCK_BYTES);
-          let persistedAligned = false;
-          for (let bIdx = firstBlockIdx; bIdx <= lastBlockIdx; bIdx++) {
-            const bStart = bIdx * ALIGNED_BLOCK_BYTES;
-            const bEnd = Math.min(totalBytes, bStart + ALIGNED_BLOCK_BYTES);
-            if (bStart >= fetchBegin && bEnd <= winEnd) {
-              persistedAligned = true;
-              const localStart = bStart - fetchBegin;
-              const blockBytes = storedWindow.subarray(localStart, localStart + (bEnd - bStart));
-              void writeCachedPdfChunk(fileId, md5Checksum, bStart, bEnd - 1, blockBytes);
-            }
-          }
-          if (!persistedAligned && cacheSource === "hit" && expectedFetchLen <= profile.coverChunkBytes) {
+          if (isLinearized) {
             void writeCachedPdfChunk(fileId, md5Checksum, fetchBegin, winEnd - 1, storedWindow, {
-              "X-Lambda-Cache": "HIT",
+              "X-Lambda-Cache": isEdgeCached ? "HIT" : "MISS",
+              "X-Lambda-Linearized": "1",
+              ...(edgeColo ? { "X-Lambda-Edge-Colo": edgeColo } : {}),
             });
+          } else {
+            // If this window finishes Block 0 right after the initial 512 KiB cover fetch,
+            // stitch into one canonical Block 0 entry (0..blockEnd) for instant future reopens.
+            if (
+              firstBytes &&
+              fetchBegin === firstBytes.byteLength &&
+              winEnd === Math.min(totalBytes, ALIGNED_BLOCK_BYTES)
+            ) {
+              const fullBlock0 = new Uint8Array(winEnd);
+              fullBlock0.set(firstBytes, 0);
+              fullBlock0.set(storedWindow, firstBytes.byteLength);
+              cachedRanges.push({ start: 0, end: winEnd, data: fullBlock0 });
+              void writeCachedPdfChunk(fileId, md5Checksum, 0, winEnd - 1, fullBlock0);
+            }
+            const firstBlockIdx = Math.ceil(fetchBegin / ALIGNED_BLOCK_BYTES);
+            const lastBlockIdx = Math.floor((winEnd - 1) / ALIGNED_BLOCK_BYTES);
+            let persistedAligned = false;
+            for (let bIdx = firstBlockIdx; bIdx <= lastBlockIdx; bIdx++) {
+              const bStart = bIdx * ALIGNED_BLOCK_BYTES;
+              const bEnd = Math.min(totalBytes, bStart + ALIGNED_BLOCK_BYTES);
+              if (bStart >= fetchBegin && bEnd <= winEnd) {
+                persistedAligned = true;
+                const localStart = bStart - fetchBegin;
+                const blockBytes = storedWindow.subarray(localStart, localStart + (bEnd - bStart));
+                void writeCachedPdfChunk(fileId, md5Checksum, bStart, bEnd - 1, blockBytes);
+              }
+            }
+            if (!persistedAligned && cacheSource === "hit" && expectedFetchLen <= profile.coverChunkBytes) {
+              void writeCachedPdfChunk(fileId, md5Checksum, fetchBegin, winEnd - 1, storedWindow, {
+                "X-Lambda-Cache": "HIT",
+              });
+            }
           }
         }
 
         return storedWindow;
       } catch (err) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !suppressErrorCallback) {
           onError?.(err);
         }
         throw err;
@@ -603,6 +657,31 @@ export async function openChunkedPdfSession({
     inFlight.set(fetchKey, work);
     return work;
   };
+
+  // Optional zero-overhead Page 1 speedup for linearized PDFs: if `/E` (end of Page 1)
+  // extends modestly beyond the initial 512 KiB cover fetch (<= 2 MiB), start fetching
+  // Page 1's remainder immediately so PDF.js coalesces onto it without an extra RTT.
+  if (
+    isLinearized &&
+    !progressiveDone &&
+    !controller.signal.aborted &&
+    linearizedInfo?.endOfFirstPage !== undefined &&
+    linearizedInfo.endOfFirstPage > firstBytes.byteLength &&
+    linearizedInfo.endOfFirstPage <= LINEARIZED_FIRST_PAGE_WARMUP_MAX_BYTES
+  ) {
+    const warmupEnd = Math.min(totalBytes, linearizedInfo.endOfFirstPage);
+    if (warmupEnd > firstBytes.byteLength && !isRangeCovered(firstBytes.byteLength, warmupEnd)) {
+      void fetchWindowExact(
+        firstBytes.byteLength,
+        warmupEnd,
+        warmupEnd - firstBytes.byteLength,
+        "cover",
+        true,
+      ).catch(() => {
+        // Silent: PDF.js will request and surface any real error if it needs these bytes.
+      });
+    }
+  }
 
   const explicitSmallChunk = Boolean(chunkSize && chunkSize > 0);
 
@@ -618,8 +697,17 @@ export async function openChunkedPdfSession({
       return cached;
     }
 
-    // Check Browser Cache API using canonical 2 MiB aligned block keys (zero duplicate storage!).
+    // Check Browser Cache API:
+    // - For linearized PDFs, check the exact demanded slice first.
+    // - Fall back to canonical 2 MiB aligned block keys (zero duplicate storage).
     if (canUseBrowserCache && fileId && !explicitSmallChunk) {
+      if (isLinearized) {
+        const exactHit = await readCachedPdfChunk(fileId, md5Checksum, cappedBegin, cappedEnd - 1);
+        if (exactHit) {
+          cachedRanges.push({ start: cappedBegin, end: cappedEnd, data: exactHit });
+          return exactHit;
+        }
+      }
       const bStartIdx = Math.floor(cappedBegin / ALIGNED_BLOCK_BYTES);
       const bEndIdx = Math.floor((cappedEnd - 1) / ALIGNED_BLOCK_BYTES);
       const loadedBlocks: Array<{ start: number; data: Uint8Array }> = [];
@@ -655,7 +743,7 @@ export async function openChunkedPdfSession({
         }
       }
       // Also check exact sub-block slices cached during HIT bootstrap (512 KiB).
-      if (cacheSource === "hit" && cappedEnd - cappedBegin <= profile.coverChunkBytes) {
+      if (!isLinearized && cacheSource === "hit" && cappedEnd - cappedBegin <= profile.coverChunkBytes) {
         const exactHit = await readCachedPdfChunk(fileId, md5Checksum, cappedBegin, cappedEnd - 1);
         if (exactHit) {
           cachedRanges.push({ start: cappedBegin, end: cappedEnd, data: exactHit });
@@ -687,6 +775,7 @@ export async function openChunkedPdfSession({
       alignToBlocks: !explicitSmallChunk,
       cacheSource,
       networkInvocations,
+      isLinearized,
     });
 
     const windowData = await fetchWindowExact(fetchBegin, fetchEnd, targetBytes, currentMode);
@@ -711,7 +800,7 @@ export async function openChunkedPdfSession({
   // - On Drive MISS: finish Block 0 cleanly, then ramp 4 MiB -> 8 MiB aligned blocks
   // - On offline/browser cache: warm 2 MiB aligned blocks only for uncached gaps
   const runBackgroundLoop = async (): Promise<void> => {
-    if (bgRunning || progressiveDone || controller.signal.aborted) return;
+    if (isLinearized || bgRunning || progressiveDone || controller.signal.aborted) return;
     if (getMode() === "jump" || isTabHidden()) return;
     if (bgStep >= MAX_AUTO_PREFETCH_CHUNKS || bgCursor >= totalBytes) return;
     bgRunning = true;
@@ -753,7 +842,7 @@ export async function openChunkedPdfSession({
   };
 
   const onVisibilityChange = () => {
-    if (!isTabHidden() && backgroundStarted && bgStep < MAX_AUTO_PREFETCH_CHUNKS) {
+    if (!isLinearized && !isTabHidden() && backgroundStarted && bgStep < MAX_AUTO_PREFETCH_CHUNKS) {
       void runBackgroundLoop();
     }
   };
@@ -762,6 +851,8 @@ export async function openChunkedPdfSession({
   }
 
   const startBackgroundPrefetch = () => {
+    // Linearized PDFs strictly stream only demanded page chunks — skip blind multi-MB prefetch.
+    if (isLinearized) return;
     if (backgroundStarted || progressiveDone || controller.signal.aborted) return;
     if (getMode() === "jump") return;
     backgroundStarted = true;
@@ -775,6 +866,9 @@ export async function openChunkedPdfSession({
     progressiveDone,
     isEdgeCached,
     cacheSource,
+    edgeColo,
+    isLinearized,
+    linearizedInfo,
     profile,
     rangeChunkSize,
     getMode: () => currentMode,

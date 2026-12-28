@@ -131,6 +131,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   const [reportOpen, setReportOpen] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [cacheSource, setCacheSource] = useState<PdfCacheSource | null>(null);
+  const [edgeColo, setEdgeColo] = useState<string | null>(null);
   const [tourReplay, setTourReplay] = useState(0);
   // Persisted dark-reading toggle: applies soft luminance inversion to the
   // PDF page canvas only (never to the chrome toolbar or user ink strokes).
@@ -138,6 +139,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
 
   useEffect(() => {
     setCacheSource(null);
+    setEdgeColo(null);
   }, [active.id]);
 
   // Build relative link for local study-storage lists so links remain valid across origins.
@@ -295,7 +297,10 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             onOpenBookmarks={() => setBookmarksOpen(true)}
             shareUrl={shareUrl}
             onShare={handleShare}
-            onCacheSourceChange={setCacheSource}
+            onCacheSourceChange={(src, colo) => {
+              setCacheSource(src);
+              if (colo !== undefined) setEdgeColo(colo);
+            }}
             labels={{
               darkModeOn: t('resources.watch.darkModeOn'),
               darkModeOff: t('resources.watch.darkModeOff'),
@@ -307,7 +312,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
         </div>
         <div className="content-watch-title-row">
           <h2 className="content-watch-title">{active.name}</h2>
-          <CacheSourceBadge source={cacheSource} />
+          <CacheSourceBadge source={cacheSource} edgeColo={edgeColo} />
         </div>
         <p className="content-watch-kind">{getGroupLabel(active.group)}</p>
         {(lastUpdatedLabel || sizeLabel || viewCount !== null || shareCount !== null) && (

@@ -301,4 +301,139 @@ describe("pdf-range-transport", () => {
 
     hitSession.abort();
   });
+
+  it("streams exact on-demand 256 KiB chunks with no expansion or background prefetch for linearized PDFs", async () => {
+    const totalSize = 70 * 1024 * 1024;
+    const header = `%PDF-1.7\n1 0 obj\n<< /Linearized 1 /L ${totalSize} /E 400000 /N 350 /H [ 512 2048 ] >>\nendobj\n`;
+    const requestedRanges: string[] = [];
+
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const range = new Headers(init?.headers).get("range") ?? "";
+      requestedRanges.push(range);
+      const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? ["", "0", "0"];
+      const start = Number(s);
+      const end = Number(e);
+      const len = end - start + 1;
+      const buf = new Uint8Array(len);
+      if (start === 0) {
+        for (let i = 0; i < header.length; i++) buf[i] = header.charCodeAt(i);
+      } else {
+        buf.fill(start % 251);
+      }
+      return new Response(buf, {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${s}-${e}/${totalSize}`,
+          "Content-Length": String(len),
+          "X-Lambda-Cache": "MISS",
+          "X-Lambda-Linearized": "1",
+          "CF-Ray": "8f3a1c2d4e5f6789-CCU",
+        },
+      });
+    };
+
+    const session = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
+      knownTotalBytes: totalSize,
+      fetchImpl: mockFetch,
+    });
+
+    expect(session.isLinearized).toBe(true);
+    expect(session.edgeColo).toBe("CCU");
+    expect(session.linearizedInfo?.endOfFirstPage).toBe(400000);
+    expect(session.rangeChunkSize).toBe(256 * 1024);
+    expect(requestedRanges).toEqual([`bytes=0-${512 * 1024 - 1}`]);
+
+    // Background prefetch is a strict no-op for linearized PDFs.
+    session.startBackgroundPrefetch();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(requestedRanges).toEqual([`bytes=0-${512 * 1024 - 1}`]);
+
+    // Demanded page jump fetches the EXACT requested slice (no 4 MiB / 8 MiB expansion).
+    session.setNavigationMode("jump", 120);
+    const jumpStart = 30 * 1024 * 1024 + 4096;
+    const jumpEnd = jumpStart + 256 * 1024;
+    const pageSlice = await session.fetchRange(jumpStart, jumpEnd);
+    expect(pageSlice.byteLength).toBe(256 * 1024);
+    expect(requestedRanges[1]).toBe(`bytes=${jumpStart}-${jumpEnd - 1}`);
+
+    // Sequential read on a Drive MISS also stays exact (no 4 MiB / 8 MiB expansion).
+    session.setNavigationMode("sequential", 121);
+    const seqStart = jumpEnd;
+    const seqEnd = seqStart + 256 * 1024;
+    const seqSlice = await session.fetchRange(seqStart, seqEnd);
+    expect(seqSlice.byteLength).toBe(256 * 1024);
+    expect(requestedRanges[2]).toBe(`bytes=${seqStart}-${seqEnd - 1}`);
+
+    const directWin = resolveAdaptiveFetchWindow({
+      begin: 40 * 1024 * 1024 + 1234,
+      end: 40 * 1024 * 1024 + 1234 + 256 * 1024,
+      totalBytes: totalSize,
+      mode: "sequential",
+      sequentialStreak: 5,
+      profile: session.profile,
+      cacheSource: "miss",
+      networkInvocations: 10,
+      isLinearized: true,
+    });
+    expect(directWin).toEqual({
+      fetchBegin: 40 * 1024 * 1024 + 1234,
+      fetchEnd: 40 * 1024 * 1024 + 1234 + 256 * 1024,
+      targetBytes: 256 * 1024,
+    });
+
+    session.abort();
+  });
+
+  it("warms /E remainder non-blockingly and coalesces overlapping PDF.js reads", async () => {
+    const totalSize = 20 * 1024 * 1024;
+    const endOfFirstPage = 768 * 1024;
+    const header = `%PDF-1.7\n1 0 obj\n<< /Linearized 1 /L ${totalSize} /E ${endOfFirstPage} /N 100 >>\nendobj\n`;
+    const requestedRanges: string[] = [];
+
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const range = new Headers(init?.headers).get("range") ?? "";
+      requestedRanges.push(range);
+      const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? ["", "0", "0"];
+      const start = Number(s);
+      const end = Number(e);
+      if (start > 0) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      const len = end - start + 1;
+      const buf = new Uint8Array(len);
+      if (start === 0) {
+        for (let i = 0; i < header.length; i++) buf[i] = header.charCodeAt(i);
+      } else {
+        buf.fill(42);
+      }
+      return new Response(buf, {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${s}-${e}/${totalSize}`,
+          "Content-Length": String(len),
+          "X-Lambda-Cache": "MISS",
+          "X-Lambda-Linearized": "1",
+        },
+      });
+    };
+
+    const session = await openChunkedPdfSession({
+      url: "https://lambda-prep.pages.dev/api/resources/download?id=abc123456789&mode=inline",
+      knownTotalBytes: totalSize,
+      fetchImpl: mockFetch,
+    });
+
+    // PDF.js asks for a sub-range inside [512 KiB, 768 KiB] while /E warmup is in flight.
+    const rest = await session.fetchRange(512 * 1024, 640 * 1024);
+    expect(rest.byteLength).toBe(128 * 1024);
+    expect(rest[0]).toBe(42);
+    // Only 2 HTTP calls total (cover + coalesced /E remainder), zero duplicate fetch!
+    expect(requestedRanges).toEqual([
+      `bytes=0-${512 * 1024 - 1}`,
+      `bytes=${512 * 1024}-${endOfFirstPage - 1}`,
+    ]);
+
+    session.abort();
+  });
 });

@@ -13,7 +13,9 @@ import {
   sanitizeDownloadFilename,
   type DownloadDispositionMode,
 } from "./download-url";
+import { extractColoFromCfRay, normalizeColoCode } from "./cf-edge-colo";
 import type { CloudflareExecutionContext, EdgeCacheLike } from "./files-list-server";
+import { isLinearizedPdfHeader, LINEARIZED_HEADER_SCAN_BYTES } from "./pdf-linearization";
 import { RateLimiter } from "./rate-limit";
 import { resolveFileMetadata } from "./resource-lookup-server";
 
@@ -409,6 +411,13 @@ export async function handleResourceDownload(
     knownTotalSize > 0 &&
     (rangeHeader !== null || mode === "inline");
 
+  // Capture the serving Cloudflare PoP IATA code from `request.cf.colo` or `CF-Ray`
+  // so the PDF delivery badge popup can show which city's edge cached the file.
+  const cfColo = normalizeColoCode(
+    (request as Request & { cf?: { colo?: string | undefined } }).cf?.colo,
+  );
+  const requestEdgeColo = cfColo ?? extractColoFromCfRay(request.headers.get("cf-ray"));
+
   // Only check whole-file cache for non-aligned requests (e.g. `mode=attachment` or unknown size).
   if (cache && !isInlineAlignedCandidate) {
     try {
@@ -416,6 +425,7 @@ export async function handleResourceDownload(
       if (cached) {
         const headers = buildClientHeaders(cached.headers, fallbackFilename, mode);
         headers.set("X-Lambda-Cache", "HIT");
+        if (requestEdgeColo) headers.set("X-Lambda-Edge-Colo", requestEdgeColo);
         return new Response(request.method === "HEAD" ? null : cached.body, {
           status: cached.status,
           headers,
@@ -707,11 +717,22 @@ export async function handleResourceDownload(
       }
 
       const allBlocksHit = blockResults.every((r) => r.hit);
+      const isLinearized =
+        startBlock === 0 && blockResults[0]!.data.byteLength > 0
+          ? isLinearizedPdfHeader(
+              new Uint8Array(
+                blockResults[0]!.data,
+                0,
+                Math.min(LINEARIZED_HEADER_SCAN_BYTES, blockResults[0]!.data.byteLength),
+              ),
+            )
+          : null;
 
-      // Unlinearized PDF tail prefetch: whenever Block 0 is served, asynchronously warm
-      // the final 2 MB block (xref table) without blocking or throwing on 429/errors.
+      // Tail prefetch is only needed for unlinearized PDFs (whose xref table sits at EOF).
+      // Linearized PDFs keep Page 1 + primary hint tables at the front, so warming the
+      // final 2 MB block wastes an extra Drive request and 2 MB of egress.
       const lastBlockIndex = Math.floor((knownTotalSize - 1) / EDGE_BLOCK_BYTES);
-      if (startBlock === 0 && lastBlockIndex > 0 && cache && ctx?.waitUntil) {
+      if (startBlock === 0 && isLinearized !== true && lastBlockIndex > 0 && cache && ctx?.waitUntil) {
         try {
           const tailKeyUrl = buildCanonicalPdfBlockCacheUrl(
             url.origin,
@@ -747,6 +768,12 @@ export async function handleResourceDownload(
         "X-Content-Type-Options": "nosniff",
         "X-Lambda-Cache": allBlocksHit ? "HIT" : "MISS",
       });
+      if (isLinearized !== null) {
+        respHeaders.set("X-Lambda-Linearized", isLinearized ? "1" : "0");
+      }
+      if (requestEdgeColo) {
+        respHeaders.set("X-Lambda-Edge-Colo", requestEdgeColo);
+      }
       if (blockEtag) respHeaders.set("ETag", blockEtag);
 
       return new Response(payload.slice(), { status: 206, headers: respHeaders });
@@ -859,6 +886,7 @@ export async function handleResourceDownload(
     );
     const clientHeaders = buildClientHeaders(baseHeaders, resolvedFilename, mode);
     clientHeaders.set("X-Lambda-Cache", "MISS");
+    if (requestEdgeColo) clientHeaders.set("X-Lambda-Edge-Colo", requestEdgeColo);
     if (status === 206) {
       const contentRange = upstream.headers.get("content-range");
       if (contentRange) clientHeaders.set("Content-Range", contentRange);

@@ -95,7 +95,7 @@ interface PdfReaderProps {
   shareUrl: string;
   onShare: () => void;
   onShareOpenChange?: ((open: boolean) => void) | undefined;
-  onCacheSourceChange?: ((source: PdfCacheSource | null) => void) | undefined;
+  onCacheSourceChange?: ((source: PdfCacheSource | null, edgeColo?: string | null) => void) | undefined;
   labels: {
     darkModeOn: string;
     darkModeOff: string;
@@ -207,6 +207,7 @@ export function PdfReader({
   // Toolbar visibility (auto-hides on scroll down only in fullscreen mode).
   const [toolbarHidden, setToolbarHidden] = useState(false);
   const [isEdgeCached, setIsEdgeCached] = useState(false);
+  const [isLinearized, setIsLinearized] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
@@ -491,6 +492,7 @@ export function PdfReader({
     setSearchQuery("");
     setConfirmClearAll(false);
     setToolbarHidden(false);
+    setIsLinearized(false);
     dirtyRef.current = false;
 
     setStatus("loading");
@@ -540,7 +542,7 @@ export function PdfReader({
           signal: abortController.signal,
           onProgress: (snap) => {
             if (cancelled) return;
-            onCacheSourceChange?.(snap.cacheSource);
+            onCacheSourceChange?.(snap.cacheSource, snap.edgeColo);
             if (docReady) return;
             chunkPhaseStarted = true;
             window.clearTimeout(earlyStreamTimer);
@@ -578,7 +580,8 @@ export function PdfReader({
         chunkSessionRef.current = chunkSession;
         lastModePageRef.current = 1;
         setIsEdgeCached(chunkSession.isEdgeCached);
-        onCacheSourceChange?.(chunkSession.cacheSource);
+        setIsLinearized(chunkSession.isLinearized);
+        onCacheSourceChange?.(chunkSession.cacheSource, chunkSession.edgeColo);
 
         if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
           setLoadingPhase("rendering");
@@ -1289,11 +1292,13 @@ export function PdfReader({
     }
 
     let cancelled = false;
+    const aheadCount = isLinearized ? 1 : perf.prefetchAhead;
+    const behindCount = isLinearized ? 0 : perf.prefetchBehind;
     const windowPages = computePrefetchWindow({
       activePage: currentPage,
       numPages,
-      ahead: perf.prefetchAhead,
-      behind: perf.prefetchBehind,
+      ahead: aheadCount,
+      behind: behindCount,
     });
 
     const warmNeighbors = async () => {
@@ -1311,7 +1316,7 @@ export function PdfReader({
     return () => {
       cancelled = true;
     };
-  }, [currentPage, numPages, pdf, perf.prefetchAhead, perf.prefetchBehind, renderQueue]);
+  }, [currentPage, isLinearized, numPages, pdf, perf.prefetchAhead, perf.prefetchBehind, renderQueue]);
 
   const handlePagePreviewReady = useCallback((pageNum: number) => {
     if (pageNum === 1) {
@@ -1348,8 +1353,8 @@ export function PdfReader({
         pageNum,
         currentPage,
         numPages,
-        perf.prefetchAhead,
-        perf.prefetchBehind,
+        isLinearized ? 1 : perf.prefetchAhead,
+        isLinearized ? 0 : perf.prefetchBehind,
       )}
       searchHighlights={highlightsByPage.get(pageNum)}
       activeMatchIndex={activeMatchIdx}

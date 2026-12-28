@@ -131,9 +131,9 @@ describe("download-proxy & files-list helpers", () => {
   });
 
   it("slices 2 MB aligned blocks, handles multi-block spans, prefetches tail, rejects 416, and prevents cache poisoning", async () => {
-    // Use real catalog entry `1P38qHG5QmfjUzCDhVlkgCQWZUy6TDG9W` (size 72,269,171 bytes)
-    const fileId = "1P38qHG5QmfjUzCDhVlkgCQWZUy6TDG9W";
-    const totalSize = 72_269_171;
+    // Use real catalog entry `1n2N01HwjQBLTWZB8tSbSVDCQgLw_B1PS` (size 67,756,209 bytes)
+    const fileId = "1n2N01HwjQBLTWZB8tSbSVDCQgLw_B1PS";
+    const totalSize = 67_756_209;
     const validMd5 = "0123456789abcdef0123456789abcdef";
     const catalogMeta = await resolveFileMetadata(fileId);
     const expectedMd5 = catalogMeta?.md5Checksum?.trim().toLowerCase() || validMd5;
@@ -276,6 +276,106 @@ describe("download-proxy & files-list helpers", () => {
       const truncRes = await handleResourceDownload(makeReq(`bytes=${4 * EDGE_BLOCK_BYTES}-${4 * EDGE_BLOCK_BYTES + 50}`), ctx);
       expect(truncRes.status).toBe(502);
       expect(store.has(b4Key)).toBe(false);
+    } finally {
+      if (prevCaches === undefined) {
+        delete g.caches;
+      } else {
+        g.caches = prevCaches;
+      }
+      g.fetch = prevFetch;
+    }
+  });
+
+  it("sets X-Lambda-Linearized: 1 and skips 2 MB tail prefetch for linearized PDFs", async () => {
+    const fileId = "1n2N01HwjQBLTWZB8tSbSVDCQgLw_B1PS";
+    const totalSize = 67_756_209;
+    const validMd5 = "0123456789abcdef0123456789abcdef";
+    const catalogMeta = await resolveFileMetadata(fileId);
+    const expectedMd5 = catalogMeta?.md5Checksum?.trim().toLowerCase() || validMd5;
+
+    const store = new Map<string, { body: ArrayBuffer; headers: Headers }>();
+    const fakeEdgeCache = {
+      match: async (req: Request | string) => {
+        const key = typeof req === "string" ? req : req.url;
+        const entry = store.get(key);
+        if (!entry) return undefined;
+        return new Response(entry.body.slice(0), { status: 200, headers: new Headers(entry.headers) });
+      },
+      put: async (req: Request | string, res: Response) => {
+        const key = typeof req === "string" ? req : req.url;
+        const body = await res.arrayBuffer();
+        store.set(key, { body, headers: new Headers(res.headers) });
+      },
+      delete: async (req: Request | string) => {
+        const key = typeof req === "string" ? req : req.url;
+        return store.delete(key);
+      },
+    };
+
+    const g = globalThis as unknown as { caches?: { default?: unknown }; fetch: typeof fetch };
+    const prevCaches = g.caches;
+    const prevFetch = g.fetch;
+    g.caches = { default: fakeEdgeCache };
+
+    const upstreamRanges: string[] = [];
+    const headerText = "%PDF-1.7\n1 0 obj\n<< /Linearized 1 /L 67756209 /E 600000 /N 400 /H [ 512 1024 ] >>\nendobj\n";
+    g.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("range") ?? "";
+      upstreamRanges.push(range);
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      const start = Number(m?.[1] ?? 0);
+      const end = Number(m?.[2] ?? 0);
+      const len = end - start + 1;
+      const buf = new Uint8Array(len);
+      if (start === 0) {
+        for (let i = 0; i < headerText.length; i++) {
+          buf[i] = headerText.charCodeAt(i);
+        }
+      }
+      return new Response(buf, {
+        status: 206,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+          "Content-Length": String(len),
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    const pendingWaitUntil: Array<Promise<unknown>> = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        pendingWaitUntil.push(p);
+      },
+    };
+
+    try {
+      const req = new Request(
+        `https://lambda-prep.pages.dev/api/resources/download?id=${fileId}&v=${validMd5}&mode=inline`,
+        {
+          headers: {
+            "cf-connecting-ip": "10.0.0.99",
+            "cf-ray": "8f3a1c2d4e5f6789-BOM",
+            Range: "bytes=0-524287",
+          },
+        },
+      );
+      const res = await handleResourceDownload(req, ctx);
+      expect(res.status).toBe(206);
+      expect(res.headers.get("x-lambda-linearized")).toBe("1");
+      expect(res.headers.get("x-lambda-cache")).toBe("MISS");
+      expect(res.headers.get("x-lambda-edge-colo")).toBe("BOM");
+      await Promise.all(pendingWaitUntil);
+
+      const lastBlockIdx = Math.floor((totalSize - 1) / EDGE_BLOCK_BYTES);
+      expect(
+        store.has(buildCanonicalPdfBlockCacheUrl("https://lambda-prep.pages.dev", fileId, expectedMd5, 0)),
+      ).toBe(true);
+      expect(
+        store.has(buildCanonicalPdfBlockCacheUrl("https://lambda-prep.pages.dev", fileId, expectedMd5, lastBlockIdx)),
+      ).toBe(false);
+      // Only Block 0 was fetched from upstream — zero wasted tail request.
+      expect(upstreamRanges).toEqual([`bytes=0-${EDGE_BLOCK_BYTES - 1}`]);
     } finally {
       if (prevCaches === undefined) {
         delete g.caches;

@@ -9,6 +9,7 @@
  *   so hover warms browser CacheStorage, Cloudflare's 0–2 MB edge block, AND
  *   triggers the backend tail prefetch simultaneously.
  */
+import { extractEdgeColo } from "./cf-edge-colo";
 import { buildResourceDownloadUrl, isValidDriveFileId } from "./download-url";
 import {
   HOVER_PREFETCH_BYTES,
@@ -113,8 +114,10 @@ export function schedulePdfHoverPrefetch(params: {
         const bytes = new Uint8Array(buf);
         const expectedLen = endByte + 1;
         if (bytes.byteLength === expectedLen) {
+          const edgeColo = extractEdgeColo(res.headers);
           await writeCachedPdfChunk(fileId, md5Checksum, 0, endByte, bytes, {
             "X-Lambda-Cache": res.headers.get("x-lambda-cache") ?? "MISS",
+            ...(edgeColo ? { "X-Lambda-Edge-Colo": edgeColo } : {}),
           });
           prefetchedIds.add(fileId);
         }
