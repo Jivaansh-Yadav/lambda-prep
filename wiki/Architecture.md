@@ -9,7 +9,7 @@
 | Styling | Tailwind CSS 4 (CSS-first config) | No `tailwind.config.js`; tokens live in `src/styles.css` |
 | Server runtime | Nitro (`cloudflare-module` / `cloudflare-pages`) | One build, two deploy shapes (see [Deployment](Deployment)) |
 | Database | Cloudflare D1 (SQLite) via `env.DB` + `AsyncLocalStorage` | Edge-native, zero TCP pool, schema v3 in `schema.sql` |
-| Tests | Vitest (64 suites, 391 tests) | Unit and component tests beside the code |
+| Tests | Vitest (67 suites, 407 tests) | Unit and component tests beside the code |
 | Pipeline | Node + Python | Node crawls, Python transforms, Node orchestrates |
 
 ## The request path
@@ -20,9 +20,11 @@ browser → Cloudflare edge (_headers, _redirects, static assets)
         → src/server.ts  fetch()
              1. runWithDbEnv(env, ...) (exposes D1 binding + secrets)
              2. short-link check  (/drive, /github → 302)
-             3. TanStack Start server entry (SSR + server functions)
-             4. normalizeCatastrophicSsrResponse()
-             5. withSecurityHeaders()
+             3. raw HTTP APIs     (/api/resources/download, /api/files,
+                                   /api/admin/sync-download, /api/analytics/*)
+             4. TanStack Start server entry (SSR + server functions)
+             5. normalizeCatastrophicSsrResponse()
+             6. withSecurityHeaders()
 ```
 
 ### `src/server.ts`
@@ -58,6 +60,7 @@ File-based, one file per route, `src/routes/__root.tsx` is the only root layout.
 | `classes.$classId.$subjectSlug.tsx` | `/classes/:classId/:subjectSlug` | Subject hub with folders, trending strip, and deep-linked file preview |
 | `resources.tsx` + `resources.index/cisce/community.tsx` | `/resources[/cisce|/community]` | `/resources` is global Fuse.js search; the other two are source-scoped browsers |
 | `bookmarks.tsx` | `/bookmarks` | Persistent zero-account bookmarks & labels hub (LS + IndexedDB mirror, share links, backup) |
+| `offline.tsx` | `/offline` | Redesigned Offline Library (7-day cached PDFs/images, search, expiry countdowns, hover popout) |
 | `timetables.tsx` + `timetables.index/$examSlug.tsx` | `/timetables[/:examSlug]` | Exam timetables & countdown planners (`icse-2027`, `isc-2027`) |
 | `contribute.tsx` | `/contribute` | Submission form |
 | `admin.tsx` | `/admin` | Passcode gate, Overview + Reports card, Deep Analytics, Manage, Contributions, Messages, Reports |

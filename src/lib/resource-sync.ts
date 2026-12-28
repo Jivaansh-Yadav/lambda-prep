@@ -112,6 +112,8 @@ export interface PersistedSyncSettings {
   /** Max aggregate download speed in bytes/sec (`0` = unlimited). */
   speedCapBytesPerSec: number;
   dedupeByMd5: boolean;
+  verifyLocalMd5First: boolean;
+  removeExtraLocalFiles: boolean;
   extraSources: ExtraDriveSource[];
   lastSavedAt: string | null;
 }
@@ -381,9 +383,8 @@ export function selectFilesForSync(params: {
 
   for (const src of extraSources) {
     for (const file of src.files) {
-      // Extra Drive sources are included when explicitly added (or if their target folder is selected).
+      // Extra Drive sources are included only when explicitly selected.
       if (
-        selectedFolderPaths.size === 0 ||
         selectedFolderPaths.has(file.folderPath) ||
         selectedFolderPaths.has(src.targetSubfolderPath) ||
         selectedFolderPaths.has(`Extra Sources/${sanitizePathSegment(src.label)}`)
@@ -573,6 +574,8 @@ export function loadPersistedSyncSettings(): PersistedSyncSettings {
     workerCount: 3,
     speedCapBytesPerSec: 0,
     dedupeByMd5: true,
+    verifyLocalMd5First: true,
+    removeExtraLocalFiles: true,
     extraSources: [],
     lastSavedAt: null,
   };
@@ -594,6 +597,8 @@ export function loadPersistedSyncSettings(): PersistedSyncSettings {
           ? Math.trunc(parsed.speedCapBytesPerSec)
           : 0,
       dedupeByMd5: parsed.dedupeByMd5 !== false,
+      verifyLocalMd5First: parsed.verifyLocalMd5First !== false,
+      removeExtraLocalFiles: parsed.removeExtraLocalFiles !== false,
       extraSources: Array.isArray(parsed.extraSources) ? parsed.extraSources : [],
       lastSavedAt: typeof parsed.lastSavedAt === "string" ? parsed.lastSavedAt : null,
     };
@@ -904,4 +909,73 @@ export function liveDriveNodeToSyncFolderNode(node: LiveDriveFolderNode): SyncFo
     totalBytes: node.totalBytes,
   };
 }
+
+export type ScopedCleanupPlan = {
+  mode: "all" | "prefixes" | "none";
+  prefixes: string[];
+};
+
+/**
+ * Computes strictly safe local folder prefixes eligible for extra-file cleanup.
+ * Returns an explicit `mode` (`"all"`, `"prefixes"`, or `"none"`) so unchecked
+ * or unloaded subfolders are never accidentally flagged for deletion.
+ */
+export function computeSafeScopedPrefixes(params: {
+  driveRoot: LiveDriveFolderNode | null;
+  selectedPaths: ReadonlySet<string>;
+  stripPrefix: string | null;
+  metaSubdirSegments: readonly string[];
+  remapFolder: (rawFolderPath: string, stripPrefix: string | null) => string;
+  extraSources?: readonly ExtraDriveSource[] | undefined;
+}): ScopedCleanupPlan {
+  const { driveRoot, selectedPaths, stripPrefix, metaSubdirSegments, remapFolder, extraSources = [] } = params;
+  const metaPrefix = metaSubdirSegments.join("/");
+
+  const out = new Set<string>();
+
+  if (driveRoot) {
+    const rootSync = liveDriveNodeToSyncFolderNode(driveRoot);
+    const rootState = getFolderSelectionState(selectedPaths, rootSync);
+    if (driveRoot.fullyLoaded && rootState === "checked") {
+      // Whole Drive tree is loaded & selected — scope strictly to the Lambda Prep base folder (or all if direct root).
+      if (metaPrefix) out.add(metaPrefix);
+      else return { mode: "all", prefixes: [] };
+    } else {
+      // Partial or still-unloaded selection: only allow cleanup inside fully-loaded checked subtrees.
+      const collectSafe = (node: LiveDriveFolderNode) => {
+        const nodeSync = liveDriveNodeToSyncFolderNode(node);
+        const state = getFolderSelectionState(selectedPaths, nodeSync);
+        if (state === "unchecked") return;
+
+        if (node.fullyLoaded && state === "checked") {
+          const remapped = remapFolder(node.path, stripPrefix);
+          if (remapped) out.add(remapped);
+          return;
+        }
+        // Only descend into loaded children; never touch unloaded descendants.
+        if (!node.loaded) return;
+        for (const child of node.children) collectSafe(child);
+      };
+      collectSafe(driveRoot);
+    }
+  }
+
+  for (const src of extraSources) {
+    const selectedTarget =
+      selectedPaths.has(src.targetSubfolderPath) ||
+      src.files.some((f) => selectedPaths.has(f.folderPath));
+    if (!selectedTarget) continue;
+    const baseExtra = sanitizeRelativeFolderPath(src.targetSubfolderPath);
+    if (!baseExtra) continue;
+    out.add(metaPrefix && !baseExtra.toLowerCase().startsWith(`${metaPrefix.toLowerCase()}/`)
+      ? `${metaPrefix}/${baseExtra}`
+      : baseExtra);
+  }
+
+  const prefixes = [...out];
+  return prefixes.length > 0
+    ? { mode: "prefixes", prefixes }
+    : { mode: "none", prefixes: [] };
+}
+
 

@@ -6,6 +6,7 @@ import {
   collectLiveDriveFiles,
   collectUnloadedLiveDriveFolderIds,
   computeMd5Audit,
+  computeSafeScopedPrefixes,
   createRootLiveDriveNode,
   createTokenBucketLimiter,
   extractDriveFolderId,
@@ -15,7 +16,12 @@ import {
   toggleFolderSubtree,
   type SyncFileEntry,
 } from "./resource-sync";
-import { ADMIN_SYNC_DOWNLOAD_ENDPOINT, buildSyncFileDownloadUrl } from "./browser-folder-sync";
+import {
+  ADMIN_SYNC_DOWNLOAD_ENDPOINT,
+  buildSyncFileDownloadUrl,
+  getSyncArtifactSubdirSegments,
+} from "./browser-folder-sync";
+import { remapRelativeFolderForBase } from "./cross-sync";
 
 function makeFile(overrides: Partial<SyncFileEntry> & { id: string; name: string; folderPath: string }): SyncFileEntry {
   return {
@@ -315,5 +321,115 @@ describe("resource-sync pure helpers", () => {
       }),
     );
     expect(withoutMd5).toBe(`${ADMIN_SYNC_DOWNLOAD_ENDPOINT}?id=1AbcDefGhiJklMnoPqr`);
+  });
+
+  it("does not silently include unselected Extra Drive sources when selectedFolderPaths is empty", () => {
+    const res = selectFilesForSync({
+      tree: [],
+      selectedFolderPaths: new Set(),
+      extraSources: [
+        {
+          id: "ext_1",
+          label: "Shared Extra",
+          driveInput: "1AbcdefghijKLMN",
+          folderId: "1AbcdefghijKLMN",
+          targetSubfolderPath: "Extra Sources/Shared Extra",
+          addedAt: "2026-01-01T00:00:00Z",
+          files: [
+            makeFile({
+              id: "ex_1",
+              name: "Notes.pdf",
+              folderPath: "Extra Sources/Shared Extra",
+              source: "extra",
+            }),
+          ],
+        },
+      ],
+    });
+    expect(res.files).toHaveLength(0);
+  });
+
+  it("computes explicit safe cleanup scopes for unloaded, partial, and fully-loaded trees", () => {
+    const unloadedRoot = createRootLiveDriveNode("drive_root", "Lambda Prep", [
+      {
+        id: "f_icse",
+        name: "ICSE",
+        mimeType: "application/vnd.google-apps.folder",
+        isFolder: true,
+        size: null,
+        md5Checksum: null,
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/drive/folders/f_icse",
+      },
+      {
+        id: "f_isc",
+        name: "ISC",
+        mimeType: "application/vnd.google-apps.folder",
+        isFolder: true,
+        size: null,
+        md5Checksum: null,
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/drive/folders/f_isc",
+      },
+    ]);
+
+    // Selecting unloaded ICSE must return mode: "none" (never treat disk as all extra).
+    const unloadedPlan = computeSafeScopedPrefixes({
+      driveRoot: unloadedRoot,
+      selectedPaths: new Set(["Lambda Prep/ICSE"]),
+      stripPrefix: "Lambda Prep",
+      metaSubdirSegments: [],
+      remapFolder: remapRelativeFolderForBase,
+    });
+    expect(unloadedPlan).toEqual({ mode: "none", prefixes: [] });
+
+    // Load ICSE completely while keeping ISC unloaded -> scopes strictly to "ICSE".
+    const partialRoot = applyLiveChildrenToDriveNode(unloadedRoot, "f_icse", [
+      {
+        id: "p1",
+        name: "Physics.pdf",
+        mimeType: "application/pdf",
+        isFolder: false,
+        size: 100,
+        md5Checksum: "a".repeat(32),
+        createdTime: null,
+        modifiedTime: null,
+        driveUrl: "https://drive.google.com/file/d/p1/view",
+      },
+    ]);
+    const partialPlan = computeSafeScopedPrefixes({
+      driveRoot: partialRoot,
+      selectedPaths: new Set(["Lambda Prep/ICSE"]),
+      stripPrefix: "Lambda Prep",
+      metaSubdirSegments: [],
+      remapFolder: remapRelativeFolderForBase,
+    });
+    expect(partialPlan).toEqual({ mode: "prefixes", prefixes: ["ICSE"] });
+
+    // Full root loaded & selected at direct base -> mode: "all".
+    const fullRoot = applyLiveChildrenToDriveNode(partialRoot, "f_isc", []);
+    const fullAllPlan = computeSafeScopedPrefixes({
+      driveRoot: fullRoot,
+      selectedPaths: new Set(["Lambda Prep", "Lambda Prep/ICSE", "Lambda Prep/ISC"]),
+      stripPrefix: "Lambda Prep",
+      metaSubdirSegments: [],
+      remapFolder: remapRelativeFolderForBase,
+    });
+    expect(fullAllPlan).toEqual({ mode: "all", prefixes: [] });
+
+    // Full root inside parent subdir -> scoped strictly to "Lambda Prep".
+    const parentSubdirPlan = computeSafeScopedPrefixes({
+      driveRoot: fullRoot,
+      selectedPaths: new Set(["Lambda Prep", "Lambda Prep/ICSE", "Lambda Prep/ISC"]),
+      stripPrefix: null,
+      metaSubdirSegments: ["Lambda Prep"],
+      remapFolder: remapRelativeFolderForBase,
+    });
+    expect(parentSubdirPlan).toEqual({ mode: "prefixes", prefixes: ["Lambda Prep"] });
+
+    expect(getSyncArtifactSubdirSegments([])).toEqual(["sync"]);
+    expect(getSyncArtifactSubdirSegments(["Lambda Prep"])).toEqual(["Lambda Prep", "sync"]);
   });
 });

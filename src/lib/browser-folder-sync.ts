@@ -19,18 +19,24 @@
 
 import {
   LOCAL_MD5_FILENAME,
+  SYNC_ARTIFACT_DIRNAME,
   SYNC_LOG_FILENAME,
+  buildDatedLocalMd5Filename,
+  buildDatedManifestFilename,
+  buildDatedSyncLogFilename,
   buildLocalMd5Inventory,
   computeCrossSyncDiff,
   computeSyncTargetPath,
+  formatSyncArtifactTimestamp,
   formatSyncLogText,
   isSyncSystemFile,
+  isSyncSystemPath,
   resolveLambdaPrepBase,
   type CrossSyncDiffReport,
   type LocalFileMd5Record,
   type LocalMd5Inventory,
 } from "./cross-sync";
-import { computeBlobMd5Hex } from "./md5-hash";
+import { Md5Hasher, computeBlobMd5Hex } from "./md5-hash";
 import {
   SYNC_MANIFEST_FILENAME,
   buildMd5Manifest,
@@ -238,35 +244,76 @@ export async function writeTextFileInSubdir(
   await writable.close();
 }
 
+export function getSyncArtifactSubdirSegments(
+  metaSubdirSegments: readonly string[] = [],
+): string[] {
+  return [...metaSubdirSegments, SYNC_ARTIFACT_DIRNAME];
+}
+
 export async function readExistingManifest(
   root: FileSystemDirectoryHandle,
-  subdirSegments: readonly string[] = [],
+  metaSubdirSegments: readonly string[] = [],
 ): Promise<SyncManifest | null> {
-  try {
-    const dir = await getExistingSubdir(root, subdirSegments);
-    if (!dir) return null;
-    const fh = await dir.getFileHandle(SYNC_MANIFEST_FILENAME, { create: false });
-    const file = await fh.getFile();
-    const text = await file.text();
-    const parsed = JSON.parse(text) as SyncManifest;
-    if (!parsed || !Array.isArray(parsed.files)) return null;
-    return parsed;
-  } catch {
-    return null;
+  const candidates = [getSyncArtifactSubdirSegments(metaSubdirSegments), [...metaSubdirSegments]];
+  for (const subdirSegments of candidates) {
+    try {
+      const dir = await getExistingSubdir(root, subdirSegments);
+      if (!dir) continue;
+      const fh = await dir.getFileHandle(SYNC_MANIFEST_FILENAME, { create: false });
+      const file = await fh.getFile();
+      const text = await file.text();
+      const parsed = JSON.parse(text) as SyncManifest;
+      if (!parsed || !Array.isArray(parsed.files)) continue;
+      return parsed;
+    } catch {
+      // try fallback
+    }
   }
+  return null;
 }
 
 export async function writeManifestToRoot(
   root: FileSystemDirectoryHandle,
   manifest: SyncManifest,
-  subdirSegments: readonly string[] = [],
-): Promise<void> {
-  await writeTextFileInSubdir(
-    root,
-    subdirSegments,
-    SYNC_MANIFEST_FILENAME,
-    JSON.stringify(manifest, null, 2),
-  );
+  metaSubdirSegments: readonly string[] = [],
+  artifactStamp?: string,
+): Promise<{ datedFilename: string }> {
+  const syncSubdir = getSyncArtifactSubdirSegments(metaSubdirSegments);
+  const stamp = artifactStamp || formatSyncArtifactTimestamp(new Date());
+  const datedFilename = buildDatedManifestFilename(stamp);
+  const json = JSON.stringify(manifest, null, 2);
+  await writeTextFileInSubdir(root, syncSubdir, SYNC_MANIFEST_FILENAME, json);
+  await writeTextFileInSubdir(root, syncSubdir, datedFilename, json);
+  return { datedFilename };
+}
+
+export async function writeLocalMd5ToSyncDir(
+  root: FileSystemDirectoryHandle,
+  inventory: LocalMd5Inventory,
+  metaSubdirSegments: readonly string[] = [],
+  artifactStamp?: string,
+): Promise<{ datedFilename: string }> {
+  const syncSubdir = getSyncArtifactSubdirSegments(metaSubdirSegments);
+  const stamp = artifactStamp || formatSyncArtifactTimestamp(new Date());
+  const datedFilename = buildDatedLocalMd5Filename(stamp);
+  const json = JSON.stringify(inventory, null, 2);
+  await writeTextFileInSubdir(root, syncSubdir, LOCAL_MD5_FILENAME, json);
+  await writeTextFileInSubdir(root, syncSubdir, datedFilename, json);
+  return { datedFilename };
+}
+
+export async function writeSyncLogToSyncDir(
+  root: FileSystemDirectoryHandle,
+  logText: string,
+  metaSubdirSegments: readonly string[] = [],
+  artifactStamp?: string,
+): Promise<{ datedFilename: string }> {
+  const syncSubdir = getSyncArtifactSubdirSegments(metaSubdirSegments);
+  const stamp = artifactStamp || formatSyncArtifactTimestamp(new Date());
+  const datedFilename = buildDatedSyncLogFilename(stamp);
+  await writeTextFileInSubdir(root, syncSubdir, SYNC_LOG_FILENAME, logText);
+  await writeTextFileInSubdir(root, syncSubdir, datedFilename, logText);
+  return { datedFilename };
 }
 
 export function downloadTextFile(
@@ -315,6 +362,7 @@ export async function scanLocalFolderMd5s(
     metaSubdirSegments?: readonly string[] | undefined;
     signal?: AbortSignal | undefined;
     writeInventoryFile?: boolean | undefined;
+    artifactTimestamp?: string | undefined;
     onProgress?: ((progress: LocalScanProgress) => void) | undefined;
   },
 ): Promise<LocalMd5Inventory> {
@@ -346,6 +394,10 @@ export async function scanLocalFolderMd5s(
           throw new DOMException("Verification cancelled", "AbortError");
         }
         if (entry.kind === "directory") {
+          // Never scan the dedicated `<Lambda Prep>/sync/` folder as PDF content.
+          if (relSegments.length === 0 && name.trim().toLowerCase() === SYNC_ARTIFACT_DIRNAME) {
+            continue;
+          }
           await walk(entry as FileSystemDirectoryHandle, [...relSegments, name]);
           continue;
         }
@@ -353,6 +405,7 @@ export async function scanLocalFolderMd5s(
         const baseFolder = relSegments.join("/");
         const baseRelativePath = baseFolder ? `${baseFolder}/${name}` : name;
         const relativePath = metaPrefix ? `${metaPrefix}/${baseRelativePath}` : baseRelativePath;
+        if (isSyncSystemPath(relativePath, metaPrefix)) continue;
         const folderPath = metaPrefix
           ? baseFolder
             ? `${metaPrefix}/${baseFolder}`
@@ -418,11 +471,11 @@ export async function scanLocalFolderMd5s(
 
   if (options?.writeInventoryFile !== false) {
     try {
-      await writeTextFileInSubdir(
+      await writeLocalMd5ToSyncDir(
         rootHandle,
+        inventory,
         metaSubdirSegments,
-        LOCAL_MD5_FILENAME,
-        JSON.stringify(inventory, null, 2),
+        options?.artifactTimestamp,
       );
     } catch {
       // Non-fatal if read-only permission during dry-run; still return computed inventory.
@@ -507,6 +560,8 @@ export interface SyncProgressSnapshot {
   replacedFiles: number;
   skippedFiles: number;
   removedExtraFiles: number;
+  extraTotal: number;
+  extraProcessed: number;
   failedFiles: number;
   bytesTransferred: number;
   totalBytesKnown: number;
@@ -517,6 +572,8 @@ export interface SyncProgressSnapshot {
   fullLog: SyncLogEntry[];
   verifyProgress: LocalScanProgress | null;
   metaDisplayPath: string;
+  syncDirDisplayPath: string;
+  artifactStamp: string;
   manifestWrittenAt: string | null;
   logWrittenAt: string | null;
   startedAt: string | null;
@@ -559,15 +616,22 @@ export interface RunFolderSyncOptions {
   removeExtraLocalFiles?: boolean | undefined;
   /** Optional precomputed Cross-Sync diff plan to execute directly without rehashing. */
   precomputedDiff?: CrossSyncDiffReport | null | undefined;
+  /** Optional precomputed local MD5 inventory from Cross-Sync so incremental saves retain all records. */
+  precomputedLocalInventory?: LocalMd5Inventory | null | undefined;
   /** Restrict extra-file removal strictly to these folder prefixes inside `rootHandle`. */
   scopedFolderPrefixes?: readonly string[] | undefined;
+  /** Explicit extra-detection scope (`"all" | "prefixes" | "none"`). */
+  scopeMode?: "all" | "prefixes" | "none" | undefined;
 }
+
+const CHECKPOINT_INTERVAL_MS = 15_000;
+const CHECKPOINT_EVERY_FILES = 15;
 
 /**
  * Starts a parallel folder sync job writing files straight to the chosen local
  * directory handle, verifying local MD5s first, updating only changed files,
- * removing extra local files at the end, and persisting both `md5-index.json`
- * and `sync-log.txt` directly inside the Lambda Prep folder.
+ * removing extra local files at the end, and auto-saving manifests + logs
+ * periodically into `<Lambda Prep>/sync/` with dated history snapshots.
  */
 export function startFolderSync(options: RunFolderSyncOptions): {
   controller: SyncController;
@@ -584,7 +648,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     verifyLocalMd5First = true,
     removeExtraLocalFiles = true,
     precomputedDiff = null,
+    precomputedLocalInventory = null,
     scopedFolderPrefixes,
+    scopeMode,
   } = options;
   const workerCount = Math.min(8, Math.max(1, Math.trunc(options.workerCount)));
 
@@ -610,7 +676,10 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     for (const resolve of list) resolve();
   };
 
-  const startedAt = new Date().toISOString();
+  const startedAtDate = new Date();
+  const startedAt = startedAtDate.toISOString();
+  const artifactStamp = formatSyncArtifactTimestamp(startedAtDate);
+
   let totalFilesCount = filesToSync.length;
   let totalBytesKnown = filesToSync.reduce((acc, f) => acc + (f.size && f.size > 0 ? f.size : 0), 0);
   const workers: SyncWorkerState[] = Array.from({ length: workerCount }, (_, idx) => ({
@@ -628,7 +697,10 @@ export function startFolderSync(options: RunFolderSyncOptions): {
   let replacedFiles = 0;
   let skippedFiles = 0;
   let removedExtraFiles = 0;
+  let extraTotal = 0;
+  let extraProcessed = 0;
   let failedFiles = 0;
+  let authExpired = false;
   let bytesTransferred = 0;
   let manifestWrittenAt: string | null = null;
   let logWrittenAt: string | null = null;
@@ -637,8 +709,16 @@ export function startFolderSync(options: RunFolderSyncOptions): {
   let runError: string | null = null;
   let verifyProgress: LocalScanProgress | null = null;
   let metaDisplayPath = rootHandle.name;
+  let syncDirDisplayPath = `${rootHandle.name}/${SYNC_ARTIFACT_DIRNAME}`;
   let activeMetaSubdir: string[] = [...(options.metaSubdirSegments ?? [])];
   let activeStripPrefix: string | null = options.stripPrefix ?? null;
+
+  const localRecordsByRelPath = new Map<string, LocalFileMd5Record>();
+  if (precomputedLocalInventory) {
+    for (const rec of precomputedLocalInventory.files) {
+      localRecordsByRelPath.set(rec.relativePath.toLowerCase(), rec);
+    }
+  }
 
   const fullLog: SyncLogEntry[] = [];
   let recentLog: SyncLogEntry[] = [];
@@ -646,6 +726,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
   const speedSamples: Array<{ t: number; bytes: number }> = [];
   let bytesSinceLastEmit = 0;
   let lastEmitMs = 0;
+  let lastCheckpointMs = Date.now();
+  let filesSinceCheckpoint = 0;
+  let checkpointInFlight = false;
 
   const pushLog = (level: SyncLogEntry["level"], message: string) => {
     const entry: SyncLogEntry = {
@@ -687,6 +770,8 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       replacedFiles,
       skippedFiles,
       removedExtraFiles,
+      extraTotal,
+      extraProcessed,
       failedFiles,
       bytesTransferred,
       totalBytesKnown,
@@ -697,6 +782,8 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       fullLog: [...fullLog],
       verifyProgress: verifyProgress ? { ...verifyProgress } : null,
       metaDisplayPath,
+      syncDirDisplayPath,
+      artifactStamp,
       manifestWrittenAt,
       logWrittenAt,
       startedAt,
@@ -716,37 +803,81 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     onProgress(snapshot(finishedAt));
   };
 
-  const writeCurrentManifestAndLog = async (finishedAt: string | null = null) => {
-    try {
-      const manifest = buildMd5Manifest({
-        files: manifestFiles,
-        rootFolderName: driveRootName ?? rootHandle.name,
-        extraSources,
-      });
-      await writeManifestToRoot(rootHandle, manifest, activeMetaSubdir);
-      manifestWrittenAt = manifest.generatedAt;
-    } catch (err) {
-      pushLog(
-        "error",
-        `Could not write ${SYNC_MANIFEST_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+  let writeLock: Promise<void> = Promise.resolve();
+  const writeCurrentManifestAndLog = (
+    finishedAt: string | null = null,
+    includeLocalInventory = false,
+  ): Promise<void> => {
+    const run = async () => {
+      try {
+        const manifest = buildMd5Manifest({
+          files: manifestFiles,
+          rootFolderName: driveRootName ?? rootHandle.name,
+          extraSources,
+        });
+        await writeManifestToRoot(rootHandle, manifest, activeMetaSubdir, artifactStamp);
+        manifestWrittenAt = manifest.generatedAt;
+      } catch (err) {
+        pushLog(
+          "error",
+          `Could not write ${SYNC_MANIFEST_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
 
-    try {
-      const logText = formatSyncLogText(fullLog, {
-        rootName: rootHandle.name,
-        basePath: metaDisplayPath,
-        startedAt,
-        finishedAt,
-      });
-      await writeTextFileInSubdir(rootHandle, activeMetaSubdir, SYNC_LOG_FILENAME, logText);
-      logWrittenAt = new Date().toISOString();
-    } catch (err) {
-      pushLog(
-        "error",
-        `Could not write ${SYNC_LOG_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (includeLocalInventory && localRecordsByRelPath.size > 0) {
+        try {
+          const inventory = buildLocalMd5Inventory({
+            rootFolderName: rootHandle.name,
+            lambdaPrepSubdir: activeMetaSubdir.join("/"),
+            files: [...localRecordsByRelPath.values()],
+          });
+          await writeLocalMd5ToSyncDir(rootHandle, inventory, activeMetaSubdir, artifactStamp);
+        } catch (err) {
+          pushLog(
+            "error",
+            `Could not write ${LOCAL_MD5_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      try {
+        const logText = formatSyncLogText(fullLog, {
+          rootName: rootHandle.name,
+          basePath: metaDisplayPath,
+          startedAt,
+          finishedAt,
+        });
+        await writeSyncLogToSyncDir(rootHandle, logText, activeMetaSubdir, artifactStamp);
+        logWrittenAt = new Date().toISOString();
+      } catch (err) {
+        pushLog(
+          "error",
+          `Could not write ${SYNC_LOG_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    };
+    writeLock = writeLock.then(run, run);
+    return writeLock;
+  };
+
+  const maybeAutoSaveCheckpoint = () => {
+    filesSinceCheckpoint += 1;
+    const now = Date.now();
+    if (
+      checkpointInFlight ||
+      (filesSinceCheckpoint < CHECKPOINT_EVERY_FILES &&
+        now - lastCheckpointMs < CHECKPOINT_INTERVAL_MS)
+    ) {
+      return;
     }
+    checkpointInFlight = true;
+    filesSinceCheckpoint = 0;
+    lastCheckpointMs = now;
+    void writeCurrentManifestAndLog(null, true)
+      .then(() => emit(true))
+      .finally(() => {
+        checkpointInFlight = false;
+      });
   };
 
   const controller: SyncController = {
@@ -762,7 +893,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       }
       pushLog("info", "Sync paused by admin.");
       emit(true);
-      void writeCurrentManifestAndLog().then(() => emit(true));
+      void writeCurrentManifestAndLog(null, true).then(() => emit(true));
     },
     resume: () => {
       if (runStatus !== "paused") return;
@@ -793,7 +924,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     const consumeTokens = createTokenBucketLimiter(getSpeedCapBps);
 
     // Resolve the Lambda Prep base folder (where ICSE and ISC live) so
-    // md5-index.json, local-md5-index.json, and sync-log.txt land right inside it.
+    // the `sync/` artifact folder sits directly alongside `ICSE` and `ISC`.
     if (!options.metaSubdirSegments) {
       const topDirs = await listTopLevelDirNames(rootHandle);
       const base = resolveLambdaPrepBase({
@@ -810,14 +941,18 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           ? `${rootHandle.name}/${activeMetaSubdir.join("/")}`
           : rootHandle.name;
     }
+    syncDirDisplayPath = `${metaDisplayPath}/${SYNC_ARTIFACT_DIRNAME}`;
 
     pushLog(
       "info",
-      `Starting sync of ${filesToSync.length} selected files to "${metaDisplayPath}" with ${workerCount} worker${workerCount === 1 ? "" : "s"}.`,
+      `Starting sync of ${filesToSync.length} selected files to "${metaDisplayPath}" with ${workerCount} worker${workerCount === 1 ? "" : "s"} (artifacts -> "${syncDirDisplayPath}").`,
     );
     emit(true);
+    // Initial checkpoint so run start + Drive manifest snapshot exist immediately in `sync/`.
+    await writeCurrentManifestAndLog(null, false);
+    emit(true);
 
-    // Phase 1: Real local MD5 verification (writes local-md5-index.json first).
+    // Phase 1: Real local MD5 verification (writes `sync/local-md5-index.json` + dated copy first).
     let workQueue: Array<{ entry: SyncFileEntry; action: "download" | "replace"; reason?: string }> = [];
     let extraToRemove: LocalFileMd5Record[] = [];
 
@@ -825,13 +960,14 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       let diff = precomputedDiff;
       if (!diff && verifyLocalMd5First) {
         runPhase = "verifying";
-        pushLog("info", `Scanning local folder and building ${LOCAL_MD5_FILENAME}…`);
+        pushLog("info", `Scanning local folder and building ${SYNC_ARTIFACT_DIRNAME}/${LOCAL_MD5_FILENAME}…`);
         emit(true);
 
         const inventory = await scanLocalFolderMd5s(rootHandle, {
           metaSubdirSegments: activeMetaSubdir,
           signal: abortController.signal,
           writeInventoryFile: true,
+          artifactTimestamp: artifactStamp,
           onProgress: (p) => {
             verifyProgress = p;
             emit();
@@ -839,6 +975,12 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         });
         verifyProgress = null;
 
+        localRecordsByRelPath.clear();
+        for (const rec of inventory.files) {
+          localRecordsByRelPath.set(rec.relativePath.toLowerCase(), rec);
+        }
+
+        const metaPrefix = activeMetaSubdir.join("/") || null;
         diff = computeCrossSyncDiff({
           driveFiles: filesToSync,
           localFiles: inventory.files,
@@ -846,10 +988,12 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           driveRootName: driveRootName ?? rootHandle.name,
           syncBasePath: metaDisplayPath,
           scopedFolderPrefixes,
+          scopeMode,
+          metaSubdirPrefix: metaPrefix,
         });
         pushLog(
           "info",
-          `Local MD5 check complete (${inventory.totalFiles} local files hashed -> ${LOCAL_MD5_FILENAME}): ${diff.stats.unchangedCount} unchanged, ${diff.stats.replaceCount} changed, ${diff.stats.downloadCount} new, ${diff.stats.extraCount} extra.`,
+          `Local MD5 check complete (${inventory.totalFiles} local files hashed -> ${SYNC_ARTIFACT_DIRNAME}/${buildDatedLocalMd5Filename(artifactStamp)}): ${diff.stats.unchangedCount} unchanged, ${diff.stats.replaceCount} changed, ${diff.stats.downloadCount} new, ${diff.stats.extraCount} extra.`,
         );
       }
 
@@ -884,8 +1028,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         const existingByDriveId = new Map(
           (existingManifest?.files ?? []).map((f) => [f.driveId, f]),
         );
+        const metaPrefix = activeMetaSubdir.join("/") || null;
         for (const entry of filesToSync) {
-          const target = computeSyncTargetPath(entry, activeStripPrefix);
+          const target = computeSyncTargetPath(entry, activeStripPrefix, metaPrefix);
           const prev = existingByDriveId.get(entry.id);
           const entryMd5 = normalizeSyncMd5(entry.md5Checksum);
           const prevMatches =
@@ -912,8 +1057,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         runStatus = "cancelled";
         runPhase = "done";
         verifyProgress = null;
-        await writeCurrentManifestAndLog(new Date().toISOString());
-        const snap = snapshot(new Date().toISOString());
+        const fin = new Date().toISOString();
+        await writeCurrentManifestAndLog(fin, true);
+        const snap = snapshot(fin);
         onProgress(snap);
         return snap;
       }
@@ -922,8 +1068,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       verifyProgress = null;
       runError = err instanceof Error ? err.message : String(err);
       pushLog("error", `Verification failed: ${runError}`);
-      await writeCurrentManifestAndLog(new Date().toISOString());
-      const snap = snapshot(new Date().toISOString());
+      const fin = new Date().toISOString();
+      await writeCurrentManifestAndLog(fin, true);
+      const snap = snapshot(fin);
       onProgress(snap);
       return snap;
     }
@@ -945,7 +1092,8 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         if (idx >= workQueue.length) break;
         const job = workQueue[idx]!;
         const entry = job.entry;
-        const { folders, filename, relativePath } = computeSyncTargetPath(entry, activeStripPrefix);
+        const metaPrefix = activeMetaSubdir.join("/") || null;
+        const { folders, filename, relativePath } = computeSyncTargetPath(entry, activeStripPrefix, metaPrefix);
 
         worker.status = "downloading";
         worker.fileName = entry.name;
@@ -958,6 +1106,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
         let fileStartMs = Date.now();
         let fileBytes = 0;
+        const fileMd5Hasher = new Md5Hasher();
         try {
           const url = buildSyncFileDownloadUrl(entry);
           let response: Response | null = null;
@@ -998,6 +1147,14 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
           if (!response || !response.ok) {
             const status = response?.status ?? 0;
+            if (status === 401) {
+              authExpired = true;
+              isCancelled = true;
+              runError = "Admin session expired — sign in again to continue syncing.";
+              abortController.abort();
+              wakePaused();
+              throw new Error(runError);
+            }
             const rawDetail = response
               ? (await response.text().catch(() => ""))
                   .replace(/<[^>]*>/g, "")
@@ -1009,7 +1166,10 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           }
 
           const contentLength = Number(response.headers.get("content-length") ?? 0);
-          if (contentLength > 0) worker.bytesTotal = contentLength;
+          if (contentLength > 0) {
+            if (worker.bytesTotal === null) totalBytesKnown += contentLength;
+            worker.bytesTotal = contentLength;
+          }
 
           const dirHandle = await getOrCreateSubdir(rootHandle, folders);
           const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
@@ -1027,6 +1187,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
                 await consumeTokens(value.byteLength, abortController.signal);
                 await writable.write(value);
+                fileMd5Hasher.update(value);
 
                 fileBytes += value.byteLength;
                 bytesTransferred += value.byteLength;
@@ -1040,6 +1201,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
               const buf = new Uint8Array(await response.arrayBuffer());
               await consumeTokens(buf.byteLength, abortController.signal);
               await writable.write(buf);
+              fileMd5Hasher.update(buf);
               fileBytes = buf.byteLength;
               bytesTransferred += buf.byteLength;
               bytesSinceLastEmit += buf.byteLength;
@@ -1050,6 +1212,24 @@ export function startFolderSync(options: RunFolderSyncOptions): {
             await writable.abort().catch(() => undefined);
             throw streamErr;
           }
+
+          const actualMd5 = fileMd5Hasher.digestHex();
+          const folderRel = folders.join("/");
+          const basePrefix = activeMetaSubdir.join("/");
+          const baseRelativePath =
+            basePrefix && relativePath.toLowerCase().startsWith(`${basePrefix.toLowerCase()}/`)
+              ? relativePath.slice(basePrefix.length + 1)
+              : relativePath;
+
+          localRecordsByRelPath.set(relativePath.toLowerCase(), {
+            relativePath,
+            baseRelativePath,
+            folderPath: folderRel,
+            name: filename,
+            size: fileBytes,
+            lastModified: Date.now(),
+            md5: actualMd5,
+          });
 
           if (job.action === "replace") {
             replacedFiles += 1;
@@ -1062,6 +1242,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
             pushLog("ok", `Downloaded: ${relativePath}`);
           }
           emit();
+          maybeAutoSaveCheckpoint();
         } catch (err) {
           if (isCancelled || (err instanceof DOMException && err.name === "AbortError")) {
             worker.status = "idle";
@@ -1075,6 +1256,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           worker.speedBps = 0;
           pushLog("error", `Failed: ${relativePath} (${msg})`);
           emit(true);
+          maybeAutoSaveCheckpoint();
         }
       }
 
@@ -1091,41 +1273,61 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     try {
       await Promise.all(workers.map((w) => runWorker(w)));
 
-      // Phase 3: Remove extra local files absent from Google Drive at the end.
-      if (!isCancelled && removeExtraLocalFiles && extraToRemove.length > 0) {
-        runPhase = "cleaning";
-        pushLog("info", `Removing ${extraToRemove.length} extra local file(s)…`);
-        emit(true);
-        for (const extra of extraToRemove) {
-          if (isCancelled) break;
-          await waitIfPaused();
-          const deleted = await deleteLocalRelativeFile(
-            rootHandle,
-            extra.relativePath,
-            activeMetaSubdir.length,
+      // Flush checkpoint at end of downloads before cleanup so logs & local MD5s are safe even if cleanup stops.
+      await writeCurrentManifestAndLog(null, true);
+      emit(true);
+
+      // Phase 3: Remove extra local files absent from Google Drive ONLY when
+      // sync completed cleanly with zero download/session failures.
+      if (!isCancelled && !authExpired && removeExtraLocalFiles && extraToRemove.length > 0) {
+        if (failedFiles > 0) {
+          pushLog(
+            "info",
+            `Skipped extra-file cleanup (${extraToRemove.length} file(s)) because ${failedFiles} download(s) failed.`,
           );
-          if (deleted) {
-            removedExtraFiles += 1;
-            pushLog("info", `Removed extra: ${extra.relativePath}`);
-          } else {
-            pushLog("error", `Could not remove extra: ${extra.relativePath}`);
+        } else {
+          runPhase = "cleaning";
+          extraTotal = extraToRemove.length;
+          extraProcessed = 0;
+          pushLog("info", `Removing ${extraToRemove.length} extra local file(s)…`);
+          emit(true);
+          for (const extra of extraToRemove) {
+            if (isCancelled) break;
+            await waitIfPaused();
+            const deleted = await deleteLocalRelativeFile(
+              rootHandle,
+              extra.relativePath,
+              activeMetaSubdir.length,
+            );
+            extraProcessed += 1;
+            if (deleted) {
+              removedExtraFiles += 1;
+              localRecordsByRelPath.delete(extra.relativePath.toLowerCase());
+              pushLog("info", `Removed extra: ${extra.relativePath}`);
+            } else {
+              failedFiles += 1;
+              pushLog("error", `Could not remove extra: ${extra.relativePath}`);
+            }
+            emit();
+            maybeAutoSaveCheckpoint();
           }
-          emit();
         }
       }
 
       runPhase = "done";
       const finishedAt = new Date().toISOString();
-      if (isCancelled) {
+      if (authExpired) {
+        runStatus = "error";
+      } else if (isCancelled) {
         runStatus = "cancelled";
       } else {
         runStatus = "completed";
         pushLog(
           "info",
-          `Sync finished: ${downloadedFiles} downloaded, ${replacedFiles} replaced, ${skippedFiles} unchanged, ${removedExtraFiles} extra removed, ${failedFiles} failed. Saved ${SYNC_MANIFEST_FILENAME} and ${SYNC_LOG_FILENAME} in "${metaDisplayPath}".`,
+          `Sync finished: ${downloadedFiles} downloaded, ${replacedFiles} replaced, ${skippedFiles} unchanged, ${removedExtraFiles} extra removed, ${failedFiles} failed. Saved ${SYNC_MANIFEST_FILENAME}, ${LOCAL_MD5_FILENAME}, and ${SYNC_LOG_FILENAME} (plus ${artifactStamp} snapshots) in "${syncDirDisplayPath}".`,
         );
       }
-      await writeCurrentManifestAndLog(finishedAt);
+      await writeCurrentManifestAndLog(finishedAt, true);
       const finalSnap = snapshot(finishedAt);
       onProgress(finalSnap);
       return finalSnap;
@@ -1139,7 +1341,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         runError = err instanceof Error ? err.message : String(err);
         pushLog("error", `Sync stopped: ${runError}`);
       }
-      await writeCurrentManifestAndLog(finishedAt);
+      await writeCurrentManifestAndLog(finishedAt, true);
       const finalSnap = snapshot(finishedAt);
       onProgress(finalSnap);
       return finalSnap;

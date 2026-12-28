@@ -1,54 +1,91 @@
-# Lambda Prep — wiki
+# Lambda Prep — The Complete Site Book
 
-Lambda Prep is a study-resource portal for **ICSE 9, ICSE 10, ISC 11 and ISC 12**. It serves two catalogues per class — **CISCE** (board material) and **Community** (student-contributed) — plus persistent zero-account bookmarks, exam timetables, inline file issue reporting, and hands lesson traffic to **Doxxmarks** with tagged links.
+Welcome to the complete technical book for **Lambda Prep**, an edge-native study-resource portal serving **ICSE 9, ICSE 10, ISC 11, and ISC 12**. Every class organizes two independent catalogues — **CISCE** (official board papers & circulars) and **Community** (student-contributed notes, worksheets & past papers) — paired with zero-account bookmarks, a 7-day offline library, exam timetables, inline file reporting, live Google Drive cross-sync, and Cloudflare D1 analytics.
 
 - **Live site:** https://lambda-prep.pages.dev
 - **Repository:** https://github.com/Jivaansh-Yadav/lambda-prep
 - **Canonical origin:** `https://lambda-prep.pages.dev` (`SITE_URL` in `src/lib/lambda-prep.ts`)
-- **Database:** Cloudflare D1 (`lambda-prep-db`, schema **v3**)
+- **Database:** Cloudflare D1 (`lambda-prep-db`, schema **v3**, **26 tables**)
+- **Catalogue:** **6,897 files** (CISCE: **829** · Community: **6,068**)
+- **Automated tests:** **67 test files, 407 tests passing** (`npm test`)
 
-The repository README is the summary. This wiki is the detailed reference: one page per subsystem, written so the code can be picked up cleanly without reverse-engineering it.
+---
 
-## How the pieces fit
+## How the Whole System Fits Together
 
 ```text
 Google Drive root
-  └── GitHub Actions run (weekly cron + dispatched from /admin)
-        ├── setup       → fetch Drive service-account JSON from Cloudflare D1 (drive_integration)
-        ├── crawl       → scripts/drive-crawl/output/<class>/{cisce,community}.json
-        ├── transform   → src/data/resources-{cisce,community}-<class>.json (+ shards + counts)
-        └── commit      → push to main → Cloudflare Pages rebuild
+  ├── Weekly / On-Demand GitHub Actions (update-resources.yml)
+  │     ├── setup       → fetch Drive credentials from D1 (drive_integration)
+  │     ├── crawl       → scripts/drive-crawl/output/<class>/{cisce,community}.json
+  │     ├── transform   → src/data/resources-{cisce,community}-<class>.json (+ shards + counts)
+  │     └── commit      → push to main → Cloudflare Pages rebuild
+  │
+  └── Live Admin Sync & Cross-Sync (/admin → Sync resources)
+        ├── OAuth 2.0 client/secret/refresh token → /api/admin/sync-download
+        ├── Live BFS Drive folder tree (zero static catalog)
+        └── File System Access API → streaming RFC 1321 MD5 + sync/ dated md5-index, local-md5-index & sync-log.txt
 
-Cloudflare Pages
-  └── TanStack Start SSR (src/server.ts)
-        ├── Static JSON datasets (src/data/) — code-split per class & source
-        ├── Cloudflare D1 binding (env.DB) — analytics, counters, reports, integrations, caches
-        └── Browser storage (localStorage + IndexedDB) — bookmarks, continue studying, preferences
+Cloudflare Pages (Nitro + TanStack Start SSR — src/server.ts)
+  ├── Raw HTTP APIs: /api/resources/download · /api/files · /api/admin/sync-download
+  │                  /api/analytics/beacon · /api/analytics/resource-time
+  ├── Static JSON shards (src/data/) — code-split per class, source & subject
+  ├── Cloudflare D1 binding (env.DB via AsyncLocalStorage) — 26 tables, graceful degraded mode
+  └── Browser Storage (localStorage + IndexedDB + Cache API) — bookmarks, 7-day offline library, preferences
 ```
 
-Nothing content-shaped is written by hand. The datasets in `src/data/` are build products of the pipeline (currently **6,897 files** across 4 classes).
+---
 
-## Pages
+## Book Table of Contents
+
+### 1. Start Here
 
 | Page | Read this when |
-| --- | --- |
-| [Architecture](Architecture) | You need to understand the request path, SSR entry, security headers, routing, data loading, or docked footer |
-| [Bookmarks-and-Student-QoL](Bookmarks-and-Student-QoL) | You are working on `/bookmarks`, IndexedDB backup mirror, live persistence checks, share links, Continue studying, Timetables, or inline Report an issue |
-| [Resource-Search](Resource-Search) | You are touching `/resources` filename search: query syntax, facets, ranking, parallel shard loading, or the mobile filter sheet |
-| [PDF-Viewer-and-Offline-Cache](PDF-Viewer-and-Offline-Cache) | You are working on the PDF.js reader, byte-range streaming, 7-day offline TTL, full-file-only Offline Cache badge, 429 retry + Drive preview fallback, ink layer, or DevTools console |
-| [Resource-Pipeline](Resource-Pipeline) | You are changing the crawler, a transform, sharding, or the CI workflow |
-| [Doxxmarks-and-Revision-Notes](Doxxmarks-and-Revision-Notes) | An “Open Doxxmarks” link lands on the wrong page, or exit counts look wrong |
-| [Admin-and-Analytics](Admin-and-Analytics) | You are touching the passcode gate, Overview, **Reports**, Deep Analytics, PDF exports, or workflow tracker |
-| [Database](Database) | You are working with Cloudflare D1 (`schema.sql` v3), rollups, counters, reports, or bookmark analytics |
-| [Deployment](Deployment) | You are shipping, configuring D1 bindings/secrets, or debugging a Pages build |
-| [SEO-and-Short-Links](SEO-and-Short-Links) | Canonical tags, sitemap, OG images, `/drive`, `/github` |
-| [Operations-Runbook](Operations-Runbook) | Something is broken in production right now |
-| [Changelog-and-Legacy-Decisions](Changelog-and-Legacy-Decisions) | You need to backtrack **why** a legacy behavior was removed or replaced and what ships instead |
-| [Contributing](Contributing) | Local setup, conventions, tests, code style |
+| :--- | :--- |
+| [Architecture](Architecture) | You want the high-level system blueprint: SSR entry, request path, routing, docked footer, and directory layout |
 
-## Conventions used in this wiki
+### 2. Backend
+
+| Page | Read this when |
+| :--- | :--- |
+| [Backend](Backend) | You need the full backend reference: `src/server.ts`, CSP & security headers, all 5 raw HTTP APIs, server function modules, dual Drive auth, and rate-limit status handling |
+| [Database](Database) | You are working with Cloudflare D1 (`schema.sql` v3, all 26 tables), hourly/daily rollups, migrations, or degraded mode |
+| [Admin-and-Analytics](Admin-and-Analytics) | You are working on `/admin`: passcode gate, Overview, Reports inbox, Deep Analytics, Class × Subject matrix, PDF/MD/CSV exports, or workflow tracker |
+| [Deployment](Deployment) | You are shipping to Cloudflare Pages, configuring D1 bindings/secrets, or debugging a build |
+
+### 3. Frontend
+
+| Page | Read this when |
+| :--- | :--- |
+| [Frontend](Frontend) | You need the full frontend reference: all routes (including `/offline`), mobile header cleanup, instant class filters, 200ms desktop hover popout portal, Offline Library redesign, and DevTools diagnostics (`__lambdaStatus()`) |
+| [Resource-Search](Resource-Search) | You are touching `/resources` filename search: query syntax, synonyms, facets, instant class filters, parallel shard loading, or mobile filter sheet |
+| [PDF-Viewer-and-Offline-Cache](PDF-Viewer-and-Offline-Cache) | You are working on PDF.js byte-range streaming, full-file Offline Cache badge, 7-day TTL, 429 retry + Drive preview fallback, ink layer, or loading-screen study tips |
+| [Bookmarks-and-Student-QoL](Bookmarks-and-Student-QoL) | You are working on `/bookmarks`, IndexedDB backup mirror, live storage persistence checks, zero-backend share links, Continue studying, Timetables, or inline Report an issue |
+| [SEO-and-Short-Links](SEO-and-Short-Links) | Canonical tags, `/sitemap.xml`, OG images, `/drive` and `/github` short redirects |
+
+### 4. Integrations
+
+| Page | Read this when |
+| :--- | :--- |
+| [Integrations](Integrations) | You need the complete map of external services: Google Drive dual auth, Cloudflare (Pages/D1/GraphQL/RUM/Edge Cache), GitHub Actions, Doxxmarks, and browser Web APIs |
+| [Admin-Sync-and-Cross-Sync](Admin-Sync-and-Cross-Sync) | You are working on **Admin → Sync resources**: 3-section UI with hover portal Info popovers, live Drive tree, OAuth & `/api/admin/sync-download` 404 fix, streaming RFC 1321 MD5, `<Lambda Prep>/sync/` dated artifacts with periodic checkpoints, Cross-Sync diff, and safe extra-file pruning |
+| [Resource-Pipeline](Resource-Pipeline) | You are changing the weekly/on-demand Drive crawler, Python transforms, shard splitter, or CI workflow |
+| [Doxxmarks-and-Revision-Notes](Doxxmarks-and-Revision-Notes) | An “Open Doxxmarks” link lands on the wrong page, or exit attribution counts look wrong |
+
+### 5. Operations & Legacy Decisions
+
+| Page | Read this when |
+| :--- | :--- |
+| [Operations-Runbook](Operations-Runbook) | Something is broken in production right now, or you need to run routine maintenance |
+| [Changelog-and-Legacy-Decisions](Changelog-and-Legacy-Decisions) | You need to backtrack **every discarded legacy behavior**, why it was removed, what replaced it, and which files changed |
+| [Contributing](Contributing) | Local setup, coding conventions, tests, and formatting |
+
+---
+
+## Conventions Used in This Book
 
 - Paths are relative to the repository root unless stated otherwise.
-- “Dataset” means one of the committed JSON files under `src/data/`, produced by the pipeline.
+- “Dataset” means a committed JSON file under `src/data/`, generated by the pipeline.
 - “Catalogue” means a UI surface: a class page, subject hub, or resources browser.
 - Every timestamp shown in the UI uses IST (`Asia/Kolkata`) via `src/lib/time-labels.ts`.
+- All numbers (catalogue counts, test counts, table counts) reflect the live repository state — update them when the underlying scripts change.

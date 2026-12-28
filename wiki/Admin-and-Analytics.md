@@ -9,7 +9,7 @@
 | `overview` | **Overview** | Hero trend curve, 5 KPI tiles with period deltas, anomaly alerts, most-studied files, audience snapshot, latest commit, and the **Reports** summary card |
 | `analytics` | **Deep analytics** | `Summary` & `Detailed` views merging Cloudflare Edge, RUM, D1 engagement, campaigns, Doxxmarks exits, and **Class × Subject** breakdown |
 | `stats` | **Resource stats** | Sortable tables for file views, reading time, ratings, comments, and shares |
-| `manage` | **Manage resources** | Live Google Drive library browser + GitHub Actions pipeline tracker & **Diff viewer** |
+| `manage` | **Manage resources** | Live Google Drive library browser, GitHub Actions pipeline tracker & **Diff viewer**, plus the 3-section **[Sync resources & Cross-Sync](Admin-Sync-and-Cross-Sync)** panel (OAuth live tree, RFC 1321 MD5 verification, `<Lambda Prep>/sync/` dated artifacts & auto-save) |
 | `contributions` | **Contributions** | Review student-submitted notes/papers (`approve` / `reject`) |
 | `messages` | **Contact messages** | Triage footer contact submissions |
 | `issues` | **Reports** | Full inbox for student-flagged file reports (`resource_issues`), filterable by status (`open`, `reviewing`, `resolved`, `dismissed`), searchable, CSV-exportable, arrow-key navigable |
