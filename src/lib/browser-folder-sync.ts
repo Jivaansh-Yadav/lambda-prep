@@ -5,23 +5,37 @@
  * Features:
  * - Saves the chosen disk/folder handle in IndexedDB so reloads remember it
  *   (and prompts cleanly for re-authorization via `requestPermission`).
- * - Parallel worker pool (1–8 workers) with live Pause / Resume / Cancel.
- * - Dynamic aggregate speed cap (token bucket shared across all workers).
- * - Resumable / incremental sync: reads existing `md5-index.json` at the root
- *   folder and skips files whose `driveId` + `md5`/`size` already match AND
- *   whose file actually exists on disk.
- * - Writes an up-to-date `md5-index.json` to the root of the chosen folder
- *   whenever sync pauses, cancels, or completes (plus direct browser download
- *   fallback for browsers without File System Access API).
+ * - Places `md5-index.json`, `local-md5-index.json`, and `sync-log.txt` right
+ *   inside the Lambda Prep folder alongside `ICSE` and `ISC`.
+ * - Verifies local files with real streaming RFC 1321 MD5 hashing first,
+ *   saves `local-md5-index.json`, skips unchanged files, replaces only those
+ *   with changed MD5s, downloads missing files, and removes extra local files
+ *   at the end (when enabled).
+ * - Parallel worker pool (1–8 workers) with live Pause / Resume / Cancel and
+ *   dynamic aggregate speed cap (token bucket shared across all workers).
+ * - Writes full chronological `sync-log.txt` right alongside `md5-index.json`
+ *   on pause, cancel, error, and completion, plus direct browser export helpers.
  */
 
-import { buildResourceDownloadUrl } from "./download-url";
+import {
+  LOCAL_MD5_FILENAME,
+  SYNC_LOG_FILENAME,
+  buildLocalMd5Inventory,
+  computeCrossSyncDiff,
+  computeSyncTargetPath,
+  formatSyncLogText,
+  isSyncSystemFile,
+  resolveLambdaPrepBase,
+  type CrossSyncDiffReport,
+  type LocalFileMd5Record,
+  type LocalMd5Inventory,
+} from "./cross-sync";
+import { computeBlobMd5Hex } from "./md5-hash";
 import {
   SYNC_MANIFEST_FILENAME,
   buildMd5Manifest,
   createTokenBucketLimiter,
   normalizeSyncMd5,
-  sanitizePathSegment,
   sanitizeRelativeFolderPath,
   type ExtraDriveSource,
   type SyncFileEntry,
@@ -39,6 +53,10 @@ export type FileSystemPermissionState = "granted" | "denied" | "prompt";
 interface PermissionCapableHandle extends FileSystemDirectoryHandle {
   queryPermission?: (desc?: { mode?: "read" | "readwrite" }) => Promise<FileSystemPermissionState>;
   requestPermission?: (desc?: { mode?: "read" | "readwrite" }) => Promise<FileSystemPermissionState>;
+}
+
+interface IterableDirectoryHandle extends FileSystemDirectoryHandle {
+  entries: () => AsyncIterableIterator<[string, FileSystemHandle]>;
 }
 
 interface WindowWithDirPicker extends Window {
@@ -150,13 +168,19 @@ export async function pickSyncRootDirectory(): Promise<FileSystemDirectoryHandle
   return handle;
 }
 
-/** Splits a sanitized relative file path into nested folder segments + safe filename. */
-function splitRelativeTarget(entry: SyncFileEntry): { folders: string[]; filename: string } {
-  const folders = sanitizeRelativeFolderPath(entry.folderPath)
-    .split("/")
-    .filter(Boolean);
-  const filename = sanitizePathSegment(entry.name, `file-${entry.id.slice(0, 8)}`);
-  return { folders, filename };
+/** Lists immediate child directory names inside `root` (for detecting `ICSE`/`ISC`). */
+export async function listTopLevelDirNames(root: FileSystemDirectoryHandle): Promise<string[]> {
+  const names: string[] = [];
+  const iterable = root as IterableDirectoryHandle;
+  if (typeof iterable.entries !== "function") return names;
+  try {
+    for await (const [name, handle] of iterable.entries()) {
+      if (handle.kind === "directory") names.push(name);
+    }
+  } catch {
+    // ignore unreadable directory listing
+  }
+  return names;
 }
 
 async function getOrCreateSubdir(
@@ -170,17 +194,30 @@ async function getOrCreateSubdir(
   return current;
 }
 
+async function getExistingSubdir(
+  root: FileSystemDirectoryHandle,
+  segments: readonly string[],
+): Promise<FileSystemDirectoryHandle | null> {
+  let current = root;
+  for (const seg of segments) {
+    try {
+      current = await current.getDirectoryHandle(seg, { create: false });
+    } catch {
+      return null;
+    }
+  }
+  return current;
+}
+
 async function fileExistsWithNonZeroSize(
   root: FileSystemDirectoryHandle,
   folders: readonly string[],
   filename: string,
 ): Promise<number | null> {
   try {
-    let current = root;
-    for (const seg of folders) {
-      current = await current.getDirectoryHandle(seg, { create: false });
-    }
-    const fh = await current.getFileHandle(filename, { create: false });
+    const dir = await getExistingSubdir(root, folders);
+    if (!dir) return null;
+    const fh = await dir.getFileHandle(filename, { create: false });
     const file = await fh.getFile();
     return file.size;
   } catch {
@@ -188,11 +225,27 @@ async function fileExistsWithNonZeroSize(
   }
 }
 
+export async function writeTextFileInSubdir(
+  root: FileSystemDirectoryHandle,
+  subdirSegments: readonly string[],
+  filename: string,
+  content: string,
+): Promise<void> {
+  const dir = await getOrCreateSubdir(root, subdirSegments);
+  const fh = await dir.getFileHandle(filename, { create: true });
+  const writable = await fh.createWritable();
+  await writable.write(content);
+  await writable.close();
+}
+
 export async function readExistingManifest(
   root: FileSystemDirectoryHandle,
+  subdirSegments: readonly string[] = [],
 ): Promise<SyncManifest | null> {
   try {
-    const fh = await root.getFileHandle(SYNC_MANIFEST_FILENAME, { create: false });
+    const dir = await getExistingSubdir(root, subdirSegments);
+    if (!dir) return null;
+    const fh = await dir.getFileHandle(SYNC_MANIFEST_FILENAME, { create: false });
     const file = await fh.getFile();
     const text = await file.text();
     const parsed = JSON.parse(text) as SyncManifest;
@@ -206,23 +259,223 @@ export async function readExistingManifest(
 export async function writeManifestToRoot(
   root: FileSystemDirectoryHandle,
   manifest: SyncManifest,
+  subdirSegments: readonly string[] = [],
 ): Promise<void> {
-  const fh = await root.getFileHandle(SYNC_MANIFEST_FILENAME, { create: true });
-  const writable = await fh.createWritable();
-  await writable.write(JSON.stringify(manifest, null, 2));
-  await writable.close();
+  await writeTextFileInSubdir(
+    root,
+    subdirSegments,
+    SYNC_MANIFEST_FILENAME,
+    JSON.stringify(manifest, null, 2),
+  );
 }
 
-export function downloadManifestJson(manifest: SyncManifest): void {
-  const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
+export function downloadTextFile(
+  filename: string,
+  content: string,
+  mimeType = "text/plain; charset=utf-8",
+): void {
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = SYNC_MANIFEST_FILENAME;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadManifestJson(manifest: SyncManifest): void {
+  downloadTextFile(
+    SYNC_MANIFEST_FILENAME,
+    JSON.stringify(manifest, null, 2),
+    "application/json",
+  );
+}
+
+export function downloadJsonFile(filename: string, data: unknown): void {
+  downloadTextFile(filename, JSON.stringify(data, null, 2), "application/json");
+}
+
+export interface LocalScanProgress {
+  phase: "discovering" | "hashing";
+  scanned: number;
+  total: number;
+  currentFile: string;
+}
+
+/**
+ * Walks the Lambda Prep folder inside `rootHandle`, computes real streaming
+ * MD5 checksums for every non-system file, writes `local-md5-index.json`
+ * right alongside `ICSE` and `ISC`, and returns the complete inventory.
+ */
+export async function scanLocalFolderMd5s(
+  rootHandle: FileSystemDirectoryHandle,
+  options?: {
+    metaSubdirSegments?: readonly string[] | undefined;
+    signal?: AbortSignal | undefined;
+    writeInventoryFile?: boolean | undefined;
+    onProgress?: ((progress: LocalScanProgress) => void) | undefined;
+  },
+): Promise<LocalMd5Inventory> {
+  const metaSubdirSegments = options?.metaSubdirSegments ?? [];
+  const baseHandle =
+    metaSubdirSegments.length > 0
+      ? await getExistingSubdir(rootHandle, metaSubdirSegments)
+      : rootHandle;
+
+  const discovered: Array<{
+    relativePath: string;
+    baseRelativePath: string;
+    folderPath: string;
+    name: string;
+    handle: FileSystemFileHandle;
+  }> = [];
+
+  const metaPrefix = metaSubdirSegments.join("/");
+
+  if (baseHandle) {
+    const walk = async (dir: FileSystemDirectoryHandle, relSegments: string[]) => {
+      if (options?.signal?.aborted) {
+        throw new DOMException("Verification cancelled", "AbortError");
+      }
+      const iterable = dir as IterableDirectoryHandle;
+      if (typeof iterable.entries !== "function") return;
+      for await (const [name, entry] of iterable.entries()) {
+        if (options?.signal?.aborted) {
+          throw new DOMException("Verification cancelled", "AbortError");
+        }
+        if (entry.kind === "directory") {
+          await walk(entry as FileSystemDirectoryHandle, [...relSegments, name]);
+          continue;
+        }
+        if (isSyncSystemFile(name)) continue;
+        const baseFolder = relSegments.join("/");
+        const baseRelativePath = baseFolder ? `${baseFolder}/${name}` : name;
+        const relativePath = metaPrefix ? `${metaPrefix}/${baseRelativePath}` : baseRelativePath;
+        const folderPath = metaPrefix
+          ? baseFolder
+            ? `${metaPrefix}/${baseFolder}`
+            : metaPrefix
+          : baseFolder;
+        discovered.push({
+          relativePath,
+          baseRelativePath,
+          folderPath,
+          name,
+          handle: entry as FileSystemFileHandle,
+        });
+        if (discovered.length % 25 === 0) {
+          options?.onProgress?.({
+            phase: "discovering",
+            scanned: discovered.length,
+            total: 0,
+            currentFile: baseRelativePath,
+          });
+        }
+      }
+    };
+    await walk(baseHandle, []);
+  }
+
+  options?.onProgress?.({
+    phase: "hashing",
+    scanned: 0,
+    total: discovered.length,
+    currentFile: discovered[0]?.baseRelativePath ?? "",
+  });
+
+  const records: LocalFileMd5Record[] = [];
+  for (let i = 0; i < discovered.length; i++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException("Verification cancelled", "AbortError");
+    }
+    const item = discovered[i]!;
+    const file = await item.handle.getFile();
+    const md5 = await computeBlobMd5Hex(file, { signal: options?.signal });
+    records.push({
+      relativePath: item.relativePath,
+      baseRelativePath: item.baseRelativePath,
+      folderPath: item.folderPath,
+      name: item.name,
+      size: file.size,
+      lastModified: file.lastModified,
+      md5,
+    });
+    options?.onProgress?.({
+      phase: "hashing",
+      scanned: i + 1,
+      total: discovered.length,
+      currentFile: item.baseRelativePath,
+    });
+  }
+
+  const inventory = buildLocalMd5Inventory({
+    rootFolderName: rootHandle.name,
+    lambdaPrepSubdir: metaPrefix,
+    files: records,
+  });
+
+  if (options?.writeInventoryFile !== false) {
+    try {
+      await writeTextFileInSubdir(
+        rootHandle,
+        metaSubdirSegments,
+        LOCAL_MD5_FILENAME,
+        JSON.stringify(inventory, null, 2),
+      );
+    } catch {
+      // Non-fatal if read-only permission during dry-run; still return computed inventory.
+    }
+  }
+
+  return inventory;
+}
+
+/**
+ * Deletes an extra file at `relativePath` inside `rootHandle` and prunes any
+ * parent directories left completely empty, never climbing above `stopAtDepth`.
+ */
+export async function deleteLocalRelativeFile(
+  rootHandle: FileSystemDirectoryHandle,
+  relativePath: string,
+  stopAtDepth = 0,
+): Promise<boolean> {
+  const parts = sanitizeRelativeFolderPath(relativePath).split("/").filter(Boolean);
+  if (parts.length === 0) return false;
+  const filename = parts.pop()!;
+  const dir = await getExistingSubdir(rootHandle, parts);
+  if (!dir) return false;
+
+  try {
+    await dir.removeEntry(filename, { recursive: false });
+  } catch {
+    return false;
+  }
+
+  // Prune newly emptied parent folders cleanly without touching the Lambda Prep base folder.
+  while (parts.length > stopAtDepth) {
+    const folderName = parts.pop()!;
+    const parent = await getExistingSubdir(rootHandle, parts);
+    if (!parent) break;
+    try {
+      const child = await parent.getDirectoryHandle(folderName, { create: false });
+      const iterable = child as IterableDirectoryHandle;
+      let hasAny = false;
+      if (typeof iterable.entries === "function") {
+        for await (const _entry of iterable.entries()) {
+          hasAny = true;
+          break;
+        }
+      }
+      if (hasAny) break;
+      await parent.removeEntry(folderName, { recursive: false });
+    } catch {
+      break;
+    }
+  }
+
+  return true;
 }
 
 export type SyncWorkerState = {
@@ -243,13 +496,17 @@ export type SyncLogEntry = {
 };
 
 export type SyncRunStatus = "idle" | "running" | "paused" | "completed" | "cancelled" | "error";
+export type SyncRunPhase = "verifying" | "syncing" | "cleaning" | "done";
 
 export interface SyncProgressSnapshot {
   status: SyncRunStatus;
+  phase: SyncRunPhase;
   totalFiles: number;
   processedFiles: number;
   downloadedFiles: number;
+  replacedFiles: number;
   skippedFiles: number;
+  removedExtraFiles: number;
   failedFiles: number;
   bytesTransferred: number;
   totalBytesKnown: number;
@@ -257,7 +514,11 @@ export interface SyncProgressSnapshot {
   etaSeconds: number | null;
   workers: SyncWorkerState[];
   recentLog: SyncLogEntry[];
+  fullLog: SyncLogEntry[];
+  verifyProgress: LocalScanProgress | null;
+  metaDisplayPath: string;
   manifestWrittenAt: string | null;
+  logWrittenAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
@@ -270,30 +531,43 @@ export interface SyncController {
 }
 
 export function buildSyncFileDownloadUrl(entry: SyncFileEntry): string {
-  if (entry.source === "extra") {
-    const params = new URLSearchParams({ id: entry.id });
-    const md5 = normalizeSyncMd5(entry.md5Checksum);
-    if (md5) params.set("v", md5);
-    return `${ADMIN_SYNC_DOWNLOAD_ENDPOINT}?${params.toString()}`;
-  }
-  const base = buildResourceDownloadUrl(entry.id, "attachment", entry.md5Checksum);
-  return `${base}&full=1`;
+  // Always stream through the passcode-gated live Google Drive proxy (using
+  // the OAuth refresh token when configured) so unindexed uploads and Drive
+  // shortcut targets never hit 404 on the public `/api/resources/download` route.
+  const params = new URLSearchParams({ id: entry.id });
+  const md5 = normalizeSyncMd5(entry.md5Checksum);
+  if (md5) params.set("v", md5);
+  return `${ADMIN_SYNC_DOWNLOAD_ENDPOINT}?${params.toString()}`;
 }
 
 export interface RunFolderSyncOptions {
   rootHandle: FileSystemDirectoryHandle;
   filesToSync: readonly SyncFileEntry[];
-  /** Full set of catalog + extra files written into root `md5-index.json`. */
+  /** Full set of live Drive + extra files written into `md5-index.json`. */
   manifestFiles: readonly SyncFileEntry[];
   extraSources: readonly ExtraDriveSource[];
   workerCount: number;
   getSpeedCapBps: () => number;
   onProgress: (snapshot: SyncProgressSnapshot) => void;
+  driveRootName?: string | null | undefined;
+  /** Optional pre-resolved base folder config; auto-detected if omitted. */
+  metaSubdirSegments?: readonly string[] | undefined;
+  stripPrefix?: string | null | undefined;
+  /** Run real local MD5 verification and write `local-md5-index.json` before syncing. */
+  verifyLocalMd5First?: boolean | undefined;
+  /** Delete extra local files absent from selected Drive tree at the end of sync. */
+  removeExtraLocalFiles?: boolean | undefined;
+  /** Optional precomputed Cross-Sync diff plan to execute directly without rehashing. */
+  precomputedDiff?: CrossSyncDiffReport | null | undefined;
+  /** Restrict extra-file removal strictly to these folder prefixes inside `rootHandle`. */
+  scopedFolderPrefixes?: readonly string[] | undefined;
 }
 
 /**
  * Starts a parallel folder sync job writing files straight to the chosen local
- * directory handle. Returns a controller for mid-sync Pause / Resume / Cancel.
+ * directory handle, verifying local MD5s first, updating only changed files,
+ * removing extra local files at the end, and persisting both `md5-index.json`
+ * and `sync-log.txt` directly inside the Lambda Prep folder.
  */
 export function startFolderSync(options: RunFolderSyncOptions): {
   controller: SyncController;
@@ -306,6 +580,11 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     extraSources,
     getSpeedCapBps,
     onProgress,
+    driveRootName,
+    verifyLocalMd5First = true,
+    removeExtraLocalFiles = true,
+    precomputedDiff = null,
+    scopedFolderPrefixes,
   } = options;
   const workerCount = Math.min(8, Math.max(1, Math.trunc(options.workerCount)));
 
@@ -332,7 +611,8 @@ export function startFolderSync(options: RunFolderSyncOptions): {
   };
 
   const startedAt = new Date().toISOString();
-  const totalBytesKnown = filesToSync.reduce((acc, f) => acc + (f.size && f.size > 0 ? f.size : 0), 0);
+  let totalFilesCount = filesToSync.length;
+  let totalBytesKnown = filesToSync.reduce((acc, f) => acc + (f.size && f.size > 0 ? f.size : 0), 0);
   const workers: SyncWorkerState[] = Array.from({ length: workerCount }, (_, idx) => ({
     id: idx + 1,
     status: "idle",
@@ -345,24 +625,36 @@ export function startFolderSync(options: RunFolderSyncOptions): {
   }));
 
   let downloadedFiles = 0;
+  let replacedFiles = 0;
   let skippedFiles = 0;
+  let removedExtraFiles = 0;
   let failedFiles = 0;
   let bytesTransferred = 0;
   let manifestWrittenAt: string | null = null;
+  let logWrittenAt: string | null = null;
   let runStatus: SyncRunStatus = "running";
+  let runPhase: SyncRunPhase = verifyLocalMd5First && !precomputedDiff ? "verifying" : "syncing";
   let runError: string | null = null;
+  let verifyProgress: LocalScanProgress | null = null;
+  let metaDisplayPath = rootHandle.name;
+  let activeMetaSubdir: string[] = [...(options.metaSubdirSegments ?? [])];
+  let activeStripPrefix: string | null = options.stripPrefix ?? null;
+
+  const fullLog: SyncLogEntry[] = [];
   let recentLog: SyncLogEntry[] = [];
 
-  // Sliding window for accurate live aggregate speed (last 3 seconds).
   const speedSamples: Array<{ t: number; bytes: number }> = [];
   let bytesSinceLastEmit = 0;
   let lastEmitMs = 0;
 
   const pushLog = (level: SyncLogEntry["level"], message: string) => {
-    recentLog = [
-      { ts: new Date().toLocaleTimeString([], { hour12: false }), level, message },
-      ...recentLog,
-    ].slice(0, 60);
+    const entry: SyncLogEntry = {
+      ts: new Date().toLocaleTimeString([], { hour12: false }),
+      level,
+      message,
+    };
+    fullLog.unshift(entry);
+    recentLog = [entry, ...recentLog].slice(0, 120);
   };
 
   const computeSpeedAndEta = () => {
@@ -388,18 +680,25 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     const { aggregateSpeedBps, etaSeconds } = computeSpeedAndEta();
     return {
       status: runStatus,
-      totalFiles: filesToSync.length,
-      processedFiles: downloadedFiles + skippedFiles + failedFiles,
+      phase: runPhase,
+      totalFiles: totalFilesCount,
+      processedFiles: downloadedFiles + replacedFiles + skippedFiles + failedFiles,
       downloadedFiles,
+      replacedFiles,
       skippedFiles,
+      removedExtraFiles,
       failedFiles,
       bytesTransferred,
       totalBytesKnown,
-      aggregateSpeedBps: runStatus === "running" ? aggregateSpeedBps : 0,
-      etaSeconds: runStatus === "running" ? etaSeconds : null,
+      aggregateSpeedBps: runStatus === "running" && runPhase === "syncing" ? aggregateSpeedBps : 0,
+      etaSeconds: runStatus === "running" && runPhase === "syncing" ? etaSeconds : null,
       workers: workers.map((w) => ({ ...w })),
       recentLog: [...recentLog],
+      fullLog: [...fullLog],
+      verifyProgress: verifyProgress ? { ...verifyProgress } : null,
+      metaDisplayPath,
       manifestWrittenAt,
+      logWrittenAt,
       startedAt,
       finishedAt,
       error: runError,
@@ -417,19 +716,35 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     onProgress(snapshot(finishedAt));
   };
 
-  const writeCurrentManifest = async () => {
+  const writeCurrentManifestAndLog = async (finishedAt: string | null = null) => {
     try {
       const manifest = buildMd5Manifest({
         files: manifestFiles,
-        rootFolderName: rootHandle.name,
+        rootFolderName: driveRootName ?? rootHandle.name,
         extraSources,
       });
-      await writeManifestToRoot(rootHandle, manifest);
+      await writeManifestToRoot(rootHandle, manifest, activeMetaSubdir);
       manifestWrittenAt = manifest.generatedAt;
     } catch (err) {
       pushLog(
         "error",
         `Could not write ${SYNC_MANIFEST_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    try {
+      const logText = formatSyncLogText(fullLog, {
+        rootName: rootHandle.name,
+        basePath: metaDisplayPath,
+        startedAt,
+        finishedAt,
+      });
+      await writeTextFileInSubdir(rootHandle, activeMetaSubdir, SYNC_LOG_FILENAME, logText);
+      logWrittenAt = new Date().toISOString();
+    } catch (err) {
+      pushLog(
+        "error",
+        `Could not write ${SYNC_LOG_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
@@ -447,7 +762,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       }
       pushLog("info", "Sync paused by admin.");
       emit(true);
-      void writeCurrentManifest().then(() => emit(true));
+      void writeCurrentManifestAndLog().then(() => emit(true));
     },
     resume: () => {
       if (runStatus !== "paused") return;
@@ -476,17 +791,146 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
   const done = (async (): Promise<SyncProgressSnapshot> => {
     const consumeTokens = createTokenBucketLimiter(getSpeedCapBps);
-    const existingManifest = await readExistingManifest(rootHandle);
-    const existingByDriveId = new Map(
-      (existingManifest?.files ?? []).map((f) => [f.driveId, f]),
-    );
+
+    // Resolve the Lambda Prep base folder (where ICSE and ISC live) so
+    // md5-index.json, local-md5-index.json, and sync-log.txt land right inside it.
+    if (!options.metaSubdirSegments) {
+      const topDirs = await listTopLevelDirNames(rootHandle);
+      const base = resolveLambdaPrepBase({
+        localRootName: rootHandle.name,
+        driveRootName: driveRootName ?? null,
+        localTopLevelDirs: topDirs,
+      });
+      activeMetaSubdir = base.metaSubdirSegments;
+      activeStripPrefix = base.stripPrefix;
+      metaDisplayPath = base.displayLabel;
+    } else {
+      metaDisplayPath =
+        activeMetaSubdir.length > 0
+          ? `${rootHandle.name}/${activeMetaSubdir.join("/")}`
+          : rootHandle.name;
+    }
 
     pushLog(
       "info",
-      `Starting sync of ${filesToSync.length} files to "${rootHandle.name}" with ${workerCount} worker${workerCount === 1 ? "" : "s"}.`,
+      `Starting sync of ${filesToSync.length} selected files to "${metaDisplayPath}" with ${workerCount} worker${workerCount === 1 ? "" : "s"}.`,
     );
     emit(true);
 
+    // Phase 1: Real local MD5 verification (writes local-md5-index.json first).
+    let workQueue: Array<{ entry: SyncFileEntry; action: "download" | "replace"; reason?: string }> = [];
+    let extraToRemove: LocalFileMd5Record[] = [];
+
+    try {
+      let diff = precomputedDiff;
+      if (!diff && verifyLocalMd5First) {
+        runPhase = "verifying";
+        pushLog("info", `Scanning local folder and building ${LOCAL_MD5_FILENAME}…`);
+        emit(true);
+
+        const inventory = await scanLocalFolderMd5s(rootHandle, {
+          metaSubdirSegments: activeMetaSubdir,
+          signal: abortController.signal,
+          writeInventoryFile: true,
+          onProgress: (p) => {
+            verifyProgress = p;
+            emit();
+          },
+        });
+        verifyProgress = null;
+
+        diff = computeCrossSyncDiff({
+          driveFiles: filesToSync,
+          localFiles: inventory.files,
+          stripPrefix: activeStripPrefix,
+          driveRootName: driveRootName ?? rootHandle.name,
+          syncBasePath: metaDisplayPath,
+          scopedFolderPrefixes,
+        });
+        pushLog(
+          "info",
+          `Local MD5 check complete (${inventory.totalFiles} local files hashed -> ${LOCAL_MD5_FILENAME}): ${diff.stats.unchangedCount} unchanged, ${diff.stats.replaceCount} changed, ${diff.stats.downloadCount} new, ${diff.stats.extraCount} extra.`,
+        );
+      }
+
+      if (diff) {
+        skippedFiles = diff.unchanged.length;
+        for (const item of diff.unchanged) {
+          bytesTransferred += item.localSize;
+        }
+        workQueue = [
+          ...diff.toReplace.map((r) => ({
+            entry: r.entry,
+            action: "replace" as const,
+            reason:
+              r.reason === "md5-mismatch"
+                ? `MD5 changed (${r.localMd5.slice(0, 8)} → ${r.driveMd5?.slice(0, 8) ?? "?"})`
+                : `Size changed (${r.localSize} → ${r.driveSize ?? "?"})`,
+          })),
+          ...diff.toDownload.map((m) => ({
+            entry: m.entry,
+            action: "download" as const,
+          })),
+        ];
+        extraToRemove = [...diff.extraLocal];
+        totalFilesCount = skippedFiles + workQueue.length;
+        totalBytesKnown =
+          diff.unchanged.reduce((s, x) => s + x.localSize, 0) +
+          diff.stats.replaceBytes +
+          diff.stats.downloadBytes;
+      } else {
+        // Fallback when verification toggle is explicitly disabled: use md5-index.json matching.
+        const existingManifest = await readExistingManifest(rootHandle, activeMetaSubdir);
+        const existingByDriveId = new Map(
+          (existingManifest?.files ?? []).map((f) => [f.driveId, f]),
+        );
+        for (const entry of filesToSync) {
+          const target = computeSyncTargetPath(entry, activeStripPrefix);
+          const prev = existingByDriveId.get(entry.id);
+          const entryMd5 = normalizeSyncMd5(entry.md5Checksum);
+          const prevMatches =
+            prev &&
+            ((entryMd5 && prev.md5 === entryMd5) ||
+              (!entryMd5 && entry.size && prev.size === entry.size));
+          if (prevMatches) {
+            const onDiskSize = await fileExistsWithNonZeroSize(
+              rootHandle,
+              target.folders,
+              target.filename,
+            );
+            if (onDiskSize !== null && onDiskSize > 0) {
+              skippedFiles += 1;
+              bytesTransferred += onDiskSize;
+              continue;
+            }
+          }
+          workQueue.push({ entry, action: prev ? "replace" : "download" });
+        }
+      }
+    } catch (err) {
+      if (isCancelled || (err instanceof DOMException && err.name === "AbortError")) {
+        runStatus = "cancelled";
+        runPhase = "done";
+        verifyProgress = null;
+        await writeCurrentManifestAndLog(new Date().toISOString());
+        const snap = snapshot(new Date().toISOString());
+        onProgress(snap);
+        return snap;
+      }
+      runStatus = "error";
+      runPhase = "done";
+      verifyProgress = null;
+      runError = err instanceof Error ? err.message : String(err);
+      pushLog("error", `Verification failed: ${runError}`);
+      await writeCurrentManifestAndLog(new Date().toISOString());
+      const snap = snapshot(new Date().toISOString());
+      onProgress(snap);
+      return snap;
+    }
+
+    // Phase 2: Download missing files & replace only changed-MD5 files.
+    runPhase = "syncing";
+    emit(true);
     let nextIndex = 0;
 
     const runWorker = async (worker: SyncWorkerState) => {
@@ -498,53 +942,70 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         }
 
         const idx = nextIndex++;
-        if (idx >= filesToSync.length) break;
-        const entry = filesToSync[idx]!;
-        const { folders, filename } = splitRelativeTarget(entry);
+        if (idx >= workQueue.length) break;
+        const job = workQueue[idx]!;
+        const entry = job.entry;
+        const { folders, filename, relativePath } = computeSyncTargetPath(entry, activeStripPrefix);
 
-        worker.status = "verifying";
+        worker.status = "downloading";
         worker.fileName = entry.name;
-        worker.relativePath = `${folders.join("/")}/${filename}`;
+        worker.relativePath = relativePath;
         worker.bytesDone = 0;
         worker.bytesTotal = entry.size && entry.size > 0 ? entry.size : null;
         worker.speedBps = 0;
         worker.error = null;
         emit();
 
-        // Incremental skip: if root md5-index.json matches driveId + md5/size AND file is on disk.
-        const prev = existingByDriveId.get(entry.id);
-        const entryMd5 = normalizeSyncMd5(entry.md5Checksum);
-        const prevMatches =
-          prev &&
-          ((entryMd5 && prev.md5 === entryMd5) ||
-            (!entryMd5 && entry.size && prev.size === entry.size));
-        if (prevMatches) {
-          const onDiskSize = await fileExistsWithNonZeroSize(rootHandle, folders, filename);
-          if (onDiskSize !== null && (entry.size == null || onDiskSize === entry.size || onDiskSize > 0)) {
-            skippedFiles += 1;
-            bytesTransferred += onDiskSize;
-            pushLog("skip", `Skipped (unchanged): ${entry.name}`);
-            emit();
-            continue;
-          }
-        }
-
-        // Download & stream straight to nested disk folder with dynamic token-bucket throttling.
         let fileStartMs = Date.now();
         let fileBytes = 0;
         try {
-          await waitIfPaused();
-          worker.status = "downloading";
-          emit();
-
           const url = buildSyncFileDownloadUrl(entry);
-          const response = await fetch(url, {
-            method: "GET",
-            credentials: "same-origin",
-            signal: abortController.signal,
-          });
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
+          let response: Response | null = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            await waitIfPaused();
+            const candidate = await fetch(url, {
+              method: "GET",
+              credentials: "same-origin",
+              signal: abortController.signal,
+            });
+            if (candidate.ok) {
+              response = candidate;
+              break;
+            }
+            if ((candidate.status === 429 || candidate.status === 503) && attempt < 2) {
+              const delayMs = 1500 * (attempt + 1);
+              pushLog(
+                "info",
+                `Rate limited (${candidate.status}) on ${entry.name} — retrying in ${delayMs / 1000}s`,
+              );
+              emit();
+              await new Promise<void>((resolve, reject) => {
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  reject(new DOMException("Sync cancelled", "AbortError"));
+                };
+                const timer = setTimeout(() => {
+                  abortController.signal.removeEventListener("abort", onAbort);
+                  resolve();
+                }, delayMs);
+                abortController.signal.addEventListener("abort", onAbort, { once: true });
+              });
+              continue;
+            }
+            response = candidate;
+            break;
+          }
+
+          if (!response || !response.ok) {
+            const status = response?.status ?? 0;
+            const rawDetail = response
+              ? (await response.text().catch(() => ""))
+                  .replace(/<[^>]*>/g, "")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 80)
+              : "";
+            throw new Error(rawDetail ? `HTTP ${status}: ${rawDetail}` : `HTTP ${status}`);
           }
 
           const contentLength = Number(response.headers.get("content-length") ?? 0);
@@ -590,8 +1051,16 @@ export function startFolderSync(options: RunFolderSyncOptions): {
             throw streamErr;
           }
 
-          downloadedFiles += 1;
-          pushLog("ok", `Synced: ${entry.name}`);
+          if (job.action === "replace") {
+            replacedFiles += 1;
+            pushLog(
+              "ok",
+              `Replaced: ${relativePath}${job.reason ? ` [${job.reason}]` : ""}`,
+            );
+          } else {
+            downloadedFiles += 1;
+            pushLog("ok", `Downloaded: ${relativePath}`);
+          }
           emit();
         } catch (err) {
           if (isCancelled || (err instanceof DOMException && err.name === "AbortError")) {
@@ -604,7 +1073,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           worker.status = "error";
           worker.error = msg;
           worker.speedBps = 0;
-          pushLog("error", `Failed: ${entry.name} (${msg})`);
+          pushLog("error", `Failed: ${relativePath} (${msg})`);
           emit(true);
         }
       }
@@ -621,25 +1090,60 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
     try {
       await Promise.all(workers.map((w) => runWorker(w)));
-      await writeCurrentManifest();
+
+      // Phase 3: Remove extra local files absent from Google Drive at the end.
+      if (!isCancelled && removeExtraLocalFiles && extraToRemove.length > 0) {
+        runPhase = "cleaning";
+        pushLog("info", `Removing ${extraToRemove.length} extra local file(s)…`);
+        emit(true);
+        for (const extra of extraToRemove) {
+          if (isCancelled) break;
+          await waitIfPaused();
+          const deleted = await deleteLocalRelativeFile(
+            rootHandle,
+            extra.relativePath,
+            activeMetaSubdir.length,
+          );
+          if (deleted) {
+            removedExtraFiles += 1;
+            pushLog("info", `Removed extra: ${extra.relativePath}`);
+          } else {
+            pushLog("error", `Could not remove extra: ${extra.relativePath}`);
+          }
+          emit();
+        }
+      }
+
+      runPhase = "done";
+      const finishedAt = new Date().toISOString();
       if (isCancelled) {
         runStatus = "cancelled";
       } else {
         runStatus = "completed";
         pushLog(
           "info",
-          `Sync finished: ${downloadedFiles} downloaded, ${skippedFiles} skipped, ${failedFiles} failed. Wrote ${SYNC_MANIFEST_FILENAME}.`,
+          `Sync finished: ${downloadedFiles} downloaded, ${replacedFiles} replaced, ${skippedFiles} unchanged, ${removedExtraFiles} extra removed, ${failedFiles} failed. Saved ${SYNC_MANIFEST_FILENAME} and ${SYNC_LOG_FILENAME} in "${metaDisplayPath}".`,
         );
       }
+      await writeCurrentManifestAndLog(finishedAt);
+      const finalSnap = snapshot(finishedAt);
+      onProgress(finalSnap);
+      return finalSnap;
     } catch (err) {
-      runStatus = "error";
-      runError = err instanceof Error ? err.message : String(err);
-      pushLog("error", `Sync stopped: ${runError}`);
+      runPhase = "done";
+      const finishedAt = new Date().toISOString();
+      if (isCancelled || (err instanceof DOMException && err.name === "AbortError")) {
+        runStatus = "cancelled";
+      } else {
+        runStatus = "error";
+        runError = err instanceof Error ? err.message : String(err);
+        pushLog("error", `Sync stopped: ${runError}`);
+      }
+      await writeCurrentManifestAndLog(finishedAt);
+      const finalSnap = snapshot(finishedAt);
+      onProgress(finalSnap);
+      return finalSnap;
     }
-
-    const finalSnap = snapshot(new Date().toISOString());
-    onProgress(finalSnap);
-    return finalSnap;
   })();
 
   return { controller, done };

@@ -130,16 +130,21 @@ export function hasOAuthCredentials(config: DriveIntegrationConfig | null): bool
   return config?.oauth != null;
 }
 
-let oauthTokenCache: { token: string; expiresAt: number } | null = null;
+let oauthTokenCache: { cacheKey: string; token: string; expiresAt: number } | null = null;
 
 /**
  * Exchanges the OAuth refresh token for a short-lived access token via
  * the standard `refresh_token` grant, caching it in memory until shortly
- * before expiry — mirrors getDriveAccessToken's caching below, just for
- * a user-account credential instead of a service account.
+ * before expiry — keyed by credential pair so updating credentials in the DB
+ * never serves a stale token.
  */
 async function getOAuthAccessToken(creds: OAuthCredentials): Promise<string> {
-  if (oauthTokenCache && oauthTokenCache.expiresAt > Date.now() + 30_000) {
+  const cacheKey = `${creds.clientId}|${creds.refreshToken.slice(-16)}`;
+  if (
+    oauthTokenCache &&
+    oauthTokenCache.cacheKey === cacheKey &&
+    oauthTokenCache.expiresAt > Date.now() + 60_000
+  ) {
     return oauthTokenCache.token;
   }
 
@@ -156,11 +161,16 @@ async function getOAuthAccessToken(creds: OAuthCredentials): Promise<string> {
 
   if (!response.ok) {
     const bodyText = await response.text().catch(() => "<unreadable>");
+    oauthTokenCache = null;
     throw new Error(`Google OAuth token refresh failed (HTTP ${response.status}): ${bodyText.slice(0, 300)}`);
   }
 
   const json = (await response.json()) as { access_token: string; expires_in: number };
-  oauthTokenCache = { token: json.access_token, expiresAt: Date.now() + json.expires_in * 1000 };
+  oauthTokenCache = {
+    cacheKey,
+    token: json.access_token,
+    expiresAt: Date.now() + json.expires_in * 1000,
+  };
   return json.access_token;
 }
 
@@ -291,7 +301,7 @@ export async function listDriveFolderFiles(
     throw new Error("Invalid Drive folder ID: expected letters, digits, '-' and '_' only.");
   }
 
-  const token = await getDriveAccessToken(config.serviceAccount);
+  const token = await getWriteAccessToken(config);
 
   const rawFiles: RawDriveFile[] = [];
   let pageToken: string | undefined;
@@ -741,7 +751,7 @@ export async function listDriveFilesCreatedBefore(
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(createdBefore)) {
     throw new Error("Invalid timestamp for a Drive query.");
   }
-  const token = await getDriveAccessToken(config.serviceAccount);
+  const token = await getWriteAccessToken(config);
 
   const url = new URL(DRIVE_FILES_URL);
   url.searchParams.set(
@@ -780,11 +790,15 @@ const verifiedHierarchyCache = new Map<string, { expiresAt: number; entry?: Driv
 export async function getDriveFileMetadataReadOnly(
   config: DriveIntegrationConfig,
   fileId: string,
+  preferOAuth = false,
 ): Promise<DriveFileEntry | null> {
   if (!isDriveId(fileId)) {
     throw new Error("Invalid Drive file ID.");
   }
-  const token = await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const token =
+    preferOAuth && config.oauth
+      ? await getOAuthAccessToken(config.oauth)
+      : await getReadOnlyDriveAccessToken(config.serviceAccount);
   const url = new URL(`${DRIVE_FILES_URL}/${fileId}`);
   url.searchParams.set("fields", READONLY_META_FIELDS);
   url.searchParams.set("supportsAllDrives", "true");
@@ -872,12 +886,16 @@ export async function isDescendantOfRootFolder(
 export async function listDriveFolderFilesReadOnly(
   config: DriveIntegrationConfig,
   folderId: string = config.folderId,
+  preferOAuth = false,
 ): Promise<DriveFileEntry[]> {
   if (!isDriveId(folderId)) {
     throw new Error("Invalid Drive folder ID.");
   }
 
-  const token = await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const token =
+    preferOAuth && config.oauth
+      ? await getOAuthAccessToken(config.oauth)
+      : await getReadOnlyDriveAccessToken(config.serviceAccount);
   const rawFiles: RawDriveFile[] = [];
   let pageToken: string | undefined;
 
@@ -909,7 +927,7 @@ export async function listDriveFolderFilesReadOnly(
       const targetId = file.shortcutDetails?.targetId;
       if (!targetId || !isDriveId(targetId)) return file;
       try {
-        const target = await getDriveFileMetadataReadOnly(config, targetId);
+        const target = await getDriveFileMetadataReadOnly(config, targetId, preferOAuth);
         if (!target || target.trashed) return file;
         return { ...target, name: file.name };
       } catch {
@@ -935,11 +953,15 @@ export async function streamDriveFileReadOnly(
   fileId: string,
   method: "GET" | "HEAD" = "GET",
   rangeHeader?: string | null,
+  preferOAuth = false,
 ): Promise<Response> {
   if (!isDriveId(fileId)) {
     throw new Error("Invalid Drive file ID.");
   }
-  const token = await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const token =
+    preferOAuth && config.oauth
+      ? await getOAuthAccessToken(config.oauth)
+      : await getReadOnlyDriveAccessToken(config.serviceAccount);
   const url = new URL(`${DRIVE_FILES_URL}/${fileId}`);
   url.searchParams.set("alt", "media");
   url.searchParams.set("supportsAllDrives", "true");

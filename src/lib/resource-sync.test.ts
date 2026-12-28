@@ -15,6 +15,7 @@ import {
   toggleFolderSubtree,
   type SyncFileEntry,
 } from "./resource-sync";
+import { ADMIN_SYNC_DOWNLOAD_ENDPOINT, buildSyncFileDownloadUrl } from "./browser-folder-sync";
 
 function makeFile(overrides: Partial<SyncFileEntry> & { id: string; name: string; folderPath: string }): SyncFileEntry {
   return {
@@ -285,5 +286,34 @@ describe("resource-sync pure helpers", () => {
     const syncNode = liveDriveNodeToSyncFolderNode(root2);
     expect(syncNode.fileCount).toBe(1);
     expect(syncNode.children[0]?.name).toBe("ICSE 10 Boards");
+  });
+
+  it("routes all admin sync download URLs through the passcode-gated live Drive proxy", () => {
+    const validMd5 = "0123456789ABCDEF0123456789abcdef";
+    for (const source of ["community", "cisce", "extra"] as const) {
+      const url = buildSyncFileDownloadUrl(
+        makeFile({
+          id: "1AbcDefGhiJklMnoPqr",
+          name: "Waste Management - 2026-12-13 09-22-59.pdf",
+          folderPath: "Lambda Prep Drive/Submissions",
+          source,
+          md5Checksum: validMd5,
+        }),
+      );
+      expect(url).toBe(
+        `${ADMIN_SYNC_DOWNLOAD_ENDPOINT}?id=1AbcDefGhiJklMnoPqr&v=${validMd5.toLowerCase()}`,
+      );
+    }
+
+    const withoutMd5 = buildSyncFileDownloadUrl(
+      makeFile({
+        id: "1AbcDefGhiJklMnoPqr",
+        name: "Biology_2027.pdf",
+        folderPath: "Lambda Prep Drive/Biology",
+        source: "community",
+        md5Checksum: "invalid",
+      }),
+    );
+    expect(withoutMd5).toBe(`${ADMIN_SYNC_DOWNLOAD_ENDPOINT}?id=1AbcDefGhiJklMnoPqr`);
   });
 });

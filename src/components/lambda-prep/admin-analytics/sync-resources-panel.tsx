@@ -8,17 +8,21 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileCheck2,
+  FileDiff,
   FileJson,
   FileText,
   Folder,
   FolderOpen,
   HardDrive,
+  KeyRound,
   Link2,
   Loader2,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  ScrollText,
   Search,
   ShieldAlert,
   Square,
@@ -33,18 +37,34 @@ import {
 } from '@/lib/admin-server';
 import {
   clearRootDirHandle,
+  downloadJsonFile,
   downloadManifestJson,
+  downloadTextFile,
+  listTopLevelDirNames,
   loadRootDirHandle,
   pickSyncRootDirectory,
   queryDirPermission,
   requestDirPermission,
+  scanLocalFolderMd5s,
   startFolderSync,
   supportsDirectoryPicker,
   writeManifestToRoot,
+  writeTextFileInSubdir,
   type FileSystemPermissionState,
+  type LocalScanProgress,
   type SyncController,
   type SyncProgressSnapshot,
 } from '@/lib/browser-folder-sync';
+import {
+  LOCAL_MD5_FILENAME,
+  SYNC_LOG_FILENAME,
+  computeCrossSyncDiff,
+  formatSyncLogText,
+  remapRelativeFolderForBase,
+  resolveLambdaPrepBase,
+  type CrossSyncDiffReport,
+  type LocalMd5Inventory,
+} from '@/lib/cross-sync';
 import {
   SYNC_MANIFEST_FILENAME,
   applyLiveChildrenToDriveNode,
@@ -550,6 +570,7 @@ export function SyncResourcesPanel({
   driveRootRef.current = driveRoot;
 
   const [rootFolderUrl, setRootFolderUrl] = useState<string | null>(null);
+  const [driveAuthMode, setDriveAuthMode] = useState<'oauth' | 'service-account' | null>(null);
   const [driveLoaded, setDriveLoaded] = useState(false);
   const [driveLoading, setDriveLoading] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
@@ -568,6 +589,8 @@ export function SyncResourcesPanel({
   const [speedCapBps, setSpeedCapBps] = useState(0);
   const [customSpeedKbps, setCustomSpeedKbps] = useState('');
   const [dedupeByMd5, setDedupeByMd5] = useState(true);
+  const [verifyLocalMd5First, setVerifyLocalMd5First] = useState(true);
+  const [removeExtraLocalFiles, setRemoveExtraLocalFiles] = useState(true);
   const [extraSources, setExtraSources] = useState<ExtraDriveSource[]>([]);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -578,15 +601,27 @@ export function SyncResourcesPanel({
   // Persistent local storage folder handle (File System Access API + IndexedDB)
   const pickerSupported = useMemo(() => supportsDirectoryPicker(), []);
   const [rootHandle, setRootHandle] = useState<FileSystemDirectoryHandle | null>(null);
+  const [localTopDirs, setLocalTopDirs] = useState<string[]>([]);
   const [dirPermission, setDirPermission] = useState<FileSystemPermissionState>('prompt');
   const [dirError, setDirError] = useState<string | null>(null);
 
   // Collapsible sections
   const [openControls, setOpenControls] = useState(true);
+  const [openCrossSync, setOpenCrossSync] = useState(true);
   const [openMonitor, setOpenMonitor] = useState(true);
   const [openTree, setOpenTree] = useState(true);
   const [openExtra, setOpenExtra] = useState(false);
   const [openAudit, setOpenAudit] = useState(true);
+
+  // Cross-Sync verification state
+  const [crossScanning, setCrossScanning] = useState(false);
+  const [crossScanProgress, setCrossScanProgress] = useState<LocalScanProgress | null>(null);
+  const [crossError, setCrossError] = useState<string | null>(null);
+  const [localInventory, setLocalInventory] = useState<LocalMd5Inventory | null>(null);
+  const [crossDiff, setCrossDiff] = useState<CrossSyncDiffReport | null>(null);
+  const [crossTab, setCrossTab] = useState<'changed' | 'missing' | 'extra' | 'unchanged'>('changed');
+  const [crossQuery, setCrossQuery] = useState('');
+  const crossAbortRef = useRef<AbortController | null>(null);
 
   // Extra Drive source form
   const [extraUrl, setExtraUrl] = useState('');
@@ -603,6 +638,7 @@ export function SyncResourcesPanel({
   const [missingLimit, setMissingLimit] = useState(50);
   const [copiedMd5, setCopiedMd5] = useState<string | null>(null);
   const [manifestNotice, setManifestNotice] = useState<string | null>(null);
+  const [logNotice, setLogNotice] = useState<string | null>(null);
 
   // Active sync state
   const controllerRef = useRef<SyncController | null>(null);
@@ -619,6 +655,7 @@ export function SyncResourcesPanel({
   useEffect(() => {
     return () => {
       scanAbortRef.current?.abort();
+      crossAbortRef.current?.abort();
     };
   }, []);
 
@@ -639,6 +676,9 @@ export function SyncResourcesPanel({
         setRootHandle(handle);
         const perm = await queryDirPermission(handle);
         setDirPermission(perm);
+        if (perm === 'granted') {
+          setLocalTopDirs(await listTopLevelDirNames(handle));
+        }
       });
     }
   }, []);
@@ -654,6 +694,7 @@ export function SyncResourcesPanel({
       if (!res.configured) {
         setDriveRoot(null);
         setRootFolderUrl(null);
+        setDriveAuthMode(null);
         setDriveError(res.reason);
         setDriveLoaded(true);
         return;
@@ -666,6 +707,7 @@ export function SyncResourcesPanel({
       );
       setDriveRoot(nextRoot);
       setRootFolderUrl(res.rootFolderUrl);
+      setDriveAuthMode(res.authMode);
       setLastFetchedAt(res.fetchedAt);
       setDriveLoaded(true);
       setExpandedPaths((prev) => {
@@ -911,12 +953,40 @@ export function SyncResourcesPanel({
     [selectedPaths, extraSources, workerCount, speedCapBps, dedupeByMd5],
   );
 
+  const lambdaPrepBase = useMemo(
+    () =>
+      resolveLambdaPrepBase({
+        localRootName: rootHandle?.name ?? null,
+        driveRootName: driveRoot?.name ?? null,
+        localTopLevelDirs: localTopDirs,
+      }),
+    [rootHandle?.name, driveRoot?.name, localTopDirs],
+  );
+
+  // Scope extra-file cleanup safely to selected subfolders (or whole Lambda Prep folder when root is selected).
+  const scopedFolderPrefixes = useMemo(() => {
+    if (!driveRoot) return undefined;
+    if (selectedPaths.has(driveRoot.path)) {
+      return lambdaPrepBase.metaSubdirSegments.length > 0
+        ? [lambdaPrepBase.metaSubdirSegments.join('/')]
+        : [];
+    }
+    const prefixes = [...selectedPaths]
+      .map((p) => remapRelativeFolderForBase(p, lambdaPrepBase.stripPrefix))
+      .filter(Boolean);
+    return prefixes.length > 0 ? prefixes : undefined;
+  }, [driveRoot, selectedPaths, lambdaPrepBase]);
+
   async function handleChooseFolder(): Promise<FileSystemDirectoryHandle | null> {
     setDirError(null);
+    setCrossError(null);
     try {
       const handle = await pickSyncRootDirectory();
       setRootHandle(handle);
       setDirPermission('granted');
+      setLocalTopDirs(await listTopLevelDirNames(handle));
+      setCrossDiff(null);
+      setLocalInventory(null);
       return handle;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return null;
@@ -933,6 +1003,7 @@ export function SyncResourcesPanel({
       setDirError('Write permission was denied. Choose a folder again to grant access.');
       return false;
     }
+    setLocalTopDirs(await listTopLevelDirNames(rootHandle));
     setDirError(null);
     return true;
   }
@@ -940,7 +1011,10 @@ export function SyncResourcesPanel({
   async function handleClearFolder() {
     await clearRootDirHandle();
     setRootHandle(null);
+    setLocalTopDirs([]);
     setDirPermission('prompt');
+    setCrossDiff(null);
+    setLocalInventory(null);
   }
 
   function handleSaveOnly() {
@@ -949,12 +1023,91 @@ export function SyncResourcesPanel({
     setTimeout(() => setSaveNotice(null), 3500);
   }
 
-  async function handleSaveAndStartSync() {
+  async function handleRunCrossSyncVerify() {
+    if (crossScanning || isActiveRun) return;
+    setCrossError(null);
+    setDirError(null);
+
+    if (syncSelection.files.length === 0) {
+      setCrossError('Select at least one Google Drive folder first (and scan its subfolders if unloaded).');
+      setOpenTree(true);
+      return;
+    }
+
+    let handle = rootHandle;
+    if (!handle) {
+      handle = await handleChooseFolder();
+      if (!handle) return;
+    } else if (dirPermission !== 'granted') {
+      const ok = await handleGrantPermission();
+      if (!ok) return;
+    }
+
+    const topDirs = await listTopLevelDirNames(handle);
+    setLocalTopDirs(topDirs);
+    const base = resolveLambdaPrepBase({
+      localRootName: handle.name,
+      driveRootName: driveRoot?.name ?? null,
+      localTopLevelDirs: topDirs,
+    });
+
+    crossAbortRef.current?.abort();
+    const ac = new AbortController();
+    crossAbortRef.current = ac;
+    setCrossScanning(true);
+    setCrossScanProgress(null);
+    setOpenCrossSync(true);
+
+    try {
+      const inventory = await scanLocalFolderMd5s(handle, {
+        metaSubdirSegments: base.metaSubdirSegments,
+        signal: ac.signal,
+        writeInventoryFile: true,
+        onProgress: (p) => setCrossScanProgress(p),
+      });
+      setLocalInventory(inventory);
+
+      const prefixes =
+        driveRoot && selectedPaths.has(driveRoot.path)
+          ? base.metaSubdirSegments.length > 0
+            ? [base.metaSubdirSegments.join('/')]
+            : []
+          : [...selectedPaths]
+              .map((p) => remapRelativeFolderForBase(p, base.stripPrefix))
+              .filter(Boolean);
+
+      const report = computeCrossSyncDiff({
+        driveFiles: syncSelection.files,
+        localFiles: inventory.files,
+        stripPrefix: base.stripPrefix,
+        driveRootName: driveRoot?.name ?? handle.name,
+        syncBasePath: base.displayLabel,
+        scopedFolderPrefixes: prefixes.length > 0 ? prefixes : undefined,
+      });
+      setCrossDiff(report);
+      if (report.stats.replaceCount > 0) setCrossTab('changed');
+      else if (report.stats.downloadCount > 0) setCrossTab('missing');
+      else if (report.stats.extraCount > 0) setCrossTab('extra');
+      else setCrossTab('unchanged');
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setCrossError(err instanceof Error ? err.message : 'Cross-sync verification failed.');
+      }
+    } finally {
+      if (crossAbortRef.current === ac) {
+        crossAbortRef.current = null;
+        setCrossScanning(false);
+        setCrossScanProgress(null);
+      }
+    }
+  }
+
+  async function handleSaveAndStartSync(precomputedDiff?: CrossSyncDiffReport | null) {
     if (isActiveRun) return;
     persistSettings();
     setDirError(null);
 
-    if (syncSelection.files.length === 0) {
+    if (syncSelection.files.length === 0 && !precomputedDiff) {
       setDirError('Select at least one folder with downloadable files before starting sync.');
       setOpenTree(true);
       return;
@@ -969,6 +1122,14 @@ export function SyncResourcesPanel({
       if (!ok) return;
     }
 
+    const topDirs = await listTopLevelDirNames(handle);
+    setLocalTopDirs(topDirs);
+    const base = resolveLambdaPrepBase({
+      localRootName: handle.name,
+      driveRootName: driveRoot?.name ?? null,
+      localTopLevelDirs: topDirs,
+    });
+
     setOpenMonitor(true);
     const { controller, done } = startFolderSync({
       rootHandle: handle,
@@ -978,6 +1139,13 @@ export function SyncResourcesPanel({
       workerCount,
       getSpeedCapBps: () => speedCapRef.current,
       onProgress: (snap) => setProgress(snap),
+      driveRootName: driveRoot?.name ?? null,
+      metaSubdirSegments: base.metaSubdirSegments,
+      stripPrefix: base.stripPrefix,
+      verifyLocalMd5First,
+      removeExtraLocalFiles,
+      precomputedDiff: precomputedDiff ?? null,
+      scopedFolderPrefixes,
     });
     controllerRef.current = controller;
     await done;
@@ -996,12 +1164,65 @@ export function SyncResourcesPanel({
       if (!ok) return;
     }
     try {
-      await writeManifestToRoot(rootHandle, manifestPreviewObj);
-      setManifestNotice(`Wrote ${SYNC_MANIFEST_FILENAME} to "${rootHandle.name}".`);
+      await writeManifestToRoot(rootHandle, manifestPreviewObj, lambdaPrepBase.metaSubdirSegments);
+      setManifestNotice(`Wrote ${SYNC_MANIFEST_FILENAME} to "${lambdaPrepBase.displayLabel}".`);
     } catch (err) {
       setManifestNotice(
         `Write failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+  }
+
+  function handleExportSyncLogTxt() {
+    if (!progress) return;
+    const text = formatSyncLogText(progress.fullLog, {
+      rootName: rootHandle?.name,
+      basePath: progress.metaDisplayPath,
+      startedAt: progress.startedAt,
+      finishedAt: progress.finishedAt,
+    });
+    downloadTextFile(SYNC_LOG_FILENAME, text);
+  }
+
+  function handleExportSyncLogJson() {
+    if (!progress) return;
+    downloadJsonFile('sync-log.json', {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      targetRoot: rootHandle?.name ?? null,
+      lambdaPrepFolder: progress.metaDisplayPath,
+      startedAt: progress.startedAt,
+      finishedAt: progress.finishedAt,
+      status: progress.status,
+      summary: {
+        downloadedFiles: progress.downloadedFiles,
+        replacedFiles: progress.replacedFiles,
+        skippedFiles: progress.skippedFiles,
+        removedExtraFiles: progress.removedExtraFiles,
+        failedFiles: progress.failedFiles,
+      },
+      entries: [...progress.fullLog].reverse(),
+    });
+  }
+
+  async function handleSaveLogToFolder() {
+    if (!progress || !rootHandle) return;
+    setLogNotice(null);
+    if (dirPermission !== 'granted') {
+      const ok = await handleGrantPermission();
+      if (!ok) return;
+    }
+    try {
+      const text = formatSyncLogText(progress.fullLog, {
+        rootName: rootHandle.name,
+        basePath: progress.metaDisplayPath,
+        startedAt: progress.startedAt,
+        finishedAt: progress.finishedAt,
+      });
+      await writeTextFileInSubdir(rootHandle, lambdaPrepBase.metaSubdirSegments, SYNC_LOG_FILENAME, text);
+      setLogNotice(`Saved ${SYNC_LOG_FILENAME} to "${lambdaPrepBase.displayLabel}".`);
+    } catch (err) {
+      setLogNotice(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1187,16 +1408,34 @@ export function SyncResourcesPanel({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2.5 text-lg font-semibold text-foreground sm:text-xl">
+          <h2 className="flex flex-wrap items-center gap-2.5 text-lg font-semibold text-foreground sm:text-xl">
             <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
               <HardDrive size={18} strokeWidth={1.8} />
             </span>
             Sync resources
+            {driveAuthMode && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  driveAuthMode === 'oauth'
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                }`}
+                title={
+                  driveAuthMode === 'oauth'
+                    ? 'Using configured Google OAuth client, secret, and refresh token'
+                    : 'Using service account fallback (set OAuth credentials in drive_integration for best reliability)'
+                }
+              >
+                <KeyRound size={11} />
+                {driveAuthMode === 'oauth' ? 'OAuth refresh token' : 'Service account'}
+              </span>
+            )}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Mirrors the live Google Drive folder tree directly and writes{' '}
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{SYNC_MANIFEST_FILENAME}</code>{' '}
-            at the root.
+            Mirrors live Google Drive via OAuth, verifies local MD5s first, removes extra files at the end, and saves{' '}
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{SYNC_MANIFEST_FILENAME}</code> &amp;{' '}
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{SYNC_LOG_FILENAME}</code> inside the
+            Lambda Prep folder.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1317,6 +1556,11 @@ export function SyncResourcesPanel({
               {dirError && (
                 <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">{dirError}</p>
               )}
+              <p className="mt-2.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                Checksums &amp; logs folder:{' '}
+                <span className="font-semibold text-foreground">{lambdaPrepBase.displayLabel}</span>
+                {' '}(alongside ICSE &amp; ISC)
+              </p>
             </div>
 
             {/* Parallel workers & speed cap */}
@@ -1372,39 +1616,61 @@ export function SyncResourcesPanel({
                 </div>
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={dedupeByMd5}
-                    onChange={(e) => {
-                      setDedupeByMd5(e.target.checked);
-                      persistSettings({ dedupe: e.target.checked });
-                    }}
-                    className="h-4 w-4 rounded border-border accent-primary"
-                  />
-                  Skip duplicate MD5s (avoid shortcut copies)
-                </label>
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={dedupeByMd5}
+                      onChange={(e) => {
+                        setDedupeByMd5(e.target.checked);
+                        persistSettings({ dedupe: e.target.checked });
+                      }}
+                      className="h-4 w-4 rounded border-border accent-primary"
+                    />
+                    Skip duplicate MD5s (avoid shortcut copies)
+                  </label>
 
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    type="number"
-                    min={0}
-                    step={64}
-                    placeholder="Custom KB/s"
-                    aria-label="Custom speed cap in kilobytes per second"
-                    value={customSpeedKbps}
-                    onChange={(e) => {
-                      setCustomSpeedKbps(e.target.value);
-                      const kbps = Number(e.target.value);
-                      if (Number.isFinite(kbps) && kbps >= 0) {
-                        const next = Math.trunc(kbps * 1024);
-                        setSpeedCapBps(next);
-                        persistSettings({ cap: next });
-                      }
-                    }}
-                    className="h-8 w-28 text-xs"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      type="number"
+                      min={0}
+                      step={64}
+                      placeholder="Custom KB/s"
+                      aria-label="Custom speed cap in kilobytes per second"
+                      value={customSpeedKbps}
+                      onChange={(e) => {
+                        setCustomSpeedKbps(e.target.value);
+                        const kbps = Number(e.target.value);
+                        if (Number.isFinite(kbps) && kbps >= 0) {
+                          const next = Math.trunc(kbps * 1024);
+                          setSpeedCapBps(next);
+                          persistSettings({ cap: next });
+                        }
+                      }}
+                      className="h-8 w-28 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={verifyLocalMd5First}
+                      onChange={(e) => setVerifyLocalMd5First(e.target.checked)}
+                      className="h-4 w-4 rounded border-border accent-primary"
+                    />
+                    Verify local MD5s first ({LOCAL_MD5_FILENAME})
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={removeExtraLocalFiles}
+                      onChange={(e) => setRemoveExtraLocalFiles(e.target.checked)}
+                      className="h-4 w-4 rounded border-border accent-primary"
+                    />
+                    Remove extra local files at end of sync
+                  </label>
                 </div>
               </div>
             </div>
@@ -1483,14 +1749,273 @@ export function SyncResourcesPanel({
         </div>
       </CollapsibleSection>
 
+      {/* 1b. Cross-Sync & Verify */}
+      <CollapsibleSection
+        id="sync-cross-verify"
+        title="Cross-Sync & Local MD5 Verification"
+        description={
+          crossDiff
+            ? `${crossDiff.stats.unchangedCount} unchanged · ${crossDiff.stats.replaceCount} changed · ${crossDiff.stats.downloadCount} new · ${crossDiff.stats.extraCount} extra`
+            : `Hash your local folder into ${LOCAL_MD5_FILENAME} and preview changes against live Google Drive MD5s`
+        }
+        icon={<FileDiff size={16} />}
+        badge={
+          crossDiff && (
+            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-semibold tabular-nums text-primary">
+              {crossDiff.stats.replaceCount + crossDiff.stats.downloadCount} updates
+            </span>
+          )
+        }
+        open={openCrossSync}
+        onToggle={() => setOpenCrossSync((v) => !v)}
+      >
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Checks every file inside <strong className="font-mono text-foreground">{lambdaPrepBase.displayLabel}</strong>,
+              writes <code className="rounded bg-muted px-1 py-0.5 font-mono">{LOCAL_MD5_FILENAME}</code>, and compares
+              against live Google Drive MD5 checksums before changing any file on disk.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {crossScanning ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => crossAbortRef.current?.abort()}
+                >
+                  <Square size={13} />
+                  Stop verification
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!pickerSupported || isActiveRun || driveLoading}
+                  onClick={() => void handleRunCrossSyncVerify()}
+                >
+                  <FileCheck2 size={14} />
+                  Verify / Cross-Sync Folder
+                </Button>
+              )}
+              {crossDiff && !crossScanning && (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => downloadJsonFile('cross-sync-diff.json', crossDiff)}
+                  >
+                    <Download size={13} />
+                    Export diff JSON
+                  </Button>
+                  {localInventory && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => downloadJsonFile(LOCAL_MD5_FILENAME, localInventory)}
+                    >
+                      <FileJson size={13} />
+                      {LOCAL_MD5_FILENAME}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isActiveRun || (crossDiff.stats.downloadCount === 0 && crossDiff.stats.replaceCount === 0 && (!removeExtraLocalFiles || crossDiff.stats.extraCount === 0))}
+                    onClick={() => void handleSaveAndStartSync(crossDiff)}
+                  >
+                    <Play size={13} />
+                    Sync changes now
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {crossError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+              {crossError}
+            </div>
+          )}
+
+          {crossScanning && crossScanProgress && (
+            <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 font-medium text-foreground">
+                  <Loader2 size={14} className="animate-spin text-primary" />
+                  {crossScanProgress.phase === 'discovering'
+                    ? `Discovering local files (${crossScanProgress.scanned} found)…`
+                    : `Hashing local files: ${crossScanProgress.scanned} / ${crossScanProgress.total}`}
+                </span>
+                {crossScanProgress.phase === 'hashing' && crossScanProgress.total > 0 && (
+                  <span className="tabular-nums text-muted-foreground">
+                    {Math.round((crossScanProgress.scanned / crossScanProgress.total) * 100)}%
+                  </span>
+                )}
+              </div>
+              {crossScanProgress.phase === 'hashing' && crossScanProgress.total > 0 && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary transition-[width] duration-150"
+                    style={{ width: `${Math.min(100, Math.round((crossScanProgress.scanned / crossScanProgress.total) * 100))}%` }}
+                  />
+                </div>
+              )}
+              <p className="truncate font-mono text-[11px] text-muted-foreground">
+                {crossScanProgress.currentFile || 'Starting…'}
+              </p>
+            </div>
+          )}
+
+          {crossDiff && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">MD5 Changed (replace)</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                    {crossDiff.stats.replaceCount}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">{formatBytes(crossDiff.stats.replaceBytes)}</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">New on Drive (download)</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-primary">
+                    {crossDiff.stats.downloadCount}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">{formatBytes(crossDiff.stats.downloadBytes)}</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Extra local {removeExtraLocalFiles ? '(will remove)' : '(keep)'}</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                    {crossDiff.stats.extraCount}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">{formatBytes(crossDiff.stats.extraBytes)}</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Unchanged (skip)</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {crossDiff.stats.unchangedCount}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">{crossDiff.stats.totalLocalFiles} local total</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Cross-sync diff tabs">
+                  {(
+                    [
+                      ['changed', `Changed (${crossDiff.stats.replaceCount})`],
+                      ['missing', `New (${crossDiff.stats.downloadCount})`],
+                      ['extra', `Extra (${crossDiff.stats.extraCount})`],
+                      ['unchanged', `Unchanged (${crossDiff.stats.unchangedCount})`],
+                    ] as const
+                  ).map(([tabKey, label]) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      role="tab"
+                      aria-selected={crossTab === tabKey}
+                      onClick={() => setCrossTab(tabKey)}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        crossTab === tabKey
+                          ? 'border-primary/40 bg-primary/12 text-primary'
+                          : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={crossQuery}
+                    onChange={(e) => setCrossQuery(e.target.value)}
+                    placeholder="Filter diff results…"
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto rounded-xl border border-border/70 bg-card divide-y divide-border/60 text-xs">
+                {(() => {
+                  const q = crossQuery.trim().toLowerCase();
+                  if (crossTab === 'changed') {
+                    const rows = crossDiff.toReplace.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                    if (rows.length === 0) return <p className="p-4 text-muted-foreground">No changed MD5 files found.</p>;
+                    return rows.slice(0, 150).map((r) => (
+                      <div key={r.relativePath} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={r.relativePath}>
+                          {r.relativePath}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                          {r.localMd5.slice(0, 8)} → {r.driveMd5 ? r.driveMd5.slice(0, 8) : `${r.driveSize ?? '?'} B`}
+                        </span>
+                      </div>
+                    ));
+                  }
+                  if (crossTab === 'missing') {
+                    const rows = crossDiff.toDownload.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                    if (rows.length === 0) return <p className="p-4 text-muted-foreground">No missing files — everything in Drive is present locally.</p>;
+                    return rows.slice(0, 150).map((r) => (
+                      <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={r.relativePath}>
+                          {r.relativePath}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {r.driveSize ? formatBytes(r.driveSize) : '—'}
+                        </span>
+                      </div>
+                    ));
+                  }
+                  if (crossTab === 'extra') {
+                    const rows = crossDiff.extraLocal.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                    if (rows.length === 0) return <p className="p-4 text-muted-foreground">No extra local files found.</p>;
+                    return rows.slice(0, 150).map((r) => (
+                      <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-rose-700 dark:text-rose-300" title={r.relativePath}>
+                          {r.relativePath}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {r.md5.slice(0, 8)} · {formatBytes(r.size)}
+                        </span>
+                      </div>
+                    ));
+                  }
+                  const rows = crossDiff.unchanged.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                  if (rows.length === 0) return <p className="p-4 text-muted-foreground">No unchanged files matched yet.</p>;
+                  return rows.slice(0, 150).map((r) => (
+                    <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground/85" title={r.relativePath}>
+                        {r.relativePath}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                        {r.localMd5.slice(0, 8)} · {formatBytes(r.localSize)}
+                      </span>
+                    </div>
+                  ));
+                })()}
+              </div>
+            </div>
+          )}
+        </div>
+      </CollapsibleSection>
+
       {/* 2. Live Monitor & Workers */}
       <CollapsibleSection
         id="sync-monitor"
         title="Live Monitor & Workers"
         description={
           progress
-            ? `${progress.processedFiles}/${progress.totalFiles} processed · ${formatSpeed(progress.aggregateSpeedBps)}`
-            : 'Start a sync to watch parallel worker progress, speed, and ETA'
+            ? progress.phase === 'verifying'
+              ? 'Verifying local file MD5s before syncing…'
+              : progress.phase === 'cleaning'
+                ? `Removing extra local files (${progress.removedExtraFiles} removed)…`
+                : `${progress.processedFiles}/${progress.totalFiles} processed · ${formatSpeed(progress.aggregateSpeedBps)}`
+            : 'Start a sync to watch MD5 verification, parallel worker progress, cleanup, and exportable logs'
         }
         icon={
           isRunning ? (
@@ -1502,7 +2027,7 @@ export function SyncResourcesPanel({
         badge={
           progress && (
             <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-semibold capitalize text-primary">
-              {progress.status}
+              {progress.status === 'running' ? progress.phase : progress.status}
             </span>
           )
         }
@@ -1511,11 +2036,34 @@ export function SyncResourcesPanel({
       >
         {!progress ? (
           <p className="text-sm text-muted-foreground">
-            No active sync session yet. Pick folders below, choose a local destination folder, and click{' '}
-            <strong className="text-foreground">Save & Start Sync</strong>.
+            No active sync session yet. Pick folders below, choose your local folder, and click{' '}
+            <strong className="text-foreground">Verify / Cross-Sync Folder</strong> or{' '}
+            <strong className="text-foreground">Save &amp; Start Sync</strong>.
           </p>
         ) : (
           <div className="space-y-4">
+            {/* Local MD5 verification progress during phase 1 */}
+            {progress.phase === 'verifying' && progress.verifyProgress && (
+              <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 font-medium text-foreground">
+                    <Loader2 size={14} className="animate-spin text-primary" />
+                    {progress.verifyProgress.phase === 'discovering'
+                      ? `Discovering local files (${progress.verifyProgress.scanned} found)…`
+                      : `Creating ${LOCAL_MD5_FILENAME}: ${progress.verifyProgress.scanned} / ${progress.verifyProgress.total}`}
+                  </span>
+                  {progress.verifyProgress.phase === 'hashing' && progress.verifyProgress.total > 0 && (
+                    <span className="tabular-nums text-muted-foreground">
+                      {Math.round((progress.verifyProgress.scanned / progress.verifyProgress.total) * 100)}%
+                    </span>
+                  )}
+                </div>
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  {progress.verifyProgress.currentFile || 'Preparing…'}
+                </p>
+              </div>
+            )}
+
             {/* Overall summary */}
             <div>
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1533,7 +2081,7 @@ export function SyncResourcesPanel({
                   style={{ width: `${overallPct}%` }}
                 />
               </div>
-              <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+              <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
                 <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
                   <span className="text-muted-foreground">Downloaded</span>
                   <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
@@ -1541,9 +2089,21 @@ export function SyncResourcesPanel({
                   </p>
                 </div>
                 <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Skipped (unchanged)</span>
+                  <span className="text-muted-foreground">Replaced</span>
+                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                    {progress.replacedFiles}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
+                  <span className="text-muted-foreground">Unchanged</span>
                   <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
                     {progress.skippedFiles}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
+                  <span className="text-muted-foreground">Extra removed</span>
+                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                    {progress.removedExtraFiles}
                   </p>
                 </div>
                 <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
@@ -1553,10 +2113,10 @@ export function SyncResourcesPanel({
                   </p>
                 </div>
                 <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">{SYNC_MANIFEST_FILENAME}</span>
-                  <p className="mt-0.5 truncate text-xs font-semibold text-foreground">
-                    {progress.manifestWrittenAt
-                      ? `Updated ${new Date(progress.manifestWrittenAt).toLocaleTimeString([], { hour12: false })}`
+                  <span className="text-muted-foreground">Logs &amp; MD5</span>
+                  <p className="mt-0.5 truncate text-[11px] font-semibold text-foreground" title={progress.metaDisplayPath}>
+                    {progress.logWrittenAt
+                      ? `Saved ${new Date(progress.logWrittenAt).toLocaleTimeString([], { hour12: false })}`
                       : 'Pending write'}
                   </p>
                 </div>
@@ -1609,26 +2169,52 @@ export function SyncResourcesPanel({
               })}
             </div>
 
-            {/* Compact activity log */}
-            {progress.recentLog.length > 0 && (
-              <div className="max-h-40 overflow-y-auto rounded-xl border border-border/70 bg-muted/20 p-2.5 font-mono text-[11px]">
-                {progress.recentLog.map((item, idx) => (
-                  <div
-                    key={`${item.ts}-${idx}`}
-                    className={`truncate py-0.5 ${
-                      item.level === 'error'
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : item.level === 'ok'
-                          ? 'text-emerald-700 dark:text-emerald-300'
-                          : 'text-muted-foreground'
-                    }`}
-                  >
-                    <span className="mr-2 opacity-65">{item.ts}</span>
-                    {item.message}
-                  </div>
-                ))}
+            {/* Exportable activity log */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <ScrollText size={13} />
+                  Session log ({progress.fullLog.length} entries · stored as <code className="font-mono">{SYNC_LOG_FILENAME}</code> in {progress.metaDisplayPath})
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={handleExportSyncLogTxt}>
+                    <Download size={12} />
+                    Export .txt
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={handleExportSyncLogJson}>
+                    <FileJson size={12} />
+                    Export .json
+                  </Button>
+                  {rootHandle && (
+                    <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => void handleSaveLogToFolder()}>
+                      Save to folder
+                    </Button>
+                  )}
+                </div>
               </div>
-            )}
+              {logNotice && (
+                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">{logNotice}</p>
+              )}
+              {progress.recentLog.length > 0 && (
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-border/70 bg-muted/20 p-2.5 font-mono text-[11px]">
+                  {progress.recentLog.map((item, idx) => (
+                    <div
+                      key={`${item.ts}-${idx}`}
+                      className={`truncate py-0.5 ${
+                        item.level === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : item.level === 'ok'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      <span className="mr-2 opacity-65">{item.ts}</span>
+                      {item.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </CollapsibleSection>

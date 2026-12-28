@@ -2804,7 +2804,7 @@ export const scanAdminExtraDriveSource = createServerFn({ method: "POST" })
       visitedFolders.add(folderId);
       foldersScanned += 1;
 
-      const children = await listDriveFolderFilesReadOnly(config, folderId);
+      const children = await listDriveFolderFilesReadOnly(config, folderId, true);
       for (const child of children) {
         if (collected.length >= MAX_EXTRA_SCAN_FILES) {
           truncated = true;
@@ -2876,6 +2876,7 @@ export type AdminDriveSyncRootResult =
       rootFolderUrl: string;
       children: LiveDriveEntry[];
       fetchedAt: string;
+      authMode: "oauth" | "service-account";
     }
   | { configured: false; reason: string };
 
@@ -2894,8 +2895,8 @@ export const getAdminDriveSyncRoot = createServerFn({ method: "POST" })
     }
     try {
       const [meta, rawChildren] = await Promise.all([
-        getDriveFileMetadataReadOnly(config, config.folderId),
-        listDriveFolderFilesReadOnly(config, config.folderId),
+        getDriveFileMetadataReadOnly(config, config.folderId, true),
+        listDriveFolderFilesReadOnly(config, config.folderId, true),
       ]);
       const rootName = meta?.name?.trim() || "Google Drive";
       return {
@@ -2905,6 +2906,7 @@ export const getAdminDriveSyncRoot = createServerFn({ method: "POST" })
         rootFolderUrl: `https://drive.google.com/drive/folders/${encodeURIComponent(config.folderId)}`,
         children: rawChildren.map(mapDriveEntryToLiveEntry),
         fetchedAt: new Date().toISOString(),
+        authMode: config.oauth ? "oauth" : "service-account",
       };
     } catch (error) {
       return {
@@ -2944,7 +2946,7 @@ export const listAdminDriveSyncChildren = createServerFn({ method: "POST" })
       return { ok: false, reason: "Google Drive integration is not configured yet." };
     }
     try {
-      const rawChildren = await listDriveFolderFilesReadOnly(config, data.folderId);
+      const rawChildren = await listDriveFolderFilesReadOnly(config, data.folderId, true);
       return {
         ok: true,
         folderId: data.folderId,

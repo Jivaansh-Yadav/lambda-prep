@@ -24,8 +24,9 @@ function parseCookieHeader(header: string | null, name: string): string | undefi
 
 /**
  * Passcode-session-gated Drive stream proxy for Admin → Sync resources.
- * Allows syncing files from admin-linked Extra Drive Subfolder URLs that live
- * outside the public catalog root folder without loosening `/api/resources/download`.
+ * Streams live Google Drive tree files (including newly uploaded files not yet
+ * in the static catalog and Drive shortcut targets) plus admin-linked Extra
+ * Drive Subfolder URLs without loosening `/api/resources/download`.
  */
 export async function handleAdminSyncDownload(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -62,10 +63,20 @@ export async function handleAdminSyncDownload(request: Request): Promise<Respons
   }
 
   try {
-    const meta = await getDriveFileMetadataReadOnly(config, fileId);
+    const meta = await getDriveFileMetadataReadOnly(config, fileId, true);
     if (!meta || meta.trashed) {
       return new Response("File not found", {
         status: 404,
+        headers: { "cache-control": "no-store" },
+      });
+    }
+
+    if (
+      meta.mimeType?.startsWith("application/vnd.google-apps.") &&
+      meta.mimeType !== "application/vnd.google-apps.shortcut"
+    ) {
+      return new Response("Google Workspace document cannot be downloaded as raw binary.", {
+        status: 422,
         headers: { "cache-control": "no-store" },
       });
     }
@@ -74,10 +85,16 @@ export async function handleAdminSyncDownload(request: Request): Promise<Respons
       config,
       fileId,
       request.method === "HEAD" ? "HEAD" : "GET",
+      undefined,
+      true,
     );
     if (!upstream.ok) {
+      const mappedStatus =
+        upstream.status === 404 || upstream.status === 429 || upstream.status === 503
+          ? upstream.status
+          : 502;
       return new Response(`Drive download failed (HTTP ${upstream.status}).`, {
-        status: upstream.status === 404 ? 404 : 502,
+        status: mappedStatus,
         headers: { "cache-control": "no-store" },
       });
     }
