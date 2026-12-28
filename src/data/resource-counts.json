@@ -1,5 +1,5 @@
 {
-  "grandTotal": 6896,
+  "grandTotal": 6897,
   "bySource": {
     "cisce": {
       "icse-9": {
@@ -121,11 +121,11 @@
           "Hindi": 266,
           "History & Civics": 506,
           "Literature in English": 577,
-          "Mathematics": 756,
+          "Mathematics": 757,
           "Physics": 448
         },
         "misc": 293,
-        "total": 5220
+        "total": 5221
       },
       "isc-11": {
         "subjects": {
