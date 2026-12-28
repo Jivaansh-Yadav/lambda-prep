@@ -21,6 +21,8 @@ interface PdfPageProps {
   zoom: number;
   /** Debounced zoom factor used to trigger crisp high-DPI canvas re-rasterization. */
   settledZoom: number;
+  /** Clockwise rotation degrees (0/90/180/270) applied to the PDF.js viewport. */
+  rotation?: 0 | 90 | 180 | 270 | undefined;
   /** Scroll container used as the IntersectionObserver root. */
   scrollRoot: HTMLElement | null;
   /** Shared priority queue so visible pages rasterize first with bounded concurrency. */
@@ -81,6 +83,7 @@ export const PdfPage = memo(function PdfPage({
   baseWidth,
   zoom,
   settledZoom,
+  rotation = 0,
   scrollRoot,
   renderQueue,
   inverted,
@@ -227,7 +230,7 @@ export const PdfPage = memo(function PdfPage({
         const page = await pdf.getPage(pageNumber);
         if (isAborted()) return;
 
-        const baseViewport = page.getViewport({ scale: 1 });
+        const baseViewport = page.getViewport({ scale: 1, rotation });
         const pageAspect =
           baseViewport.width > 0 ? baseViewport.height / baseViewport.width : PDF_A4_ASPECT;
         setAspectRatio((prev) => (Math.abs(prev - pageAspect) > 0.002 ? pageAspect : prev));
@@ -241,7 +244,7 @@ export const PdfPage = memo(function PdfPage({
           dprCap,
           maxCanvasPixels,
         });
-        const viewport = page.getViewport({ scale: renderScale });
+        const viewport = page.getViewport({ scale: renderScale, rotation });
         const targetW = Math.max(1, Math.floor(viewport.width));
         const targetH = Math.max(1, Math.floor(viewport.height));
 
@@ -274,7 +277,7 @@ export const PdfPage = memo(function PdfPage({
         if (shouldRunPreview) {
           const lowResCssWidth = Math.max(180, Math.round(cssWidth * 0.5));
           const lowResScale = lowResCssWidth / baseViewport.width;
-          const lowResViewport = page.getViewport({ scale: lowResScale });
+          const lowResViewport = page.getViewport({ scale: lowResScale, rotation });
           const lowW = Math.max(1, Math.floor(lowResViewport.width));
           const lowH = Math.max(1, Math.floor(lowResViewport.height));
 
@@ -388,6 +391,7 @@ export const PdfPage = memo(function PdfPage({
     pdf,
     progressiveFirstPass,
     renderQueue,
+    rotation,
     settledZoom,
     shouldRender,
   ]);

@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
-  Bookmark,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ChevronUp,
   Contrast,
   Download,
@@ -12,16 +11,18 @@ import {
   Eye,
   EyeOff,
   Feather,
-  FileCheck2,
   FileText,
+  Hand,
   Highlighter,
-  LayoutGrid,
+  Info,
   Maximize,
   Minimize,
+  MousePointer2,
+  PanelLeft,
   PenTool,
   Redo2,
   RotateCcw,
-  Scan,
+  RotateCw,
   Search,
   Trash2,
   Undo2,
@@ -29,8 +30,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { ShareWidget } from "@/components/lambda-prep/share-widget";
 import { PdfPage } from "@/components/lambda-prep/pdf-page";
+import { PdfThumbnailSidebar } from "@/components/lambda-prep/pdf-thumbnail-sidebar";
 import { usePinchZoom } from "@/hooks/use-pinch-zoom";
 import { buildResourceDownloadUrl } from "@/lib/download-url";
 import {
@@ -43,13 +44,18 @@ import {
   INK_WIDTH_PRESETS,
   PDF_ZOOM_LEVELS,
   clampPageNumber,
-  computeFitWidthZoom,
   formatZoomPercent,
   type InkDocumentMap,
   type InkStroke,
   type InkStrokeStyle,
   type InkTool,
 } from "@/lib/pdf-viewer";
+import {
+  canShowThumbnailSidebar,
+  computeScaleForPreset,
+  stepPdfRotation,
+  type PdfScalePreset,
+} from "@/lib/pdf-zoom-anchor";
 import { detectDevicePerf } from "@/lib/device-perf";
 import { computePrefetchWindow, isPageInPrefetchWindow } from "@/lib/pdf-page-prefetch";
 import { PdfRenderQueue } from "@/lib/pdf-render-queue";
@@ -69,8 +75,9 @@ import {
   type PdfScrollMode,
   type PdfSpreadMode,
 } from "@/lib/pdf-session";
-import { exportAnnotatedPdf } from "@/lib/pdf-export";
 import { schedulePdfCacheHousekeeping } from "@/lib/pdf-cache-api";
+import { isPdfSavedOffline, readOfflinePdfBytes } from "@/lib/offline-pdf-store";
+import { formatFileSize } from "@/lib/format";
 import {
   DEFAULT_PDF_CHUNK_SIZE,
   PdfRangeHttpError,
@@ -86,16 +93,14 @@ interface PdfReaderProps {
   title: string;
   fileSizeBytes?: number | null | undefined;
   md5Checksum?: string | null | undefined;
+  /** Optional pre-loaded offline PDF bytes so `/offline` opens instantaneously with zero network requests. */
+  offlineBytes?: Uint8Array | null | undefined;
   inverted: boolean;
   onToggleInverted: () => void;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
-  bookmarked: boolean;
-  onOpenBookmarks: () => void;
-  shareUrl: string;
-  onShare: () => void;
-  onShareOpenChange?: ((open: boolean) => void) | undefined;
   onCacheSourceChange?: ((source: PdfCacheSource | null, edgeColo?: string | null) => void) | undefined;
+  onInkDocChange?: ((inkDoc: InkDocumentMap, totalStrokes: number) => void) | undefined;
   labels: {
     darkModeOn: string;
     darkModeOff: string;
@@ -121,6 +126,7 @@ interface CachedPageText {
 
 type ReaderStatus = "loading" | "ready" | "error";
 type LoadingPhase = "preparing" | "checksum" | "chunks" | "rendering" | "almost";
+type CursorToolMode = "select" | "hand";
 
 const MAX_UNDO_STEPS = 30;
 const PAGE_TURN_UNLOCK_MS = 20;
@@ -136,16 +142,13 @@ export function PdfReader({
   title,
   fileSizeBytes,
   md5Checksum,
+  offlineBytes,
   inverted,
   onToggleInverted,
   isFullscreen,
   onToggleFullscreen,
-  bookmarked,
-  onOpenBookmarks,
-  shareUrl,
-  onShare,
-  onShareOpenChange,
   onCacheSourceChange,
+  onInkDocChange,
   labels,
 }: PdfReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -153,8 +156,7 @@ export function PdfReader({
   const stackRef = useRef<HTMLDivElement>(null);
   const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const zoomMenuRef = useRef<HTMLDivElement>(null);
-  const layoutMenuRef = useRef<HTMLDivElement>(null);
-  const downloadMenuRef = useRef<HTMLDivElement>(null);
+  const secondaryMenuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const pageTextCacheRef = useRef<Map<number, CachedPageText>>(new Map());
@@ -203,17 +205,36 @@ export function PdfReader({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [containerWidth, setContainerWidth] = useState(720);
+  const [containerHeight, setContainerHeight] = useState(640);
+  const [viewportWidth, setViewportWidth] = useState(
+    () => (typeof window !== "undefined" ? window.innerWidth : 1024),
+  );
 
   // Toolbar visibility (auto-hides on scroll down only in fullscreen mode).
   const [toolbarHidden, setToolbarHidden] = useState(false);
   const [isEdgeCached, setIsEdgeCached] = useState(false);
   const [isLinearized, setIsLinearized] = useState(false);
+  const [isLoadedOffline, setIsLoadedOffline] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
-  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
-  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
-  const [exportingAnnotated, setExportingAnnotated] = useState(false);
+  const [secondaryMenuOpen, setSecondaryMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [docPropsOpen, setDocPropsOpen] = useState(false);
+  const [scalePreset, setScalePreset] = useState<PdfScalePreset>("auto");
+  const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [cursorMode, setCursorMode] = useState<CursorToolMode>("select");
   const [isPageTurning, setIsPageTurning] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+  const suppressScrollPageSyncUntilRef = useRef(0);
+  const handDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+  } | null>(null);
 
   // Page stacking & scrolling layout preferences
   const [layoutPrefs, setLayoutPrefs] = useState<PdfLayoutPrefs>(DEFAULT_PDF_LAYOUT_PREFS);
@@ -270,13 +291,25 @@ export function PdfReader({
     scrollAccumRef.current = 0;
   }, [cancelPendingTapReveal]);
 
+  const handleBeforeZoomCommit = useCallback(() => {
+    suppressScrollPageSyncUntilRef.current = performance.now() + 280;
+    suppressScrollHideUntilRef.current = performance.now() + 450;
+    scrollAccumRef.current = 0;
+  }, []);
+
+  const getPageElements = useCallback(() => pageElementsRef.current, []);
+  const getCurrentPage = useCallback(() => currentPageRef.current, []);
+
   const { zoom, settledZoom, isZooming, zoomTo, zoomIn, zoomOut, resetZoom } = usePinchZoom({
     containerRef: scrollRef,
     contentRef: stackRef,
+    getPageElements,
+    getCurrentPage,
     initialZoom: 1,
     settleDelayMs: perf.settleDelayMs,
     disabled: drawActive,
     onDoubleTapZoom: handleDoubleTapZoom,
+    onBeforeZoomCommit: handleBeforeZoomCommit,
   });
 
   const inlineSrc = useMemo(
@@ -288,15 +321,36 @@ export function PdfReader({
     [fileId, md5Checksum],
   );
 
+  // Strictly gate cover-page thumbnail sidebar to desktop viewport AND fullscreen mode.
+  const sidebarAllowed = canShowThumbnailSidebar(isFullscreen, viewportWidth);
+
+  useEffect(() => {
+    if (!sidebarAllowed && sidebarOpen) {
+      setSidebarOpen(false);
+    }
+  }, [sidebarAllowed, sidebarOpen]);
+
+  useEffect(() => {
+    const syncViewport = () => setViewportWidth(window.innerWidth);
+    syncViewport();
+    window.addEventListener("resize", syncViewport);
+    return () => window.removeEventListener("resize", syncViewport);
+  }, []);
+
   const totalStrokeCount = useMemo(() => countInkStrokes(inkDoc), [inkDoc]);
   const currentPageStrokeCount = (inkDoc[currentPage] ?? []).length;
+
+  useEffect(() => {
+    onInkDocChange?.(inkDoc, totalStrokeCount);
+  }, [inkDoc, onInkDocChange, totalStrokeCount]);
+
   const chromePinned =
     !isFullscreen ||
     drawActive ||
     searchOpen ||
     zoomMenuOpen ||
-    layoutMenuOpen ||
-    downloadMenuOpen ||
+    secondaryMenuOpen ||
+    docPropsOpen ||
     status !== "ready";
 
   // Keep latest mutable ref in sync for throttled 15s autosave & unmount flush.
@@ -359,14 +413,15 @@ export function PdfReader({
     };
   }, [fileId, status]);
 
-  // Track viewport container width and toolbar height so overlay chrome causes zero layout shift.
-  // Measuring on mount ensures containerWidth is already accurate before status becomes "ready".
+  // Track viewport container dimensions and toolbar height so overlay chrome causes zero layout shift.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const measure = () => {
-      const next = Math.max(240, el.clientWidth);
-      setContainerWidth((prev) => (prev === next ? prev : next));
+      const nextW = Math.max(240, el.clientWidth);
+      const nextH = Math.max(240, el.clientHeight);
+      setContainerWidth((prev) => (prev === nextW ? prev : nextW));
+      setContainerHeight((prev) => (prev === nextH ? prev : nextH));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -493,6 +548,9 @@ export function PdfReader({
     setConfirmClearAll(false);
     setToolbarHidden(false);
     setIsLinearized(false);
+    setIsLoadedOffline(false);
+    setRotation(0);
+    setScalePreset("auto");
     dirtyRef.current = false;
 
     setStatus("loading");
@@ -501,9 +559,10 @@ export function PdfReader({
 
     const boot = async () => {
       try {
-        const [{ session, storageKind }, pdfjsLib] = await Promise.all([
+        const [{ session, storageKind }, pdfjsLib, localSavedBytes] = await Promise.all([
           loadPdfSession(fileId),
           import("pdfjs-dist"),
+          offlineBytes ? Promise.resolve(offlineBytes) : readOfflinePdfBytes(fileId),
         ]);
         if (cancelled) return;
 
@@ -513,119 +572,140 @@ export function PdfReader({
 
         pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 
-        setLoadingPhase("checksum");
-        setLoadingStage(
-          md5Checksum
-            ? `Verifying MD5 checksum (${md5Checksum.slice(0, 8)})…`
-            : "Verifying MD5 checksum…",
-        );
+        let doc: PDFDocumentProxy;
 
-        let chunkPhaseStarted = false;
-        const earlyStreamTimer = window.setTimeout(() => {
-          if (cancelled || docReady || chunkPhaseStarted) return;
-          setLoadingPhase("chunks");
-          setLoadingStage("Streaming chunks…");
-        }, 120);
-
-        let rejectChunkLoad: ((err: unknown) => void) | null = null;
-        const chunkFailurePromise = new Promise<never>((_resolve, reject) => {
-          rejectChunkLoad = reject;
-        });
-        // Prevent unhandled rejection if boot completes before any late chunk error.
-        chunkFailurePromise.catch(() => {});
-
-        chunkSession = await openChunkedPdfSession({
-          url: inlineSrc,
-          fileId,
-          md5Checksum,
-          knownTotalBytes: fileSizeBytes,
-          signal: abortController.signal,
-          onProgress: (snap) => {
-            if (cancelled) return;
-            onCacheSourceChange?.(snap.cacheSource, snap.edgeColo);
-            if (docReady) return;
-            chunkPhaseStarted = true;
-            window.clearTimeout(earlyStreamTimer);
-            const pct =
-              snap.totalBytes <= DEFAULT_PDF_CHUNK_SIZE * 2
-                ? Math.min(96, Math.max(18, Math.round((snap.bytesLoaded / snap.totalBytes) * 100)))
-                : Math.min(88, 16 + snap.chunksLoaded * 18);
-
-            if (snap.chunksLoaded === 1 && snap.bytesLoaded >= snap.totalBytes) {
-              setLoadingPhase("rendering");
-              setLoadingStage("Rendering…");
-            } else if (snap.chunksLoaded <= 2) {
-              setLoadingPhase("chunks");
-              setLoadingStage(`Streaming bytes · ${pct}%`);
-            } else {
-              setLoadingPhase("rendering");
-              setLoadingStage("Rendering…");
-            }
-          },
-          onError: (err) => {
-            window.clearTimeout(earlyStreamTimer);
-            if (cancelled) return;
-            if (!docReady) {
-              rejectChunkLoad?.(err);
-            } else {
-              console.warn("Background PDF byte-range fetch failed:", err);
-            }
-          },
-        });
-        window.clearTimeout(earlyStreamTimer);
-        if (cancelled) {
-          chunkSession.abort();
-          return;
-        }
-        chunkSessionRef.current = chunkSession;
-        lastModePageRef.current = 1;
-        setIsEdgeCached(chunkSession.isEdgeCached);
-        setIsLinearized(chunkSession.isLinearized);
-        onCacheSourceChange?.(chunkSession.cacheSource, chunkSession.edgeColo);
-
-        if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
+        if (localSavedBytes && localSavedBytes.byteLength > 0) {
+          // Instant zero-network load from offline-pdfs-v1 (or caller-provided bytes).
           setLoadingPhase("rendering");
-          setLoadingStage("Rendering…");
-        }
+          setLoadingStage("Opening offline copy…");
+          setIsLoadedOffline(true);
+          setIsEdgeCached(true);
+          onCacheSourceChange?.("browser", null);
 
-        const rangeTransport = buildPdfDataRangeTransport(
-          pdfjsLib.PDFDataRangeTransport,
-          chunkSession,
-          title,
-        );
+          const loadingTask = pdfjsLib.getDocument({
+            data: localSavedBytes.slice(),
+            cMapUrl: "/pdfjs/cmaps/",
+            cMapPacked: true,
+            standardFontDataUrl: "/pdfjs/standard_fonts/",
+            wasmUrl: "/pdfjs/wasm/",
+          });
+          activeTask = loadingTask;
+          doc = await loadingTask.promise;
+          if (cancelled) {
+            await loadingTask.destroy();
+            return;
+          }
+        } else {
+          setLoadingPhase("checksum");
+          setLoadingStage(
+            md5Checksum
+              ? `Verifying MD5 checksum (${md5Checksum.slice(0, 8)})…`
+              : "Verifying MD5 checksum…",
+          );
 
-        const loadingTask = pdfjsLib.getDocument({
-          range: rangeTransport,
-          cMapUrl: "/pdfjs/cmaps/",
-          cMapPacked: true,
-          standardFontDataUrl: "/pdfjs/standard_fonts/",
-          wasmUrl: "/pdfjs/wasm/",
-          withCredentials: false,
-          // Keep PDF.js request size aligned to the tight jump size so
-          // random seeks stay small while cover/sequential reads expand dynamically.
-          rangeChunkSize: chunkSession.rangeChunkSize,
-          disableAutoFetch: true,
-          disableStream: true,
-          disableRange: false,
-        });
-        activeTask = loadingTask;
+          let chunkPhaseStarted = false;
+          const earlyStreamTimer = window.setTimeout(() => {
+            if (cancelled || docReady || chunkPhaseStarted) return;
+            setLoadingPhase("chunks");
+            setLoadingStage("Streaming chunks…");
+          }, 120);
 
-        const doc = await Promise.race([loadingTask.promise, chunkFailurePromise]);
-        if (cancelled) {
-          await loadingTask.destroy();
-          return;
+          let rejectChunkLoad: ((err: unknown) => void) | null = null;
+          const chunkFailurePromise = new Promise<never>((_resolve, reject) => {
+            rejectChunkLoad = reject;
+          });
+          // Prevent unhandled rejection if boot completes before any late chunk error.
+          chunkFailurePromise.catch(() => {});
+
+          chunkSession = await openChunkedPdfSession({
+            url: inlineSrc,
+            fileId,
+            md5Checksum,
+            knownTotalBytes: fileSizeBytes,
+            signal: abortController.signal,
+            onProgress: (snap) => {
+              if (cancelled) return;
+              onCacheSourceChange?.(snap.cacheSource, snap.edgeColo);
+              if (docReady) return;
+              chunkPhaseStarted = true;
+              window.clearTimeout(earlyStreamTimer);
+              const pct =
+                snap.totalBytes <= DEFAULT_PDF_CHUNK_SIZE * 2
+                  ? Math.min(96, Math.max(18, Math.round((snap.bytesLoaded / snap.totalBytes) * 100)))
+                  : Math.min(88, 16 + snap.chunksLoaded * 18);
+
+              if (snap.chunksLoaded === 1 && snap.bytesLoaded >= snap.totalBytes) {
+                setLoadingPhase("rendering");
+                setLoadingStage("Rendering…");
+              } else if (snap.chunksLoaded <= 2) {
+                setLoadingPhase("chunks");
+                setLoadingStage(`Streaming bytes · ${pct}%`);
+              } else {
+                setLoadingPhase("rendering");
+                setLoadingStage("Rendering…");
+              }
+            },
+            onError: (err) => {
+              window.clearTimeout(earlyStreamTimer);
+              if (cancelled) return;
+              if (!docReady) {
+                rejectChunkLoad?.(err);
+              } else {
+                console.warn("Background PDF byte-range fetch failed:", err);
+              }
+            },
+          });
+          window.clearTimeout(earlyStreamTimer);
+          if (cancelled) {
+            chunkSession.abort();
+            return;
+          }
+          chunkSessionRef.current = chunkSession;
+          lastModePageRef.current = 1;
+          setIsEdgeCached(chunkSession.isEdgeCached);
+          setIsLinearized(chunkSession.isLinearized);
+          onCacheSourceChange?.(chunkSession.cacheSource, chunkSession.edgeColo);
+
+          if (chunkSession.totalBytes <= chunkSession.profile.coverChunkBytes) {
+            setLoadingPhase("rendering");
+            setLoadingStage("Rendering…");
+          }
+
+          const rangeTransport = buildPdfDataRangeTransport(
+            pdfjsLib.PDFDataRangeTransport,
+            chunkSession,
+            title,
+          );
+
+          const loadingTask = pdfjsLib.getDocument({
+            range: rangeTransport,
+            cMapUrl: "/pdfjs/cmaps/",
+            cMapPacked: true,
+            standardFontDataUrl: "/pdfjs/standard_fonts/",
+            wasmUrl: "/pdfjs/wasm/",
+            withCredentials: false,
+            rangeChunkSize: chunkSession.rangeChunkSize,
+            disableAutoFetch: true,
+            disableStream: true,
+            disableRange: false,
+          });
+          activeTask = loadingTask;
+
+          doc = await Promise.race([loadingTask.promise, chunkFailurePromise]);
+          if (cancelled) {
+            await loadingTask.destroy();
+            return;
+          }
         }
 
         docReady = true;
-        // Mount PdfPage immediately so Page 1 renders its fast 0.5x cover pass
-        // with the Lambda ghost overlay while HiDPI upgrades in the background.
         setPdf(doc);
         setNumPages(doc.numPages);
         setStatus("ready");
 
         if (session && hasRestorableSession(session)) {
           const targetPage = clampPageNumber(session.page, doc.numPages);
-          if (targetPage > 2) {
+          if (targetPage > 2 && chunkSession) {
             chunkSession.setNavigationMode("jump", targetPage);
             lastModePageRef.current = targetPage;
           }
@@ -688,7 +768,7 @@ export function PdfReader({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId, fileSizeBytes, inlineSrc, md5Checksum, retryCount]);
+  }, [fileId, fileSizeBytes, inlineSrc, md5Checksum, offlineBytes, retryCount]);
 
   // Once pages mount after restore, jump instantly to the restored page.
   useEffect(() => {
@@ -786,7 +866,9 @@ export function PdfReader({
         }
       }
 
-      if (pageTurnLockRef.current) return;
+      if (pageTurnLockRef.current || performance.now() < suppressScrollPageSyncUntilRef.current) {
+        return;
+      }
 
       const cRect = container.getBoundingClientRect();
       const targetPos = isHorizontal
@@ -823,7 +905,7 @@ export function PdfReader({
       container.removeEventListener("scroll", handleScroll);
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
     };
-  }, [cancelPendingTapReveal, chromePinned, layoutPrefs.scrollMode, numPages, status, zoom]);
+  }, [cancelPendingTapReveal, chromePinned, layoutPrefs.scrollMode, numPages, status]);
 
   // Clean up any pending tap-reveal timer on unmount.
   useEffect(() => {
@@ -841,18 +923,19 @@ export function PdfReader({
 
   // Close open popovers on outside click / Escape.
   useEffect(() => {
-    if (!zoomMenuOpen && !layoutMenuOpen && !downloadMenuOpen) return;
+    if (!zoomMenuOpen && !secondaryMenuOpen && !docPropsOpen) return;
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (zoomMenuOpen && !zoomMenuRef.current?.contains(target)) setZoomMenuOpen(false);
-      if (layoutMenuOpen && !layoutMenuRef.current?.contains(target)) setLayoutMenuOpen(false);
-      if (downloadMenuOpen && !downloadMenuRef.current?.contains(target)) setDownloadMenuOpen(false);
+      if (secondaryMenuOpen && !secondaryMenuRef.current?.contains(target)) {
+        setSecondaryMenuOpen(false);
+      }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setZoomMenuOpen(false);
-        setLayoutMenuOpen(false);
-        setDownloadMenuOpen(false);
+        setSecondaryMenuOpen(false);
+        setDocPropsOpen(false);
       }
     };
     window.addEventListener("pointerdown", handlePointerDown);
@@ -861,7 +944,7 @@ export function PdfReader({
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKey);
     };
-  }, [downloadMenuOpen, layoutMenuOpen, zoomMenuOpen]);
+  }, [docPropsOpen, secondaryMenuOpen, zoomMenuOpen]);
 
   const jumpToPage = useCallback(
     (target: number, instant = false) => {
@@ -1048,24 +1131,48 @@ export function PdfReader({
     });
   }, []);
 
-  const handleFitWidth = useCallback(() => {
-    const fit = computeFitWidthZoom(containerWidth, basePageWidth, containerWidth <= 560 ? 20 : 36);
-    zoomTo(fit, false, true);
-    setZoomMenuOpen(false);
-  }, [basePageWidth, containerWidth, zoomTo]);
+  const applyScalePreset = useCallback(
+    (preset: Exclude<PdfScalePreset, "custom">) => {
+      const isRotated = rotation === 90 || rotation === 270;
+      const refPageEl = pageElementsRef.current.get(currentPageRef.current);
+      const naturalW = basePageWidth;
+      const naturalH =
+        refPageEl && refPageEl.offsetWidth > 0 && refPageEl.offsetHeight > 0
+          ? (refPageEl.offsetHeight / refPageEl.offsetWidth) * basePageWidth
+          : isRotated
+            ? basePageWidth / Math.SQRT2
+            : basePageWidth * Math.SQRT2;
+      const spreadFactor =
+        layoutPrefs.scrollMode === "vertical" && layoutPrefs.spreadMode !== "single" ? 2 : 1;
+      const targetScale = computeScaleForPreset({
+        preset,
+        containerWidth,
+        containerHeight,
+        basePageWidth: naturalW,
+        basePageHeight: naturalH,
+        horizontalPadding: containerWidth <= 560 ? 20 : 40,
+        verticalPadding: 28,
+        spreadFactor,
+      });
+      setScalePreset(preset);
+      zoomTo(targetScale, false, true);
+      setZoomMenuOpen(false);
+    },
+    [
+      basePageWidth,
+      containerHeight,
+      containerWidth,
+      layoutPrefs.scrollMode,
+      layoutPrefs.spreadMode,
+      rotation,
+      zoomTo,
+    ],
+  );
 
-  // Download with annotations via lazy-loaded pdf-lib
-  const handleDownloadAnnotated = useCallback(async () => {
-    setDownloadMenuOpen(false);
-    setExportingAnnotated(true);
-    try {
-      await exportAnnotatedPdf(inlineSrc, inkDoc, title);
-    } catch (err) {
-      console.error("Annotated PDF export failed:", err);
-    } finally {
-      setExportingAnnotated(false);
-    }
-  }, [inlineSrc, inkDoc, title]);
+  const handleRotate = useCallback((delta: 90 | -90) => {
+    setRotation((prev) => stepPdfRotation(prev, delta));
+    suppressScrollPageSyncUntilRef.current = performance.now() + 260;
+  }, []);
 
   const scrollToMatch = useCallback(
     (match: PdfSearchHighlightBox) => {
@@ -1332,6 +1439,7 @@ export function PdfReader({
       baseWidth={basePageWidth}
       zoom={zoom}
       settledZoom={settledZoom}
+      rotation={rotation}
       scrollRoot={scrollRef.current}
       renderQueue={renderQueue}
       inverted={inverted}
@@ -1385,9 +1493,23 @@ export function PdfReader({
         ref={chromeRef}
         className={`pdf-chrome-wrap${toolbarHidden && !chromePinned ? " is-hidden" : ""}`}
       >
-        <div className="pdf-reader-toolbar" data-tour="watch-toolbar">
-          {/* Left: Page navigation */}
+        <div className="pdf-reader-toolbar pdf-fx-toolbar" data-tour="watch-toolbar">
+          {/* Left: Sidebar toggle (desktop + fullscreen only) & Page navigation */}
           <div className="pdf-toolbar-group pdf-toolbar-nav" aria-label="Page navigation">
+            {sidebarAllowed && (
+              <button
+                type="button"
+                className={`pdf-tb-btn${sidebarOpen ? " is-active" : ""}`}
+                onClick={() => setSidebarOpen((open) => !open)}
+                disabled={status !== "ready"}
+                aria-pressed={sidebarOpen}
+                aria-label={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
+                title={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
+                data-testid="pdf-sidebar-toggle"
+              >
+                <PanelLeft size={15} />
+              </button>
+            )}
             <button
               type="button"
               className="pdf-tb-btn"
@@ -1396,7 +1518,17 @@ export function PdfReader({
               aria-label="Previous page"
               title="Previous page"
             >
-              <ChevronLeft size={16} />
+              <ChevronUp size={16} />
+            </button>
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              onClick={() => jumpToPage(currentPage + 1)}
+              disabled={status !== "ready" || currentPage >= numPages || isPageTurning}
+              aria-label="Next page"
+              title="Next page"
+            >
+              <ChevronDown size={16} />
             </button>
             <form className="pdf-page-jump" onSubmit={handlePageSubmit}>
               <input
@@ -1409,21 +1541,11 @@ export function PdfReader({
                 onBlur={handlePageSubmit}
                 aria-label="Current page"
               />
-              <span className="pdf-page-total">/ {numPages || "–"}</span>
+              <span className="pdf-page-total">of {numPages || "–"}</span>
             </form>
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => jumpToPage(currentPage + 1)}
-              disabled={status !== "ready" || currentPage >= numPages || isPageTurning}
-              aria-label="Next page"
-              title="Next page"
-            >
-              <ChevronRight size={16} />
-            </button>
           </div>
 
-          {/* Interactive title preview (stays live during loading so workspace feels responsive) */}
+          {/* Subtle document title (desktop only) */}
           <span
             className="pdf-toolbar-title"
             data-testid="pdf-toolbar-title"
@@ -1432,47 +1554,79 @@ export function PdfReader({
             {title}
           </span>
 
-          {/* Center: Precision zoom controls */}
+          {/* Center: Firefox PDF.js zoom group (-, +, scale select dropdown) */}
           <div className="pdf-toolbar-group pdf-toolbar-zoom" ref={zoomMenuRef} aria-label="Zoom controls">
             <button
               type="button"
               className="pdf-tb-btn"
-              onClick={zoomOut}
+              onClick={() => {
+                setScalePreset("custom");
+                zoomOut();
+              }}
               disabled={status !== "ready" || zoom <= PDF_ZOOM_LEVELS[0]}
               aria-label="Zoom out"
               title="Zoom out (Ctrl + -)"
             >
               <ZoomOut size={15} />
             </button>
-            <button
-              type="button"
-              className={`pdf-zoom-trigger${zoomMenuOpen ? " is-active" : ""}`}
-              onClick={() => {
-                setZoomMenuOpen((o) => !o);
-                setLayoutMenuOpen(false);
-                setDownloadMenuOpen(false);
-              }}
-              disabled={status !== "ready"}
-              aria-expanded={zoomMenuOpen}
-              aria-haspopup="menu"
-              title="Choose zoom level"
-            >
-              <span>{formatZoomPercent(zoom)}</span>
-              <ChevronDown size={13} />
-            </button>
+            <span className="pdf-fx-zoom-sep" aria-hidden="true" />
             <button
               type="button"
               className="pdf-tb-btn"
-              onClick={zoomIn}
+              onClick={() => {
+                setScalePreset("custom");
+                zoomIn();
+              }}
               disabled={status !== "ready" || zoom >= PDF_ZOOM_LEVELS[PDF_ZOOM_LEVELS.length - 1]!}
               aria-label="Zoom in"
               title="Zoom in (Ctrl + +)"
             >
               <ZoomIn size={15} />
             </button>
+            <button
+              type="button"
+              className={`pdf-zoom-trigger pdf-fx-scale-select${zoomMenuOpen ? " is-active" : ""}`}
+              onClick={() => {
+                setZoomMenuOpen((o) => !o);
+                setSecondaryMenuOpen(false);
+              }}
+              disabled={status !== "ready"}
+              aria-expanded={zoomMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Zoom level"
+              title="Choose zoom level"
+            >
+              <span>
+                {scalePreset === "auto" && Math.abs(zoom - 1) < 0.02
+                  ? "Auto"
+                  : formatZoomPercent(zoom)}
+              </span>
+              <ChevronDown size={13} />
+            </button>
 
             {zoomMenuOpen && (
-              <div className="pdf-zoom-popover" role="menu" aria-label="Zoom presets">
+              <div className="pdf-zoom-popover pdf-fx-popover" role="menu" aria-label="Zoom presets">
+                <div className="pdf-fx-preset-list">
+                  {(
+                    [
+                      { id: "auto", label: "Automatic Zoom" },
+                      { id: "page-actual", label: "Actual Size" },
+                      { id: "page-fit", label: "Page Fit" },
+                      { id: "page-width", label: "Page Width" },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      className={`pdf-fx-menu-row${scalePreset === item.id ? " is-selected" : ""}`}
+                      onClick={() => applyScalePreset(item.id)}
+                    >
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="pdf-fx-menu-divider" role="separator" />
                 <div className="pdf-zoom-slider-row">
                   <input
                     type="range"
@@ -1480,18 +1634,18 @@ export function PdfReader({
                     max={400}
                     step={5}
                     value={Math.round(zoom * 100)}
-                    onChange={(e) => zoomTo(Number(e.target.value) / 100, false, false)}
+                    onChange={(e) => {
+                      setScalePreset("custom");
+                      zoomTo(Number(e.target.value) / 100, false, false);
+                    }}
                     aria-label="Fine zoom slider"
                     className="pdf-zoom-slider"
                   />
                   <span className="pdf-zoom-slider-val">{formatZoomPercent(zoom)}</span>
                 </div>
-                <button type="button" className="pdf-zoom-fit-btn" onClick={handleFitWidth}>
-                  <Scan size={13} /> Fit width
-                </button>
                 <div className="pdf-zoom-preset-grid">
                   {PDF_ZOOM_LEVELS.map((level) => {
-                    const selected = Math.abs(zoom - level) < 0.01;
+                    const selected = scalePreset === "custom" && Math.abs(zoom - level) < 0.01;
                     return (
                       <button
                         key={level}
@@ -1499,6 +1653,7 @@ export function PdfReader({
                         role="menuitem"
                         className={`pdf-zoom-preset${selected ? " is-selected" : ""}`}
                         onClick={() => {
+                          setScalePreset("custom");
                           zoomTo(level, false, true);
                           setZoomMenuOpen(false);
                         }}
@@ -1512,7 +1667,7 @@ export function PdfReader({
             )}
           </div>
 
-          {/* Right: Search, Layout/Spreads, Draw, Dark, Fullscreen, Download, Bookmark, Share */}
+          {/* Right: Essential controls + collapsed secondary tools menu (>>) */}
           <div className="pdf-toolbar-group pdf-toolbar-actions">
             <button
               type="button"
@@ -1527,76 +1682,10 @@ export function PdfReader({
               disabled={status !== "ready"}
               aria-pressed={searchOpen}
               aria-label="Search text in PDF"
-              title="Search in PDF (Ctrl+F)"
+              title="Find in document (Ctrl+F)"
             >
               <Search size={15} />
             </button>
-
-            <div className="pdf-menu-anchor" ref={layoutMenuRef}>
-              <button
-                type="button"
-                className={`pdf-tb-btn${layoutMenuOpen ? " is-active" : ""}`}
-                onClick={() => {
-                  setLayoutMenuOpen((o) => !o);
-                  setZoomMenuOpen(false);
-                  setDownloadMenuOpen(false);
-                }}
-                disabled={status !== "ready"}
-                aria-expanded={layoutMenuOpen}
-                aria-haspopup="menu"
-                aria-label="Page stacking and scroll options"
-                title="Page stacking & scroll mode"
-              >
-                <LayoutGrid size={15} />
-              </button>
-              {layoutMenuOpen && (
-                <div className="pdf-layout-popover" role="menu" aria-label="Page layout options">
-                  <div className="pdf-popover-section">
-                    <span className="pdf-popover-label">Scrolling</span>
-                    <div className="pdf-segmented">
-                      {(
-                        [
-                          { id: "vertical", label: "Vertical" },
-                          { id: "horizontal", label: "Horizontal" },
-                          { id: "wrapped", label: "Wrapped" },
-                        ] as { id: PdfScrollMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={layoutPrefs.scrollMode === opt.id ? "is-selected" : undefined}
-                          onClick={() => updateLayoutPrefs({ scrollMode: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="pdf-popover-section">
-                    <span className="pdf-popover-label">Page stacking</span>
-                    <div className="pdf-segmented">
-                      {(
-                        [
-                          { id: "single", label: "Single" },
-                          { id: "odd", label: "Odd spreads" },
-                          { id: "even", label: "Even spreads" },
-                        ] as { id: PdfSpreadMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={layoutPrefs.scrollMode !== "vertical"}
-                          className={layoutPrefs.spreadMode === opt.id ? "is-selected" : undefined}
-                          onClick={() => updateLayoutPrefs({ spreadMode: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
 
             <button
               type="button"
@@ -1634,85 +1723,171 @@ export function PdfReader({
               {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
             </button>
 
-            <div className="pdf-menu-anchor" ref={downloadMenuRef}>
-              {totalStrokeCount > 0 ? (
-                <button
-                  type="button"
-                  className={`pdf-tb-btn${downloadMenuOpen ? " is-active" : ""}`}
-                  onClick={() => {
-                    setDownloadMenuOpen((o) => !o);
-                    setZoomMenuOpen(false);
-                    setLayoutMenuOpen(false);
-                  }}
-                  disabled={exportingAnnotated}
-                  aria-expanded={downloadMenuOpen}
-                  aria-haspopup="menu"
-                  aria-label={labels.download}
-                  title={exportingAnnotated ? "Exporting PDF…" : "Download options"}
-                >
-                  <Download size={15} />
-                </button>
-              ) : (
-                <a
-                  className="pdf-tb-btn"
-                  href={downloadSrc}
-                  download={title}
-                  aria-label={labels.download}
-                  title={labels.download}
-                >
-                  <Download size={15} />
-                </a>
-              )}
+            {/* Collapsed Firefox PDF.js Secondary Tools Menu (>>) */}
+            <div className="pdf-menu-anchor" ref={secondaryMenuRef}>
+              <button
+                type="button"
+                className={`pdf-tb-btn${secondaryMenuOpen ? " is-active" : ""}`}
+                onClick={() => {
+                  setSecondaryMenuOpen((o) => !o);
+                  setZoomMenuOpen(false);
+                }}
+                disabled={status !== "ready"}
+                aria-expanded={secondaryMenuOpen}
+                aria-haspopup="menu"
+                aria-label="More tools"
+                title="Tools"
+                data-testid="pdf-secondary-tools-btn"
+              >
+                <ChevronsRight size={16} />
+              </button>
 
-              {downloadMenuOpen && (
-                <div className="pdf-download-popover" role="menu" aria-label="Download choices">
-                  <a
-                    role="menuitem"
-                    className="pdf-download-option"
-                    href={downloadSrc}
-                    download={title}
-                    onClick={() => setDownloadMenuOpen(false)}
-                  >
-                    <FileText size={15} />
-                    <span>
-                      <strong>Download original</strong>
-                      <small>Clean copy without marks</small>
-                    </span>
-                  </a>
+              {secondaryMenuOpen && (
+                <div
+                  className="pdf-layout-popover pdf-fx-secondary-popover"
+                  role="menu"
+                  aria-label="More PDF tools"
+                  data-testid="pdf-secondary-tools-menu"
+                >
                   <button
                     type="button"
                     role="menuitem"
-                    className="pdf-download-option"
-                    onClick={() => void handleDownloadAnnotated()}
-                    disabled={exportingAnnotated}
+                    className="pdf-fx-menu-row"
+                    disabled={currentPage <= 1}
+                    onClick={() => {
+                      jumpToPage(1);
+                      setSecondaryMenuOpen(false);
+                    }}
                   >
-                    <FileCheck2 size={15} />
-                    <span>
-                      <strong>{exportingAnnotated ? "Preparing PDF…" : "Download with annotations"}</strong>
-                      <small>{totalStrokeCount} stroke{totalStrokeCount === 1 ? "" : "s"} embedded</small>
-                    </span>
+                    <ChevronsLeft size={14} />
+                    <span>Go to First Page</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pdf-fx-menu-row"
+                    disabled={currentPage >= numPages}
+                    onClick={() => {
+                      jumpToPage(numPages);
+                      setSecondaryMenuOpen(false);
+                    }}
+                  >
+                    <ChevronsRight size={14} />
+                    <span>Go to Last Page</span>
+                  </button>
+
+                  <div className="pdf-fx-menu-divider" role="separator" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pdf-fx-menu-row"
+                    onClick={() => handleRotate(90)}
+                  >
+                    <RotateCw size={14} />
+                    <span>Rotate Clockwise</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pdf-fx-menu-row"
+                    onClick={() => handleRotate(-90)}
+                  >
+                    <RotateCcw size={14} />
+                    <span>Rotate Counterclockwise</span>
+                  </button>
+
+                  <div className="pdf-fx-menu-divider" role="separator" />
+
+                  <div className="pdf-popover-section">
+                    <span className="pdf-popover-label">Cursor tool</span>
+                    <div className="pdf-segmented pdf-segmented-2">
+                      <button
+                        type="button"
+                        className={cursorMode === "select" ? "is-selected" : undefined}
+                        onClick={() => {
+                          setCursorMode("select");
+                          setSecondaryMenuOpen(false);
+                        }}
+                      >
+                        <MousePointer2 size={12} /> Select
+                      </button>
+                      <button
+                        type="button"
+                        className={cursorMode === "hand" ? "is-selected" : undefined}
+                        onClick={() => {
+                          setCursorMode("hand");
+                          setDrawActive(false);
+                          setSecondaryMenuOpen(false);
+                        }}
+                      >
+                        <Hand size={12} /> Hand
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pdf-popover-section">
+                    <span className="pdf-popover-label">Scrolling</span>
+                    <div className="pdf-segmented">
+                      {(
+                        [
+                          { id: "vertical", label: "Vertical" },
+                          { id: "horizontal", label: "Horizontal" },
+                          { id: "wrapped", label: "Wrapped" },
+                        ] as { id: PdfScrollMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={layoutPrefs.scrollMode === opt.id ? "is-selected" : undefined}
+                          onClick={() => updateLayoutPrefs({ scrollMode: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pdf-popover-section">
+                    <span className="pdf-popover-label">Page spreads</span>
+                    <div className="pdf-segmented">
+                      {(
+                        [
+                          { id: "single", label: "Single" },
+                          { id: "odd", label: "Odd" },
+                          { id: "even", label: "Even" },
+                        ] as { id: PdfSpreadMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={layoutPrefs.scrollMode !== "vertical"}
+                          className={layoutPrefs.spreadMode === opt.id ? "is-selected" : undefined}
+                          onClick={() => updateLayoutPrefs({ spreadMode: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pdf-fx-menu-divider" role="separator" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pdf-fx-menu-row"
+                    onClick={() => {
+                      setSecondaryMenuOpen(false);
+                      setDocPropsOpen(true);
+                    }}
+                  >
+                    <Info size={14} />
+                    <span>Document Properties…</span>
                   </button>
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              className={`pdf-tb-btn${bookmarked ? " is-active" : ""}`}
-              onClick={onOpenBookmarks}
-              aria-label={bookmarked ? "Saved in bookmarks" : "Save to bookmarks"}
-              title={bookmarked ? "Saved in bookmarks" : "Save to bookmarks"}
-            >
-              <Bookmark size={15} fill={bookmarked ? "currentColor" : "none"} />
-            </button>
-
-            <ShareWidget
-              compact
-              url={shareUrl}
-              title={title}
-              onShare={onShare}
-              onOpenChange={onShareOpenChange}
-            />
           </div>
         </div>
 
@@ -2056,12 +2231,41 @@ export function PdfReader({
         </div>
       )}
 
+      {/* Body row: optional fullscreen desktop thumbnail sidebar + scrollable viewport */}
+      <div className={`pdf-body-layout${sidebarAllowed && sidebarOpen && status === "ready" ? " has-sidebar" : ""}`}>
+        {sidebarAllowed && sidebarOpen && status === "ready" && pdf && (
+          <PdfThumbnailSidebar
+            pdf={pdf}
+            numPages={numPages}
+            currentPage={currentPage}
+            rotation={rotation}
+            inverted={inverted}
+            onSelectPage={(pageNum) => jumpToPage(pageNum, false)}
+          />
+        )}
+
       {/* Viewport */}
       <div
         ref={scrollRef}
-        className={`pdf-reader-viewport${isZooming ? " is-zooming" : ""}${drawActive ? " is-drawing" : ""}${layoutPrefs.scrollMode === "horizontal" ? " is-horizontal" : ""}`}
+        className={`pdf-reader-viewport${isZooming ? " is-zooming" : ""}${drawActive ? " is-drawing" : ""}${cursorMode === "hand" && !drawActive ? " is-hand-tool" : ""}${layoutPrefs.scrollMode === "horizontal" ? " is-horizontal" : ""}`}
         onPointerDown={(e) => {
           activePointersRef.current.add(e.pointerId);
+          // Hand pan tool: drag to pan smoothly in any direction.
+          if (cursorMode === "hand" && !drawActive && e.button === 0 && activePointersRef.current.size === 1) {
+            const container = scrollRef.current;
+            if (container) {
+              handDragRef.current = {
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                startScrollLeft: container.scrollLeft,
+                startScrollTop: container.scrollTop,
+              };
+              container.setPointerCapture(e.pointerId);
+              container.classList.add("is-hand-dragging");
+            }
+            return;
+          }
           // Multi-touch or non-primary button cancels tap tracking.
           if (activePointersRef.current.size > 1 || e.button !== 0 || drawActive) {
             tapStateRef.current = null;
@@ -2085,6 +2289,15 @@ export function PdfReader({
           };
         }}
         onPointerMove={(e) => {
+          const drag = handDragRef.current;
+          if (drag && drag.pointerId === e.pointerId) {
+            const container = scrollRef.current;
+            if (container) {
+              container.scrollLeft = drag.startScrollLeft - (e.clientX - drag.startX);
+              container.scrollTop = drag.startScrollTop - (e.clientY - drag.startY);
+            }
+            return;
+          }
           const state = tapStateRef.current;
           if (!state || state.pointerId !== e.pointerId || state.cancelled) return;
           if (Math.hypot(e.clientX - state.x, e.clientY - state.y) > 8) {
@@ -2094,12 +2307,21 @@ export function PdfReader({
         }}
         onPointerCancel={(e) => {
           activePointersRef.current.delete(e.pointerId);
+          if (handDragRef.current?.pointerId === e.pointerId) {
+            handDragRef.current = null;
+            scrollRef.current?.classList.remove("is-hand-dragging");
+          }
           if (tapStateRef.current?.pointerId === e.pointerId) {
             tapStateRef.current = null;
           }
         }}
         onPointerUp={(e) => {
           activePointersRef.current.delete(e.pointerId);
+          if (handDragRef.current?.pointerId === e.pointerId) {
+            handDragRef.current = null;
+            scrollRef.current?.classList.remove("is-hand-dragging");
+            return;
+          }
           const state = tapStateRef.current;
           tapStateRef.current = null;
           if (!state || state.pointerId !== e.pointerId || state.cancelled || drawActive) return;
@@ -2224,6 +2446,58 @@ export function PdfReader({
           </div>
         )}
       </div>
+      </div>
+
+      {/* Document Properties modal (from Firefox PDF.js secondary menu) */}
+      {docPropsOpen && (
+        <div
+          className="pdf-doc-props-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Document Properties"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDocPropsOpen(false);
+          }}
+        >
+          <div className="pdf-doc-props-card">
+            <div className="pdf-doc-props-head">
+              <h3>Document Properties</h3>
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={() => setDocPropsOpen(false)}
+                aria-label="Close document properties"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <dl className="pdf-doc-props-grid">
+              <dt>File name</dt>
+              <dd>{title}</dd>
+              <dt>Pages</dt>
+              <dd>{numPages || "–"}</dd>
+              {fileSizeBytes ? (
+                <>
+                  <dt>File size</dt>
+                  <dd>{formatFileSize(fileSizeBytes)}</dd>
+                </>
+              ) : null}
+              <dt>Offline copy</dt>
+              <dd>{isLoadedOffline || isPdfSavedOffline(fileId) ? "Saved offline" : "Not saved"}</dd>
+              <dt>Fast web view</dt>
+              <dd>{isLinearized ? "Yes (linearized)" : isLoadedOffline ? "Full local copy" : "Standard"}</dd>
+              <dt>Rotation</dt>
+              <dd>{rotation}°</dd>
+              {md5Checksum ? (
+                <>
+                  <dt>Checksum</dt>
+                  <dd className="pdf-doc-props-mono">{md5Checksum.slice(0, 16)}…</dd>
+                </>
+              ) : null}
+            </dl>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

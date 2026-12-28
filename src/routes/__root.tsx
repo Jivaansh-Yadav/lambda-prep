@@ -218,6 +218,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "twitter:description", content: "Curated ICSE and ISC resources for clearer understanding." },
       { name: "twitter:image", content: OG_IMAGE },
       { name: "twitter:image:alt", content: "Lambda Prep — ICSE and ISC resources for Classes 9 to 12" },
+      { name: "theme-color", content: "#2563eb" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-title", content: "LambdaPrep" },
     ],
     links: [
       {
@@ -225,6 +229,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       { rel: "sitemap", type: "application/xml", href: "/sitemap.xml" },
       // Preconnect to the font host before the stylesheet request below so the
       // DNS/TLS handshake overlaps with other critical-path work instead of
@@ -332,7 +338,38 @@ function SkipToContent() {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [isOnline, setIsOnline] = useState(true);
+
+  // Register offline-first service worker (caches /offline & PDF.js assets).
+  useEffect(() => {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    const isProdLike = window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    if (!isProdLike) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+      // Ignore SW registration errors on restricted preview iframes.
+    });
+  }, []);
+
+  // Always redirect to /offline whenever there is no internet connection.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncConnectivity = () => {
+      const online = navigator.onLine;
+      setIsOnline(online);
+      if (!online && pathname !== "/offline") {
+        void router.navigate({ to: "/offline", replace: true });
+      }
+    };
+    syncConnectivity();
+    window.addEventListener("online", syncConnectivity);
+    window.addEventListener("offline", syncConnectivity);
+    return () => {
+      window.removeEventListener("online", syncConnectivity);
+      window.removeEventListener("offline", syncConnectivity);
+    };
+  }, [pathname, router]);
 
   // Records the utm tags on the landing URL once per session — the only
   // attribution available for Reddit/Discord/Gmail links, which send no
@@ -366,7 +403,7 @@ function RootComponent() {
             </div>
           </div>
           <Footer />
-          <TimetableAnnouncementModal />
+          {pathname !== "/offline" && isOnline && <TimetableAnnouncementModal />}
         </I18nProvider>
       </ThemeProvider>
     </QueryClientProvider>

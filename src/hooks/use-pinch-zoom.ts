@@ -1,17 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { clampZoom, nextDoubleTapZoom, nextZoomLevel } from "@/lib/pdf-viewer";
+import {
+  capturePageZoomAnchor,
+  computeAnchoredScrollPosition,
+  type PageRectEntry,
+  type PageZoomAnchor,
+} from "@/lib/pdf-zoom-anchor";
 
 interface UsePinchZoomOptions {
   containerRef: RefObject<HTMLElement | null>;
   /** Optional inner content stack to receive GPU-composited FLIP zoom animations. */
   contentRef?: RefObject<HTMLElement | null> | undefined;
+  /** Map of mounted PDF page elements keyed by 1-based page number (used for Firefox PDF.js-exact anchoring). */
+  getPageElements?: (() => Map<number, HTMLElement>) | undefined;
+  /** Current active 1-based page number (fallback anchor when pointer sits in a page gap). */
+  getCurrentPage?: (() => number) | undefined;
   initialZoom?: number | undefined;
-  /** Delay before committing live preview zoom to high-DPI canvas re-render. */
+  /** Delay before committing live preview zoom to high-DPI canvas re-rasterization. */
   settleDelayMs?: number | undefined;
   /** When true, touch pinch & double-tap zoom are paused so drawing feels exact. */
   disabled?: boolean | undefined;
   /** Fired right before a double-tap/double-click toggles zoom so parents can ignore tap UI toggles. */
   onDoubleTapZoom?: (() => void) | undefined;
+  /** Fired right before any zoom commit so scroll listeners can suppress bogus page-number changes. */
+  onBeforeZoomCommit?: (() => void) | undefined;
 }
 
 interface UsePinchZoomResult {
@@ -42,22 +54,20 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * Manages silky-smooth zoom with live GPU-composited FLIP animation and
- * debounced high-DPI canvas re-rasterization (`settledZoom`).
- *
- * Supports:
- * - Trackpad / desktop `Ctrl/Cmd + wheel` anchored to the cursor
- * - Touch two-finger pinch-to-zoom anchored to the gesture midpoint
- * - Double-tap (touch) & double-click (desktop) zoom in/out anchored to the tap point
- * - Discrete preset stepping through `PDF_ZOOM_LEVELS` with GPU FLIP easing
+ * Manages silky-smooth zoom using exact Firefox PDF.js page-relative scroll
+ * anchoring (zero cumulative drift across variable page heights, gaps, spreads,
+ * margins, and flex centering) plus debounced HiDPI canvas re-rasterization.
  */
 export function usePinchZoom({
   containerRef,
   contentRef,
+  getPageElements,
+  getCurrentPage,
   initialZoom = 1,
   settleDelayMs = 170,
   disabled = false,
   onDoubleTapZoom,
+  onBeforeZoomCommit,
 }: UsePinchZoomOptions): UsePinchZoomResult {
   const [zoom, setZoom] = useState(() => clampZoom(initialZoom));
   const [settledZoom, setSettledZoom] = useState(() => clampZoom(initialZoom));
@@ -66,14 +76,24 @@ export function usePinchZoom({
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
+  const getPageElementsRef = useRef(getPageElements);
+  getPageElementsRef.current = getPageElements;
+
+  const getCurrentPageRef = useRef(getCurrentPage);
+  getCurrentPageRef.current = getCurrentPage;
+
   const onDoubleTapZoomRef = useRef(onDoubleTapZoom);
   onDoubleTapZoomRef.current = onDoubleTapZoom;
+
+  const onBeforeZoomCommitRef = useRef(onBeforeZoomCommit);
+  onBeforeZoomCommitRef.current = onBeforeZoomCommit;
 
   const settleTimerRef = useRef<number | null>(null);
   const flipAnimRef = useRef<Animation | null>(null);
   const pendingAnchorRef = useRef<{
-    ratioX: number;
-    ratioY: number;
+    pageAnchor: PageZoomAnchor | null;
+    fallbackRatioX: number;
+    fallbackRatioY: number;
     prevZoom: number;
     nextZoom: number;
     animate: boolean;
@@ -118,22 +138,69 @@ export function usePinchZoom({
     ) => {
       const container = containerRef.current;
       if (!container || prevZoom <= 0 || Math.abs(nextZoom - prevZoom) < 0.0005) return;
-      // Read ALL layout rects BEFORE any DOM/scroll writes to avoid forced synchronous reflow.
-      const rect = container.getBoundingClientRect();
+
+      onBeforeZoomCommitRef.current?.();
+
+      // Read ALL layout rects BEFORE any DOM/scroll writes to avoid forced reflow.
+      const containerRect = container.getBoundingClientRect();
       const content = contentRef?.current;
       const contentRect = animate && content ? content.getBoundingClientRect() : null;
-      const relX = clientX !== undefined ? clientX - rect.left : rect.width * 0.5;
-      const relY = clientY !== undefined ? clientY - rect.top : rect.height * 0.35;
+
+      // Capture exact visible page rect entries (matching Firefox PDF.js `_getVisiblePages`).
+      const pageEntries: PageRectEntry[] = [];
+      const pageMap = getPageElementsRef.current?.();
+      if (pageMap && pageMap.size > 0) {
+        pageMap.forEach((el, pageNumber) => {
+          const rect = el.getBoundingClientRect();
+          // Keep pages within a generous viewport margin so gap snaps stay accurate.
+          if (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            rect.bottom >= containerRect.top - 240 &&
+            rect.top <= containerRect.bottom + 240 &&
+            rect.right >= containerRect.left - 240 &&
+            rect.left <= containerRect.right + 240
+          ) {
+            pageEntries.push({
+              pageNumber,
+              rect: {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+              },
+            });
+          }
+        });
+      }
+
+      const fallbackPage = getCurrentPageRef.current?.();
+      const pageAnchor = capturePageZoomAnchor(
+        {
+          left: containerRect.left,
+          top: containerRect.top,
+          width: containerRect.width,
+          height: containerRect.height,
+        },
+        pageEntries,
+        clientX,
+        clientY,
+        fallbackPage,
+      );
+
+      const relX = clientX !== undefined ? clientX - containerRect.left : containerRect.width * 0.5;
+      const relY = clientY !== undefined ? clientY - containerRect.top : containerRect.height * 0.32;
       const contentX = container.scrollLeft + relX;
       const contentY = container.scrollTop + relY;
       const factor = nextZoom / prevZoom;
 
-      const prevAnchorInContentX = contentRect ? rect.left + relX - contentRect.left : contentX;
-      const prevAnchorInContentY = contentRect ? rect.top + relY - contentRect.top : contentY;
+      const prevAnchorInContentX = contentRect ? containerRect.left + relX - contentRect.left : contentX;
+      const prevAnchorInContentY = contentRect ? containerRect.top + relY - contentRect.top : contentY;
 
       pendingAnchorRef.current = {
-        ratioX: contentX * factor - relX,
-        ratioY: contentY * factor - relY,
+        pageAnchor,
+        fallbackRatioX: contentX * factor - relX,
+        fallbackRatioY: contentY * factor - relY,
         prevZoom,
         nextZoom,
         animate: animate && !prefersReducedMotion(),
@@ -150,8 +217,42 @@ export function usePinchZoom({
     if (!anchor || !container) return;
     pendingAnchorRef.current = null;
 
-    container.scrollLeft = Math.max(0, anchor.ratioX);
-    container.scrollTop = Math.max(0, anchor.ratioY);
+    // Exact Firefox PDF.js re-anchoring: measure the SAME page element after React
+    // updated its width/height, then scroll so (normX, normY) stays pinned in place.
+    const pageMap = getPageElementsRef.current?.();
+    const anchoredEl = anchor.pageAnchor ? pageMap?.get(anchor.pageAnchor.pageNumber) : undefined;
+    if (anchor.pageAnchor && anchoredEl) {
+      const newContainerRect = container.getBoundingClientRect();
+      const newPageRect = anchoredEl.getBoundingClientRect();
+      const { scrollLeft, scrollTop } = computeAnchoredScrollPosition(
+        anchor.pageAnchor,
+        {
+          left: newContainerRect.left,
+          top: newContainerRect.top,
+          width: newContainerRect.width,
+          height: newContainerRect.height,
+        },
+        {
+          left: newPageRect.left,
+          top: newPageRect.top,
+          width: newPageRect.width,
+          height: newPageRect.height,
+        },
+        {
+          scrollLeft: container.scrollLeft,
+          scrollTop: container.scrollTop,
+          scrollWidth: container.scrollWidth,
+          scrollHeight: container.scrollHeight,
+          clientWidth: container.clientWidth,
+          clientHeight: container.clientHeight,
+        },
+      );
+      container.scrollLeft = scrollLeft;
+      container.scrollTop = scrollTop;
+    } else {
+      container.scrollLeft = Math.max(0, anchor.fallbackRatioX);
+      container.scrollTop = Math.max(0, anchor.fallbackRatioY);
+    }
 
     const content = contentRef?.current;
     if (anchor.animate && content && typeof content.animate === "function") {

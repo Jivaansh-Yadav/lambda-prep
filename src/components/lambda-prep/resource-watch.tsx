@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Eye, FileText, Flag, Share2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bookmark, ChevronDown, ChevronUp, Eye, FileText, Flag, Share2 } from 'lucide-react';
 import { useFullscreen } from '@/hooks/use-fullscreen';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 import { useI18n } from '@/lib/i18n';
@@ -7,6 +7,10 @@ import { getGroupLabel, type ResourceItem } from '@/lib/resources-data';
 import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
 import { PdfReader } from '@/components/lambda-prep/pdf-reader';
 import { CacheSourceBadge } from '@/components/lambda-prep/cache-source-badge';
+import { OfflineDownloadButton } from '@/components/lambda-prep/offline-download-button';
+import { ShareWidget } from '@/components/lambda-prep/share-widget';
+import { buildResourceDownloadUrl } from '@/lib/download-url';
+import type { InkDocumentMap } from '@/lib/pdf-viewer';
 import type { PdfCacheSource } from '@/lib/pdf-range-transport';
 import { ResourceRatingControl } from '@/components/lambda-prep/resource-rating';
 import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
@@ -132,14 +136,32 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   const [bookmarked, setBookmarked] = useState(false);
   const [cacheSource, setCacheSource] = useState<PdfCacheSource | null>(null);
   const [edgeColo, setEdgeColo] = useState<string | null>(null);
+  const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
+  const [totalStrokeCount, setTotalStrokeCount] = useState(0);
   const [tourReplay, setTourReplay] = useState(0);
   // Persisted dark-reading toggle: applies soft luminance inversion to the
   // PDF page canvas only (never to the chrome toolbar or user ink strokes).
   const [inverted, toggleInverted] = usePersistedFlag(PDF_INVERT_STORAGE_KEY);
 
+  const inlineUrl = useMemo(
+    () => buildResourceDownloadUrl(active.id, 'inline', active.md5Checksum),
+    [active.id, active.md5Checksum],
+  );
+  const downloadUrl = useMemo(
+    () => buildResourceDownloadUrl(active.id, 'attachment', active.md5Checksum),
+    [active.id, active.md5Checksum],
+  );
+
+  const handleInkDocChange = useCallback((nextDoc: InkDocumentMap, nextCount: number) => {
+    setInkDoc(nextDoc);
+    setTotalStrokeCount(nextCount);
+  }, []);
+
   useEffect(() => {
     setCacheSource(null);
     setEdgeColo(null);
+    setInkDoc({});
+    setTotalStrokeCount(0);
   }, [active.id]);
 
   // Build relative link for local study-storage lists so links remain valid across origins.
@@ -293,14 +315,11 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             onToggleInverted={toggleInverted}
             isFullscreen={isFullscreen}
             onToggleFullscreen={toggleFullscreen}
-            bookmarked={bookmarked}
-            onOpenBookmarks={() => setBookmarksOpen(true)}
-            shareUrl={shareUrl}
-            onShare={handleShare}
             onCacheSourceChange={(src, colo) => {
               setCacheSource(src);
               if (colo !== undefined) setEdgeColo(colo);
             }}
+            onInkDocChange={handleInkDocChange}
             labels={{
               darkModeOn: t('resources.watch.darkModeOn'),
               darkModeOff: t('resources.watch.darkModeOff'),
@@ -339,7 +358,42 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             )}
           </div>
         )}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        {/* Strip 1: Save offline / Download, Bookmark, and Share */}
+        <div
+          className="resource-watch-primary-strip"
+          aria-label="Save, bookmark, and share"
+          data-testid="resource-primary-action-strip"
+        >
+          <OfflineDownloadButton
+            fileId={active.id}
+            title={active.name}
+            inlineUrl={inlineUrl}
+            downloadUrl={downloadUrl}
+            md5Checksum={active.md5Checksum}
+            sizeBytes={sizeBytes}
+            classLabel={getGroupLabel(active.group)}
+            href={studyHref}
+            inkDoc={inkDoc}
+            totalStrokeCount={totalStrokeCount}
+          />
+          <button
+            type="button"
+            onClick={() => setBookmarksOpen(true)}
+            className={`resource-watch-action-btn is-bookmark${bookmarked ? ' is-bookmarked' : ''}`}
+            aria-pressed={bookmarked}
+          >
+            <Bookmark size={14} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
+            <span>{bookmarked ? 'Bookmarked' : 'Bookmark'}</span>
+          </button>
+          <ShareWidget
+            url={shareUrl}
+            title={active.name}
+            onShare={handleShare}
+          />
+        </div>
+
+        {/* Strip 2: Report an issue and Guide */}
+        <div className="resource-watch-utility-strip">
           <div className="flex flex-wrap items-center gap-2" data-tour="watch-actions">
             <button
               type="button"
