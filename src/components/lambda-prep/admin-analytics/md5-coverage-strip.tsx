@@ -49,8 +49,12 @@ export function Md5CoverageStrip({ coverage, className = '' }: Md5CoverageStripP
           }`}
         >
           {isComplete
-            ? 'All files ready for 1-year immutable edge cache'
-            : `${coverage.missingMd5.toLocaleString()} missing — re-crawl to enable immutable cache`}
+            ? `All eligible files ready for 1-year immutable edge cache${
+                coverage.skippedGoogleApps ? ` (${coverage.skippedGoogleApps} Google Docs excluded)` : ''
+              }`
+            : `${coverage.missingMd5.toLocaleString()} missing — re-crawl to enable immutable cache${
+                coverage.skippedGoogleApps ? ` (${coverage.skippedGoogleApps} Google Docs excluded)` : ''
+              }`}
         </span>
       </div>
 

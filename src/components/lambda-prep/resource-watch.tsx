@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, ChevronDown, ChevronUp, Eye, FileText, Flag, Share2 } from 'lucide-react';
+import { Bookmark, ChevronDown, ChevronUp, Eye, FileText, Flag, Image as ImageIcon, Share2 } from 'lucide-react';
 import { useFullscreen } from '@/hooks/use-fullscreen';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 import { useI18n } from '@/lib/i18n';
-import { getGroupLabel, type ResourceItem } from '@/lib/resources-data';
+import { getFileKind, getGroupLabel, type ResourceItem } from '@/lib/resources-data';
 import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
 import { PdfReader } from '@/components/lambda-prep/pdf-reader';
+import { ImageReader } from '@/components/lambda-prep/image-reader';
 import { CacheSourceBadge } from '@/components/lambda-prep/cache-source-badge';
 import { OfflineDownloadButton } from '@/components/lambda-prep/offline-download-button';
 import { ShareWidget } from '@/components/lambda-prep/share-widget';
@@ -81,7 +82,9 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
                 aria-current={isActive ? 'true' : undefined}
                 onClick={() => onSelect(item)}
               >
-                <span className="content-side-thumb"><FileText size={16} /></span>
+                <span className="content-side-thumb">
+                  {getFileKind(item.name) === 'image' || item.mimeType?.startsWith('image/') ? <ImageIcon size={16} /> : <FileText size={16} />}
+                </span>
                 <span className="content-side-name">{item.name}</span>
                 <FileRatingBadge fileId={item.id} inline />
               </button>
@@ -92,6 +95,7 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
         <ul className="content-playlist-list">
           {visibleItems.map(item => {
             const isActive = active.id === item.id;
+            const isItemImage = getFileKind(item.name) === 'image' || Boolean(item.mimeType?.startsWith('image/'));
             return (
               <li key={item.id}>
                 <button
@@ -100,7 +104,7 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
                   aria-current={isActive ? 'true' : undefined}
                   onClick={() => onSelect(item)}
                 >
-                  <span className="content-side-thumb"><FileText size={16} /></span>
+                  <span className="content-side-thumb">{isItemImage ? <ImageIcon size={16} /> : <FileText size={16} />}</span>
                   <span className="content-side-name">{item.name}</span>
                   <FileRatingBadge fileId={item.id} inline />
                 </button>
@@ -139,8 +143,11 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
   const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
   const [totalStrokeCount, setTotalStrokeCount] = useState(0);
   const [tourReplay, setTourReplay] = useState(0);
+  const imageExportRef = useRef<(() => Promise<void>) | null>(null);
+  const isImage =
+    getFileKind(active.name) === 'image' || Boolean(active.mimeType?.startsWith('image/'));
   // Persisted dark-reading toggle: applies soft luminance inversion to the
-  // PDF page canvas only (never to the chrome toolbar or user ink strokes).
+  // PDF/image canvas only (never to the chrome toolbar or user ink strokes).
   const [inverted, toggleInverted] = usePersistedFlag(PDF_INVERT_STORAGE_KEY);
 
   const inlineUrl = useMemo(
@@ -306,28 +313,59 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
     <div className="content-watch resource-watch">
       <div className="content-watch-main">
         <div className="content-sandbox-frame resource-pdf-frame" ref={wrapRef}>
-          <PdfReader
-            fileId={active.id}
-            title={active.name}
-            fileSizeBytes={sizeBytes}
-            md5Checksum={active.md5Checksum}
-            inverted={inverted}
-            onToggleInverted={toggleInverted}
-            isFullscreen={isFullscreen}
-            onToggleFullscreen={toggleFullscreen}
-            onCacheSourceChange={(src, colo) => {
-              setCacheSource(src);
-              if (colo !== undefined) setEdgeColo(colo);
-            }}
-            onInkDocChange={handleInkDocChange}
-            labels={{
-              darkModeOn: t('resources.watch.darkModeOn'),
-              darkModeOff: t('resources.watch.darkModeOff'),
-              fullscreen: t('resources.watch.fullscreen'),
-              exitFullscreen: t('resources.watch.exitFullscreen'),
-              download: t('resources.watch.download'),
-            }}
-          />
+          {isImage ? (
+            <ImageReader
+              fileId={active.id}
+              title={active.name}
+              mimeType={active.mimeType}
+              fileSizeBytes={sizeBytes}
+              md5Checksum={active.md5Checksum}
+              createdTime={active.createdTime}
+              modifiedTime={active.modifiedTime}
+              inverted={inverted}
+              onToggleInverted={toggleInverted}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
+              onCacheSourceChange={(src, colo) => {
+                setCacheSource(src);
+                if (colo !== undefined) setEdgeColo(colo);
+              }}
+              onInkDocChange={handleInkDocChange}
+              exportAnnotatedRef={imageExportRef}
+              labels={{
+                darkModeOn: t('resources.watch.darkModeOn'),
+                darkModeOff: t('resources.watch.darkModeOff'),
+                fullscreen: t('resources.watch.fullscreen'),
+                exitFullscreen: t('resources.watch.exitFullscreen'),
+                download: t('resources.watch.download'),
+              }}
+            />
+          ) : (
+            <PdfReader
+              fileId={active.id}
+              title={active.name}
+              fileSizeBytes={sizeBytes}
+              md5Checksum={active.md5Checksum}
+              createdTime={active.createdTime}
+              modifiedTime={active.modifiedTime}
+              inverted={inverted}
+              onToggleInverted={toggleInverted}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
+              onCacheSourceChange={(src, colo) => {
+                setCacheSource(src);
+                if (colo !== undefined) setEdgeColo(colo);
+              }}
+              onInkDocChange={handleInkDocChange}
+              labels={{
+                darkModeOn: t('resources.watch.darkModeOn'),
+                darkModeOff: t('resources.watch.darkModeOff'),
+                fullscreen: t('resources.watch.fullscreen'),
+                exitFullscreen: t('resources.watch.exitFullscreen'),
+                download: t('resources.watch.download'),
+              }}
+            />
+          )}
         </div>
         <div className="content-watch-title-row">
           <h2 className="content-watch-title">{active.name}</h2>
@@ -358,7 +396,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             )}
           </div>
         )}
-        {/* Strip 1: Save offline / Download, Bookmark, and Share */}
+        {/* Primary actions: Save offline / Download, Bookmark, and Share (no boxed strip) */}
         <div
           className="resource-watch-primary-strip"
           aria-label="Save, bookmark, and share"
@@ -369,12 +407,21 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             title={active.name}
             inlineUrl={inlineUrl}
             downloadUrl={downloadUrl}
+            mimeType={active.mimeType}
+            isImage={isImage}
             md5Checksum={active.md5Checksum}
             sizeBytes={sizeBytes}
             classLabel={getGroupLabel(active.group)}
             href={studyHref}
             inkDoc={inkDoc}
             totalStrokeCount={totalStrokeCount}
+            onDownloadAnnotated={
+              isImage
+                ? async () => {
+                    await imageExportRef.current?.();
+                  }
+                : undefined
+            }
           />
           <button
             type="button"
@@ -391,9 +438,14 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             onShare={handleShare}
           />
         </div>
-
-        {/* Strip 2: Report an issue and Guide */}
-        <div className="resource-watch-utility-strip">
+        <div data-tour="watch-ratings">
+          <ResourceRatingControl key={active.id} fileId={active.id} />
+        </div>
+        <div data-tour="watch-comments">
+          <ResourceCommentsControl key={`${active.id}-comments`} fileId={active.id} />
+        </div>
+        {/* Report an issue and Guide placed below comments */}
+        <div className="resource-watch-utility-strip" data-testid="resource-utility-action-strip">
           <div className="flex flex-wrap items-center gap-2" data-tour="watch-actions">
             <button
               type="button"
@@ -405,12 +457,6 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
             </button>
           </div>
           <OnboardingTourTrigger onClick={() => setTourReplay(n => n + 1)} className="resource-watch-action-btn" />
-        </div>
-        <div data-tour="watch-ratings">
-          <ResourceRatingControl key={active.id} fileId={active.id} />
-        </div>
-        <div data-tour="watch-comments">
-          <ResourceCommentsControl key={`${active.id}-comments`} fileId={active.id} />
         </div>
       </div>
 

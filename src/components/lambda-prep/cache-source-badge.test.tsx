@@ -17,19 +17,23 @@ describe("CacheSourceBadge", () => {
     expect(screen.getByTestId("pdf-edge-location").textContent).toContain("New Delhi (DEL)");
   });
 
-  it("displays Cached in <City> (IATA) when served from Edge Cache", () => {
+  it("displays Edge Cache - <IATA> badge and Cached in <City> (IATA) popup when served from Edge Cache", () => {
     render(<CacheSourceBadge source="hit" edgeColo="BOM" />);
-    fireEvent.click(screen.getByTestId("pdf-cache-badge"));
+    const badge = screen.getByTestId("pdf-cache-badge");
+    expect(badge.textContent).toBe("Edge Cache - BOM");
+    fireEvent.click(badge);
     expect(screen.getByTestId("pdf-edge-location").textContent).toBe("Cached in Mumbai (BOM)");
     expect(screen.getByTestId("pdf-cache-popover").textContent).toContain("Edge Cache");
   });
 
-  it("shows Last cached via <City> on Offline Cache hits and omits banner when colo is missing", () => {
+  it("shows Last cached via <City> on Offline Cache hits and omits code/banner when colo is missing", () => {
     const { rerender } = render(<CacheSourceBadge source="browser" edgeColo="SIN" />);
+    expect(screen.getByTestId("pdf-cache-badge").textContent).toBe("Offline Cache");
     fireEvent.click(screen.getByTestId("pdf-cache-badge"));
     expect(screen.getByTestId("pdf-edge-location").textContent).toBe("Last cached via Singapore (SIN)");
 
     rerender(<CacheSourceBadge source="hit" edgeColo={null} />);
+    expect(screen.getByTestId("pdf-cache-badge").textContent).toBe("Edge Cache");
     expect(screen.queryByTestId("pdf-edge-location")).toBeNull();
   });
 });

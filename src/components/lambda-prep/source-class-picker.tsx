@@ -18,11 +18,14 @@ import { formatFileSize } from '@/lib/format';
 import { usePersistedFilters } from '@/lib/search-state';
 
 import {
+  buildResourceShareUrl,
   FILE_KIND_LABEL,
   flattenFolderFiles,
   flattenFolderFilesWithPath,
   findItemInSubject,
+  findItemInSubjectByMd5,
   getFileKind,
+  getNormalizedItemMd5,
   getGroupBadge,
   getGroupLabel,
   groupItems,
@@ -57,10 +60,11 @@ interface SourceClassPickerProps {
   source: SourceId;
   classSlug?: string | undefined;
   subject?: string | undefined;
+  md5?: string | undefined;
   file?: string | undefined;
   stream?: string | undefined;
   onStreamChange?: (stream: string) => void;
-  onFileChange?: (fileId: string | undefined, opts?: { replace?: boolean }) => void;
+  onFileChange?: (fileId: string | undefined, opts?: { replace?: boolean; md5?: string | undefined }) => void;
   title: string;
   desc: React.ReactNode;
   sourceCredit?: React.ReactNode;
@@ -380,7 +384,7 @@ function GroupSection({ group, items, editorFolders, onPick }: {
   );
 }
 
-export function SourceClassPicker({ source, classSlug, subject, file, stream, onStreamChange, onFileChange, title, desc, sourceCredit }: SourceClassPickerProps) {
+export function SourceClassPicker({ source, classSlug, subject, md5, file, stream, onStreamChange, onFileChange, title, desc, sourceCredit }: SourceClassPickerProps) {
   const { t } = useI18n();
   const { canGoBack, goBack } = useGoBack();
 
@@ -593,20 +597,36 @@ export function SourceClassPicker({ source, classSlug, subject, file, stream, on
   const subjectDataReady = !!subject && loadedSubjectKey === subjectKey;
 
   const openEntry = useMemo(() => {
-    if (!file || !subjectDataReady) return null;
-    return findItemInSubject(subjectItems, editorFolders, file);
-  }, [file, subjectDataReady, subjectItems, editorFolders]);
+    if (!subjectDataReady) return null;
+    if (md5) {
+      const byMd5 = findItemInSubjectByMd5(subjectItems, editorFolders, md5);
+      if (byMd5) return byMd5;
+    }
+    if (file) return findItemInSubject(subjectItems, editorFolders, file);
+    return null;
+  }, [md5, file, subjectDataReady, subjectItems, editorFolders]);
   const activeFile = openEntry?.item ?? null;
   const activeFolderScope = openEntry?.folderScope ?? null;
 
   useEffect(() => {
-    if (!file || !subjectDataReady || openEntry) return;
-    onFileChange?.(undefined, { replace: true });
+    if ((!file && !md5) || !subjectDataReady) return;
+    if (!openEntry) {
+      onFileChange?.(undefined, { replace: true });
+      return;
+    }
+    // Canonicalize legacy `?file=<id>` URLs to `?md5=<md5>` once resolved.
+    if (!md5 && file) {
+      const itemMd5 = getNormalizedItemMd5(openEntry.item);
+      if (itemMd5) {
+        onFileChange?.(openEntry.item.id, { replace: true, md5: itemMd5 });
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onFileChange identity is host-owned
-  }, [file, subjectDataReady, openEntry]);
+  }, [md5, file, subjectDataReady, openEntry]);
 
   const openFile = (item: ResourceItem, opts?: { replace?: boolean }) => {
-    onFileChange?.(item.id, opts);
+    const itemMd5 = getNormalizedItemMd5(item) ?? undefined;
+    onFileChange?.(item.id, { ...opts, md5: itemMd5 });
   };
   const closeFile = () => {
     if (canGoBack) { goBack(); return; }
@@ -805,7 +825,13 @@ export function SourceClassPicker({ source, classSlug, subject, file, stream, on
           groups={sidebarGroups}
           active={activeFile}
           onSelect={item => openFile(item, { replace: true })}
-          shareUrl={`${getSiteOrigin()}${sourcePath}?class=${encodeURIComponent(classSlug ?? '')}&subject=${encodeURIComponent(subject ?? '')}&file=${encodeURIComponent(activeFile.id)}`}
+          shareUrl={buildResourceShareUrl({
+            origin: getSiteOrigin(),
+            sourcePath,
+            classSlug,
+            subject,
+            item: activeFile,
+          })}
         />
         {source === 'community' && disclaimer}
       </main>;

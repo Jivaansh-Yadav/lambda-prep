@@ -22,7 +22,7 @@ export const PDF_MAX_INLINE_BYTES = 25 * 1024 * 1024;
 
 export const PDF_INK_STORAGE_PREFIX = "lambda-prep:pdf-ink:";
 
-export type InkTool = "pen" | "highlighter" | "eraser";
+export type InkTool = "pen" | "highlighter" | "text" | "eraser";
 
 export interface InkPoint {
   x: number;
@@ -41,6 +41,10 @@ export interface InkStroke {
   width: number;
   /** Optional rendering style: `"uniform"` (classic) or `"relative"` (Excalidraw-like taper). */
   inkStyle?: InkStrokeStyle | undefined;
+  /** Text content when `tool === "text"`. */
+  text?: string | undefined;
+  /** Normalized font size relative to page height when `tool === "text"` (e.g. 0.022). */
+  fontSize?: number | undefined;
   points: InkPoint[];
 }
 
@@ -211,7 +215,7 @@ function distanceToSegmentSq(p: InkPoint, a: InkPoint, b: InkPoint): number {
   return px * px + py * py;
 }
 
-/** Hit-tests a normalized point against a stroke for the eraser tool. */
+/** Hit-tests a normalized point against a stroke or text annotation for the eraser tool. */
 export function hitTestStroke(
   stroke: InkStroke,
   point: InkPoint,
@@ -219,6 +223,21 @@ export function hitTestStroke(
 ): boolean {
   const pts = stroke.points;
   if (pts.length === 0) return false;
+  if (stroke.tool === "text") {
+    const anchor = pts[0];
+    if (!anchor) return false;
+    const lines = (stroke.text ?? "").split("\n");
+    const maxLineLen = Math.max(1, ...lines.map((l) => l.length));
+    const fontH = Math.max(0.014, stroke.fontSize ?? 0.022);
+    const boxW = Math.min(0.85, Math.max(0.06, maxLineLen * fontH * 0.48));
+    const boxH = Math.max(fontH * 1.35, lines.length * fontH * 1.28);
+    return (
+      point.x >= anchor.x - tolerance &&
+      point.x <= anchor.x + boxW + tolerance &&
+      point.y >= anchor.y - tolerance &&
+      point.y <= anchor.y + boxH + tolerance
+    );
+  }
   const effectiveRadius = Math.max(tolerance, stroke.width * 0.65);
   const radiusSq = effectiveRadius * effectiveRadius;
 
@@ -319,6 +338,12 @@ export function eraseStrokeAtPoint(
 ): { changed: boolean; remaining: InkStroke[] } {
   const pts = stroke.points;
   if (pts.length === 0) return { changed: false, remaining: [] };
+  if (stroke.tool === "text") {
+    if (hitTestStroke(stroke, eraserPt, tolerance)) {
+      return { changed: true, remaining: [] };
+    }
+    return { changed: false, remaining: [stroke] };
+  }
 
   const effectiveRadius = Math.max(tolerance, stroke.width * 0.7);
   const rSq = effectiveRadius * effectiveRadius;
@@ -574,9 +599,21 @@ export function getInkStorageKey(fileId: string): string {
 function isValidStroke(value: unknown): value is InkStroke {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
+  const tool = v["tool"];
+  if (tool === "text") {
+    return (
+      typeof v["id"] === "string" &&
+      typeof v["color"] === "string" &&
+      typeof v["text"] === "string" &&
+      v["text"].trim().length > 0 &&
+      typeof v["width"] === "number" &&
+      Number.isFinite(v["width"]) &&
+      Array.isArray(v["points"])
+    );
+  }
   return (
     typeof v["id"] === "string" &&
-    (v["tool"] === "pen" || v["tool"] === "highlighter") &&
+    (tool === "pen" || tool === "highlighter") &&
     typeof v["color"] === "string" &&
     typeof v["width"] === "number" &&
     Number.isFinite(v["width"]) &&

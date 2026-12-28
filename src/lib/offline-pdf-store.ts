@@ -13,6 +13,7 @@ export const OFFLINE_PDF_CHANGE_EVENT = "lambda-prep:offline-pdfs-changed";
 export interface OfflinePdfMeta {
   fileId: string;
   name: string;
+  mimeType?: string | null | undefined;
   md5Checksum?: string | null | undefined;
   sizeBytes: number;
   classLabel?: string | undefined;
@@ -24,6 +25,7 @@ export interface SavePdfOfflineInput {
   fileId: string;
   url: string;
   name: string;
+  mimeType?: string | null | undefined;
   md5Checksum?: string | null | undefined;
   knownSizeBytes?: number | null | undefined;
   classLabel?: string | undefined;
@@ -168,8 +170,80 @@ function isPdfHeader(bytes: Uint8Array): boolean {
   return false;
 }
 
-function ensurePdfFilename(name: string): string {
-  const trimmed = name.trim() || "document.pdf";
+function inferImageMimeFromName(name: string): string | null {
+  const lower = name.trim().toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  return null;
+}
+
+export function isOfflineImageMeta(meta: Pick<OfflinePdfMeta, "name" | "mimeType">): boolean {
+  if (meta.mimeType?.toLowerCase().startsWith("image/")) return true;
+  return inferImageMimeFromName(meta.name) !== null;
+}
+
+function isImageHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 8) return false;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return true;
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true;
+  }
+  // GIF: GIF8
+  if (
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return true;
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return true;
+  }
+  // SVG text header
+  const head = new TextDecoder("utf-8", { fatal: false })
+    .decode(bytes.subarray(0, Math.min(256, bytes.byteLength)))
+    .trimStart()
+    .toLowerCase();
+  if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) {
+    return true;
+  }
+  return false;
+}
+
+function ensureDownloadFilename(name: string, mimeType?: string | null): string {
+  const trimmed = name.trim() || (mimeType?.startsWith("image/") ? "image.png" : "document.pdf");
+  if (mimeType?.startsWith("image/")) {
+    if (/\.(png|jpe?g|webp|gif|svg)$/i.test(trimmed)) return trimmed;
+    if (mimeType === "image/jpeg") return `${trimmed}.jpg`;
+    if (mimeType === "image/webp") return `${trimmed}.webp`;
+    if (mimeType === "image/gif") return `${trimmed}.gif`;
+    if (mimeType === "image/svg+xml") return `${trimmed}.svg`;
+    return `${trimmed}.png`;
+  }
   return /\.pdf$/i.test(trimmed) ? trimmed : `${trimmed}.pdf`;
 }
 
@@ -204,14 +278,23 @@ export async function savePdfOffline(
         message: `Could not save PDF (HTTP ${response.status}).`,
       };
     }
+    if (response.status === 206 || response.headers.get("content-range")) {
+      return {
+        ok: false,
+        reason: "invalid",
+        message: "Server returned a partial PDF slice instead of the full file.",
+      };
+    }
 
     const headerLength = Number(response.headers.get("content-length") ?? "0");
+    const knownSize =
+      input.knownSizeBytes && Number.isFinite(input.knownSizeBytes) && input.knownSizeBytes > 0
+        ? Math.trunc(input.knownSizeBytes)
+        : 0;
     const expectedTotal =
       Number.isFinite(headerLength) && headerLength > 0
         ? headerLength
-        : input.knownSizeBytes && input.knownSizeBytes > 0
-          ? input.knownSizeBytes
-          : 0;
+        : knownSize;
 
     let fullBytes: Uint8Array;
     if (response.body && typeof response.body.getReader === "function") {
@@ -241,11 +324,36 @@ export async function savePdfOffline(
       fullBytes = new Uint8Array(buf);
     }
 
-    if (fullBytes.byteLength === 0 || !isPdfHeader(fullBytes)) {
+    const requestedMime =
+      input.mimeType?.split(";")[0]?.trim().toLowerCase() ||
+      inferImageMimeFromName(input.name) ||
+      "";
+    const responseMime =
+      response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
+    const expectImage =
+      requestedMime.startsWith("image/") ||
+      (responseMime.startsWith("image/") && !/\.pdf$/i.test(input.name.trim()));
+    const resolvedMime = expectImage
+      ? (responseMime.startsWith("image/") ? responseMime : requestedMime || "image/png")
+      : "application/pdf";
+
+    if (fullBytes.byteLength === 0 || (expectImage ? !isImageHeader(fullBytes) : !isPdfHeader(fullBytes))) {
       return {
         ok: false,
         reason: "invalid",
-        message: "The server did not return a valid PDF file.",
+        message: expectImage
+          ? "The server did not return a valid image file."
+          : "The server did not return a valid PDF file.",
+      };
+    }
+    if (
+      knownSize > 0 &&
+      fullBytes.byteLength < knownSize
+    ) {
+      return {
+        ok: false,
+        reason: "invalid",
+        message: `Incomplete ${expectImage ? "image" : "PDF"} download (${fullBytes.byteLength.toLocaleString()} of ${knownSize.toLocaleString()} bytes). Please try again.`,
       };
     }
 
@@ -261,7 +369,7 @@ export async function savePdfOffline(
       new Response(arrayBuffer, {
         status: 200,
         headers: {
-          "Content-Type": "application/pdf",
+          "Content-Type": resolvedMime,
           "Content-Length": String(fullBytes.byteLength),
         },
       }),
@@ -269,7 +377,8 @@ export async function savePdfOffline(
 
     const meta: OfflinePdfMeta = {
       fileId,
-      name: input.name.trim() || "Untitled PDF",
+      name: input.name.trim() || (expectImage ? "Untitled image" : "Untitled PDF"),
+      mimeType: resolvedMime,
       md5Checksum: input.md5Checksum ?? null,
       sizeBytes: fullBytes.byteLength,
       classLabel: input.classLabel,
@@ -304,10 +413,15 @@ export async function savePdfOffline(
 }
 
 /**
- * Reads an offline-saved PDF as a standalone `Uint8Array` (safe to transfer to PDF.js).
- * Returns `null` if not cached or if the cache entry was cleared by the browser.
+ * Reads an offline-saved PDF or image as a standalone `Uint8Array`.
+ * Validates magic header against the expected file kind (defaults to PDF unless
+ * `options.kind === "image"` or metadata indicates an image).
  */
-export async function readOfflinePdfBytes(fileId: string): Promise<Uint8Array | null> {
+export async function readOfflinePdfBytes(
+  fileId: string,
+  expectedSizeBytes?: number | null | undefined,
+  options?: { kind?: "pdf" | "image" | "any" } | undefined,
+): Promise<Uint8Array | null> {
   if (!hasCacheApi()) return null;
   const id = fileId.trim();
   if (!id) return null;
@@ -324,7 +438,33 @@ export async function readOfflinePdfBytes(fileId: string): Promise<Uint8Array | 
     }
     const buf = await matched.arrayBuffer();
     if (buf.byteLength === 0) return null;
-    return new Uint8Array(buf);
+    const bytes = new Uint8Array(buf.slice(0));
+    const minExpected =
+      expectedSizeBytes && Number.isFinite(expectedSizeBytes) && expectedSizeBytes > 0
+        ? Math.trunc(expectedSizeBytes)
+        : 0;
+    const meta = getOfflinePdfMeta(id);
+    const cachedMime = matched.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+    const kind =
+      options?.kind ??
+      (meta && isOfflineImageMeta(meta)
+        ? "image"
+        : cachedMime.startsWith("image/")
+          ? "image"
+          : "pdf");
+    const headerOk =
+      kind === "image"
+        ? isImageHeader(bytes)
+        : kind === "any"
+          ? isPdfHeader(bytes) || isImageHeader(bytes)
+          : isPdfHeader(bytes);
+    if (!headerOk || (minExpected > 0 && bytes.byteLength < minExpected)) {
+      await cache.delete(buildOfflinePdfCacheKey(id)).catch(() => {});
+      const next = listOfflinePdfs().filter((item) => item.fileId !== id);
+      writeOfflineIndex(next);
+      return null;
+    }
+    return bytes;
   } catch {
     return null;
   }
@@ -354,17 +494,21 @@ export async function removeOfflinePdf(fileId: string): Promise<boolean> {
 
 /** Triggers a local file download from the offline cache blob (works with zero internet). */
 export async function triggerOfflineLocalDownload(fileId: string, fallbackName: string): Promise<boolean> {
-  const bytes = await readOfflinePdfBytes(fileId);
+  const meta = getOfflinePdfMeta(fileId);
+  const bytes = await readOfflinePdfBytes(fileId, null, { kind: "any" });
   if (!bytes || typeof document === "undefined" || typeof URL === "undefined") {
     return false;
   }
-  const meta = getOfflinePdfMeta(fileId);
-  const filename = ensurePdfFilename(meta?.name || fallbackName);
+  const mimeType =
+    meta?.mimeType?.trim() ||
+    inferImageMimeFromName(meta?.name || fallbackName) ||
+    "application/pdf";
+  const filename = ensureDownloadFilename(meta?.name || fallbackName, mimeType);
   const blobBuffer = bytes.buffer.slice(
     bytes.byteOffset,
     bytes.byteOffset + bytes.byteLength,
   ) as ArrayBuffer;
-  const blob = new Blob([blobBuffer], { type: "application/pdf" });
+  const blob = new Blob([blobBuffer], { type: mimeType });
   const blobUrl = URL.createObjectURL(blob);
   try {
     const a = document.createElement("a");

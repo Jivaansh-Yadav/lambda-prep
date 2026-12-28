@@ -6,10 +6,12 @@ import {
   FileDown,
   FileText,
   HardDrive,
+  Image as ImageIcon,
   Trash2,
   Wifi,
   WifiOff,
 } from "lucide-react";
+import { ImageReader } from "@/components/lambda-prep/image-reader";
 import { PdfReader } from "@/components/lambda-prep/pdf-reader";
 import { useFullscreen } from "@/hooks/use-fullscreen";
 import { usePersistedFlag } from "@/hooks/use-persisted-flag";
@@ -18,6 +20,7 @@ import { formatDayLabel } from "@/lib/time-labels";
 import { PDF_INVERT_STORAGE_KEY } from "@/lib/viewer-preferences";
 import {
   getOfflineStorageUsedBytes,
+  isOfflineImageMeta,
   listOfflinePdfs,
   readOfflinePdfBytes,
   removeOfflinePdf,
@@ -74,12 +77,13 @@ function OfflineLibraryPage() {
     setOpenError(null);
     setLoadingPdf(true);
     setActiveMeta(meta);
-    const bytes = await readOfflinePdfBytes(meta.fileId);
+    const isImg = isOfflineImageMeta(meta);
+    const bytes = await readOfflinePdfBytes(meta.fileId, null, { kind: isImg ? "image" : "pdf" });
     setLoadingPdf(false);
     if (!bytes) {
       setActiveBytes(null);
       setActiveMeta(null);
-      setOpenError("This PDF is no longer in browser storage and was removed from your offline list.");
+      setOpenError(`This ${isImg ? "image" : "PDF"} is no longer in browser storage and was removed from your offline list.`);
       return;
     }
     setActiveBytes(bytes);
@@ -174,24 +178,46 @@ function OfflineLibraryPage() {
             </div>
 
             <div className="content-sandbox-frame resource-pdf-frame offline-pdf-frame" ref={viewerFrameRef}>
-              <PdfReader
-                fileId={activeMeta.fileId}
-                title={activeMeta.name}
-                fileSizeBytes={activeMeta.sizeBytes}
-                md5Checksum={activeMeta.md5Checksum}
-                offlineBytes={activeBytes}
-                inverted={inverted}
-                onToggleInverted={toggleInverted}
-                isFullscreen={isFullscreen}
-                onToggleFullscreen={toggleFullscreen}
-                labels={{
-                  darkModeOn: "Dark reading mode",
-                  darkModeOff: "Standard colors",
-                  fullscreen: "Fullscreen",
-                  exitFullscreen: "Exit fullscreen",
-                  download: "Download PDF",
-                }}
-              />
+              {isOfflineImageMeta(activeMeta) ? (
+                <ImageReader
+                  fileId={activeMeta.fileId}
+                  title={activeMeta.name}
+                  mimeType={activeMeta.mimeType}
+                  fileSizeBytes={activeMeta.sizeBytes}
+                  md5Checksum={activeMeta.md5Checksum}
+                  offlineBytes={activeBytes}
+                  inverted={inverted}
+                  onToggleInverted={toggleInverted}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleFullscreen}
+                  labels={{
+                    darkModeOn: "Dark reading mode",
+                    darkModeOff: "Standard colors",
+                    fullscreen: "Fullscreen",
+                    exitFullscreen: "Exit fullscreen",
+                    download: "Download image",
+                  }}
+                />
+              ) : (
+                <PdfReader
+                  fileId={activeMeta.fileId}
+                  title={activeMeta.name}
+                  fileSizeBytes={activeMeta.sizeBytes}
+                  md5Checksum={activeMeta.md5Checksum}
+                  offlineBytes={activeBytes}
+                  inverted={inverted}
+                  onToggleInverted={toggleInverted}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleFullscreen}
+                  labels={{
+                    darkModeOn: "Dark reading mode",
+                    darkModeOff: "Standard colors",
+                    fullscreen: "Fullscreen",
+                    exitFullscreen: "Exit fullscreen",
+                    download: "Download PDF",
+                  }}
+                />
+              )}
             </div>
           </section>
         ) : loadingPdf ? (
@@ -222,7 +248,7 @@ function OfflineLibraryPage() {
                   onClick={() => void handleOpenPdf(item)}
                 >
                   <span className="offline-card-icon" aria-hidden="true">
-                    <FileText size={20} />
+                    {isOfflineImageMeta(item) ? <ImageIcon size={20} /> : <FileText size={20} />}
                   </span>
                   <span className="offline-card-body">
                     <strong className="offline-card-title">{item.name}</strong>

@@ -212,5 +212,27 @@ describe("pdf-viewer ink helpers", () => {
       expect(saveInkDocument("abc123", {})).toBe(true);
       expect(loadInkDocument("abc123")).toEqual({});
     });
+
+    it("persists, hit-tests, and erases text annotations cleanly", () => {
+      const note: InkStroke = {
+        id: "txt_1",
+        tool: "text",
+        color: "#dc2626",
+        width: 0.0046,
+        text: "Important formula",
+        fontSize: 0.023,
+        points: [{ x: 0.2, y: 0.3 }],
+      };
+
+      expect(hitTestStroke(note, { x: 0.25, y: 0.31 })).toBe(true);
+      expect(hitTestStroke(note, { x: 0.85, y: 0.85 })).toBe(false);
+
+      const erased = eraseStrokeAtPoint(note, { x: 0.24, y: 0.31 }, 0.018);
+      expect(erased.changed).toBe(true);
+      expect(erased.remaining).toHaveLength(0);
+
+      expect(saveInkDocument("txtfile", { 1: [note] })).toBe(true);
+      expect(loadInkDocument("txtfile")).toEqual({ 1: [note] });
+    });
   });
 });

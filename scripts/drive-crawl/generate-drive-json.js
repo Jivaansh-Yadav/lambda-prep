@@ -1,6 +1,15 @@
 import fs from "fs";
 import path from "path";
 import { google } from "googleapis";
+import {
+  DRIVE_FOLDER_MIME,
+  DRIVE_SHORTCUT_MIME,
+  mergeDriveMetadata,
+  needsMetadataBackfill,
+  normalizeMd5Checksum,
+  parseByteSize,
+  summarizeMd5Coverage,
+} from "./metadata-utils.js";
 
 // 🔐 Auth
 //
@@ -44,12 +53,6 @@ const drive = google.drive({ version: "v3", auth });
 
 const FIELDS = "id, name, mimeType, createdTime, modifiedTime, size, md5Checksum, shortcutDetails";
 
-function parseByteSize(raw) {
-  if (raw == null || raw === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 🔁 Retry wrapper: every Drive API call goes through this so transient
@@ -82,6 +85,60 @@ async function withRetry(fn, label = "request") {
 // 🔁 Prevent duplicates (for shortcuts)
 const seen = new Set();
 
+async function fetchFileMetadata(fileId) {
+  const res = await withRetry(
+    () =>
+      drive.files.get({
+        fileId,
+        fields: FIELDS,
+        supportsAllDrives: true,
+      }),
+    `files.get(${fileId})`
+  );
+  return res.data;
+}
+
+async function resolveShortcutTarget(file, maxHops = 3) {
+  let current = file;
+  for (let hop = 0; hop < maxHops; hop += 1) {
+    if (current.mimeType !== DRIVE_SHORTCUT_MIME) return current;
+    const targetId = current.shortcutDetails?.targetId;
+    if (!targetId) return null;
+    try {
+      const target = await fetchFileMetadata(targetId);
+      if (!target || target.trashed) return null;
+      current = target;
+    } catch (err) {
+      console.warn(`⚠️ Shortcut target ${targetId} ("${file.name}") could not be resolved: ${err.message}`);
+      return null;
+    }
+  }
+  return current.mimeType === DRIVE_SHORTCUT_MIME ? null : current;
+}
+
+async function buildFileNode(file, currentPath) {
+  let record = file;
+  if (needsMetadataBackfill(record)) {
+    try {
+      const fullMeta = await fetchFileMetadata(record.id);
+      record = mergeDriveMetadata(record, fullMeta);
+    } catch (err) {
+      console.warn(`⚠️ Could not backfill metadata for "${record.name}" (${record.id}): ${err.message}`);
+    }
+  }
+  return {
+    name: record.name,
+    type: "file",
+    id: record.id,
+    mimeType: record.mimeType,
+    createdTime: record.createdTime ?? null,
+    modifiedTime: record.modifiedTime ?? null,
+    size: parseByteSize(record.size),
+    md5Checksum: normalizeMd5Checksum(record.md5Checksum),
+    path: currentPath,
+  };
+}
+
 // 🔁 Recursive crawl
 async function getFolder(folderId, currentPath = "") {
   let files = [];
@@ -95,26 +152,31 @@ async function getFolder(folderId, currentPath = "") {
           fields: `nextPageToken, files(${FIELDS})`,
           pageToken,
           pageSize: 1000,
+          supportsAllDrives: true,
+          includeItemsFromAllDrives: true,
         }),
       `files.list(${folderId})`
     );
 
-    files = files.concat(res.data.files);
+    files = files.concat(res.data.files ?? []);
     pageToken = res.data.nextPageToken;
   } while (pageToken);
 
   const children = [];
 
   for (const file of files) {
-    // 🔥 HANDLE SHORTCUT
-    if (file.mimeType === "application/vnd.google-apps.shortcut") {
+    // 🔥 HANDLE SHORTCUT (including Shared Drive targets and chained shortcuts)
+    if (file.mimeType === DRIVE_SHORTCUT_MIME) {
       const targetId = file.shortcutDetails?.targetId;
       const targetMime = file.shortcutDetails?.targetMimeType;
 
-      if (!targetId) continue;
+      if (!targetId) {
+        console.warn(`⚠️ Skipping shortcut "${file.name}" with missing targetId`);
+        continue;
+      }
 
       // 📂 Shortcut → Folder
-      if (targetMime === "application/vnd.google-apps.folder") {
+      if (targetMime === DRIVE_FOLDER_MIME) {
         const newPath = currentPath
           ? `${currentPath} / ${file.name}`
           : file.name;
@@ -128,36 +190,29 @@ async function getFolder(folderId, currentPath = "") {
 
       // 📄 Shortcut → File
       else {
-        if (seen.has(targetId)) continue;
-        seen.add(targetId);
-
-        const meta = await withRetry(
-          () =>
-            drive.files.get({
-              fileId: targetId,
-              fields: FIELDS,
-            }),
-          `files.get(${targetId})`
-        );
-
-        children.push({
-          name: meta.data.name,
-          type: "file",
-          id: targetId,
-          mimeType: meta.data.mimeType,
-          createdTime: meta.data.createdTime,
-          modifiedTime: meta.data.modifiedTime,
-          size: parseByteSize(meta.data.size),
-          md5Checksum: meta.data.md5Checksum ?? null,
-          path: currentPath,
-        });
+        const resolved = await resolveShortcutTarget(file);
+        if (!resolved) continue;
+        if (resolved.mimeType === DRIVE_FOLDER_MIME) {
+          const newPath = currentPath
+            ? `${currentPath} / ${file.name}`
+            : file.name;
+          children.push({
+            name: file.name,
+            type: "folder",
+            children: await getFolder(resolved.id, newPath),
+          });
+          continue;
+        }
+        if (seen.has(resolved.id)) continue;
+        seen.add(resolved.id);
+        children.push(await buildFileNode(resolved, currentPath));
       }
 
       continue;
     }
 
     // 📂 Normal folder
-    if (file.mimeType === "application/vnd.google-apps.folder") {
+    if (file.mimeType === DRIVE_FOLDER_MIME) {
       const newPath = currentPath
         ? `${currentPath} / ${file.name}`
         : file.name;
@@ -169,22 +224,12 @@ async function getFolder(folderId, currentPath = "") {
       });
     }
 
-    // 📄 Normal file
+    // 📄 Normal file (with automatic size/md5Checksum backfill if files.list omitted either)
     else {
       if (seen.has(file.id)) continue;
       seen.add(file.id);
 
-      children.push({
-        name: file.name,
-        type: "file",
-        id: file.id,
-        mimeType: file.mimeType,
-        createdTime: file.createdTime,
-        modifiedTime: file.modifiedTime,
-        size: parseByteSize(file.size),
-        md5Checksum: file.md5Checksum ?? null,
-        path: currentPath,
-      });
+      children.push(await buildFileNode(file, currentPath));
     }
   }
 
@@ -261,7 +306,7 @@ const CLASS_FOLDER_TO_SLUG = {
           createdTime: node.createdTime,
           modifiedTime: node.modifiedTime,
           size: parseByteSize(node.size),
-          md5Checksum: node.md5Checksum ?? null,
+          md5Checksum: normalizeMd5Checksum(node.md5Checksum),
         });
       }
       if (node.type === "folder" && node.children) {
@@ -274,7 +319,13 @@ const CLASS_FOLDER_TO_SLUG = {
 
     const flat = flattenTree({ type: "folder", children: rootChildren });
     fs.writeFileSync(path.join(outDir, "search-index.json"), JSON.stringify(flat, null, 2));
-    console.log("✅ search-index.json created");
+    const stats = summarizeMd5Coverage(flat);
+    console.log(
+      `✅ search-index.json created (${stats.totalFiles} files · ` +
+        `binary MD5 ${stats.binaryWithMd5}/${stats.binaryFiles} [${stats.binaryCoveragePct}%] · ` +
+        `${stats.binaryMissingMd5} binary missing · ${stats.workspaceFiles} native Google Docs skipped · ` +
+        `${stats.missingSize} missing size)`
+    );
   } catch (err) {
     console.error("❌ Error:", err.message);
     process.exitCode = 1;

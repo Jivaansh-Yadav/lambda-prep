@@ -38,6 +38,12 @@ export type FileLocation = {
   size?: number | null | undefined;
   /** Drive content hash (when present in the crawl JSON) for immutable edge caching. */
   md5Checksum?: string | null | undefined;
+  /** Drive MIME type so native Google Workspace docs aren't flagged as missing binary MD5s. */
+  mimeType?: string | null | undefined;
+};
+
+export type IndexedFileLocation = FileLocation & {
+  fileId: string;
 };
 
 function parsePositiveByteSize(raw: string | number | null | undefined): number | null {
@@ -46,14 +52,55 @@ function parsePositiveByteSize(raw: string | number | null | undefined): number 
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
 }
 
-let indexPromise: Promise<Map<string, FileLocation>> | null = null;
+function normalizeMd5(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  return /^[a-f0-9]{32}$/.test(trimmed) ? trimmed : null;
+}
+
+function isGoogleAppsMimeType(mimeType: string | null | undefined): boolean {
+  return typeof mimeType === "string" && mimeType.toLowerCase().startsWith("application/vnd.google-apps.");
+}
+
+function normalizeNameKey(name: string | null | undefined): string {
+  return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+interface CatalogIndices {
+  byId: Map<string, FileLocation>;
+  byMd5: Map<string, IndexedFileLocation>;
+  byClassAndName: Map<string, IndexedFileLocation>;
+}
+
+let indexPromise: Promise<CatalogIndices> | null = null;
 
 function classLabel(board: string, grade: string): string {
   return `${board} Class ${grade}`;
 }
 
-async function buildIndex(): Promise<Map<string, FileLocation>> {
-  const index = new Map<string, FileLocation>();
+async function buildIndices(): Promise<CatalogIndices> {
+  const byId = new Map<string, FileLocation>();
+  const byMd5 = new Map<string, IndexedFileLocation>();
+  const byClassAndName = new Map<string, IndexedFileLocation>();
+
+  const register = (id: string, loc: FileLocation) => {
+    byId.set(id, loc);
+    const md5 = normalizeMd5(loc.md5Checksum);
+    if (md5 && !byMd5.has(md5)) {
+      byMd5.set(md5, { ...loc, fileId: id });
+    }
+    const nameKey = normalizeNameKey(loc.name);
+    if (nameKey && loc.classSlug) {
+      const composite = `${loc.source ?? ""}|${loc.classSlug}|${nameKey}`;
+      if (!byClassAndName.has(composite)) {
+        byClassAndName.set(composite, { ...loc, fileId: id });
+      }
+      const loose = `|${loc.classSlug}|${nameKey}`;
+      if (!byClassAndName.has(loose)) {
+        byClassAndName.set(loose, { ...loc, fileId: id });
+      }
+    }
+  };
 
   for (const source of ["cisce", "community"] as const) {
     for (const cls of classes) {
@@ -67,19 +114,21 @@ async function buildIndex(): Promise<Map<string, FileLocation>> {
         if (!entry) continue;
         const location = { classLabel: label, classSlug: cls.slug, subject, source };
         for (const item of entry.items) {
-          index.set(item.id, {
+          register(item.id, {
             name: item.name,
             size: parsePositiveByteSize(item.size),
-            md5Checksum: item.md5Checksum ?? null,
+            md5Checksum: normalizeMd5(item.md5Checksum),
+            mimeType: item.mimeType ?? null,
             ...location,
           });
         }
         for (const folder of entry.editorFolders ?? []) {
           for (const item of flattenFolderFiles(folder)) {
-            index.set(item.id, {
+            register(item.id, {
               name: item.name,
               size: parsePositiveByteSize(item.size),
-              md5Checksum: item.md5Checksum ?? null,
+              md5Checksum: normalizeMd5(item.md5Checksum),
+              mimeType: item.mimeType ?? null,
               ...location,
             });
           }
@@ -88,10 +137,11 @@ async function buildIndex(): Promise<Map<string, FileLocation>> {
       if (manifest.miscCount > 0) {
         const misc = await loadResourceMisc(source, cls.slug);
         for (const item of misc) {
-          index.set(item.id, {
+          register(item.id, {
             name: item.name,
             size: parsePositiveByteSize(item.size),
-            md5Checksum: item.md5Checksum ?? null,
+            md5Checksum: normalizeMd5(item.md5Checksum),
+            mimeType: item.mimeType ?? null,
             classLabel: label,
             classSlug: cls.slug,
             subject: null,
@@ -102,14 +152,18 @@ async function buildIndex(): Promise<Map<string, FileLocation>> {
     }
   }
 
-  return index;
+  return { byId, byMd5, byClassAndName };
+}
+
+function getIndices(): Promise<CatalogIndices> {
+  if (!indexPromise) indexPromise = buildIndices();
+  return indexPromise;
 }
 
 /** Returns the cached file-id -> {name, classLabel} index, building it on
  * first use. */
-function getIndex(): Promise<Map<string, FileLocation>> {
-  if (!indexPromise) indexPromise = buildIndex();
-  return indexPromise;
+async function getIndex(): Promise<Map<string, FileLocation>> {
+  return (await getIndices()).byId;
 }
 
 /** Resolves a single Drive file id to its display name + class label, if
@@ -127,8 +181,35 @@ export async function resolveFileLocation(fileId: string): Promise<FileLocation>
       subject: null,
       source: null,
       md5Checksum: null,
+      mimeType: null,
     }
   );
+}
+
+/** Resolves a resource in O(1) from its 32-char hex MD5 checksum. */
+export async function resolveFileByMd5(md5: string): Promise<IndexedFileLocation | null> {
+  const normalized = normalizeMd5(md5);
+  if (!normalized) return null;
+  const { byMd5 } = await getIndices();
+  return byMd5.get(normalized) ?? null;
+}
+
+/** Resolves a moved/re-uploaded file by saved analytics metadata (source/class/name). */
+export async function resolveFileByMetadataHint(hint: {
+  fileName?: string | null | undefined;
+  classSlug?: string | null | undefined;
+  source?: string | null | undefined;
+}): Promise<IndexedFileLocation | null> {
+  const nameKey = normalizeNameKey(hint.fileName);
+  const classSlug = hint.classSlug?.trim() || "";
+  if (!nameKey || !classSlug) return null;
+  const { byClassAndName } = await getIndices();
+  const source = hint.source?.trim() || "";
+  if (source) {
+    const exact = byClassAndName.get(`${source}|${classSlug}|${nameKey}`);
+    if (exact) return exact;
+  }
+  return byClassAndName.get(`|${classSlug}|${nameKey}`) ?? null;
 }
 
 /** Canonical provenance for a file id, or null when the id is not in any
@@ -176,19 +257,22 @@ export interface CatalogMd5DatasetRow {
   total: number;
   withMd5: number;
   missingMd5: number;
+  skippedGoogleApps: number;
 }
 
 export interface CatalogMd5Coverage {
   total: number;
   withMd5: number;
   missingMd5: number;
+  skippedGoogleApps: number;
   percent: number;
   datasets: CatalogMd5DatasetRow[];
 }
 
 let md5CoveragePromise: Promise<CatalogMd5Coverage> | null = null;
 
-/** Computes MD5 checksum coverage across every indexed catalog dataset (cached in module scope). */
+/** Computes MD5 checksum coverage across every eligible binary file in the catalog
+ * (native Google Workspace Docs/Sheets/Slides have no binary MD5 in Drive API). */
 export function getCatalogMd5Coverage(): Promise<CatalogMd5Coverage> {
   if (!md5CoveragePromise) {
     md5CoveragePromise = (async () => {
@@ -196,6 +280,7 @@ export function getCatalogMd5Coverage(): Promise<CatalogMd5Coverage> {
       const byDataset = new Map<string, CatalogMd5DatasetRow>();
       let total = 0;
       let withMd5 = 0;
+      let skippedGoogleApps = 0;
 
       for (const loc of index.values()) {
         if (!loc.source || !loc.classSlug) continue;
@@ -209,11 +294,16 @@ export function getCatalogMd5Coverage(): Promise<CatalogMd5Coverage> {
             total: 0,
             withMd5: 0,
             missingMd5: 0,
+            skippedGoogleApps: 0,
           };
           byDataset.set(key, row);
         }
-        const hasMd5 =
-          typeof loc.md5Checksum === "string" && /^[a-f0-9]{32}$/i.test(loc.md5Checksum.trim());
+        if (isGoogleAppsMimeType(loc.mimeType)) {
+          row.skippedGoogleApps += 1;
+          skippedGoogleApps += 1;
+          continue;
+        }
+        const hasMd5 = normalizeMd5(loc.md5Checksum) !== null;
         row.total += 1;
         total += 1;
         if (hasMd5) {
@@ -232,7 +322,7 @@ export function getCatalogMd5Coverage(): Promise<CatalogMd5Coverage> {
 
       const missingMd5 = total - withMd5;
       const percent = total > 0 ? Math.round((withMd5 / total) * 1000) / 10 : 100;
-      return { total, withMd5, missingMd5, percent, datasets };
+      return { total, withMd5, missingMd5, skippedGoogleApps, percent, datasets };
     })();
   }
   return md5CoveragePromise;

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   ChevronUp,
   Contrast,
+  Copy,
   Download,
   Eraser,
   Eye,
@@ -25,6 +29,7 @@ import {
   RotateCw,
   Search,
   Trash2,
+  Type,
   Undo2,
   X,
   ZoomIn,
@@ -76,8 +81,8 @@ import {
   type PdfSpreadMode,
 } from "@/lib/pdf-session";
 import { schedulePdfCacheHousekeeping } from "@/lib/pdf-cache-api";
-import { isPdfSavedOffline, readOfflinePdfBytes } from "@/lib/offline-pdf-store";
-import { formatFileSize } from "@/lib/format";
+import { isPdfSavedOffline, readOfflinePdfBytes, removeOfflinePdf } from "@/lib/offline-pdf-store";
+import { formatDate, formatFileSize } from "@/lib/format";
 import {
   DEFAULT_PDF_CHUNK_SIZE,
   PdfRangeHttpError,
@@ -93,6 +98,8 @@ interface PdfReaderProps {
   title: string;
   fileSizeBytes?: number | null | undefined;
   md5Checksum?: string | null | undefined;
+  createdTime?: string | null | undefined;
+  modifiedTime?: string | null | undefined;
   /** Optional pre-loaded offline PDF bytes so `/offline` opens instantaneously with zero network requests. */
   offlineBytes?: Uint8Array | null | undefined;
   inverted: boolean;
@@ -142,6 +149,8 @@ export function PdfReader({
   title,
   fileSizeBytes,
   md5Checksum,
+  createdTime,
+  modifiedTime,
   offlineBytes,
   inverted,
   onToggleInverted,
@@ -219,6 +228,8 @@ export function PdfReader({
   const [secondaryMenuOpen, setSecondaryMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [docPropsOpen, setDocPropsOpen] = useState(false);
+  const [md5Copied, setMd5Copied] = useState(false);
+  const prevSidebarAllowedRef = useRef(false);
   const [scalePreset, setScalePreset] = useState<PdfScalePreset>("auto");
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [cursorMode, setCursorMode] = useState<CursorToolMode>("select");
@@ -322,13 +333,22 @@ export function PdfReader({
   );
 
   // Strictly gate cover-page thumbnail sidebar to desktop viewport AND fullscreen mode.
+  // Automatically open it by default whenever entering desktop fullscreen.
   const sidebarAllowed = canShowThumbnailSidebar(isFullscreen, viewportWidth);
 
   useEffect(() => {
-    if (!sidebarAllowed && sidebarOpen) {
+    const wasAllowed = prevSidebarAllowedRef.current;
+    prevSidebarAllowedRef.current = sidebarAllowed;
+    if (sidebarAllowed && !wasAllowed) {
+      setSidebarOpen(true);
+    } else if (!sidebarAllowed && sidebarOpen) {
       setSidebarOpen(false);
     }
   }, [sidebarAllowed, sidebarOpen]);
+
+  useEffect(() => {
+    if (!docPropsOpen) setMd5Copied(false);
+  }, [docPropsOpen]);
 
   useEffect(() => {
     const syncViewport = () => setViewportWidth(window.innerWidth);
@@ -562,7 +582,9 @@ export function PdfReader({
         const [{ session, storageKind }, pdfjsLib, localSavedBytes] = await Promise.all([
           loadPdfSession(fileId),
           import("pdfjs-dist"),
-          offlineBytes ? Promise.resolve(offlineBytes) : readOfflinePdfBytes(fileId),
+          offlineBytes
+            ? Promise.resolve(offlineBytes)
+            : readOfflinePdfBytes(fileId, fileSizeBytes),
         ]);
         if (cancelled) return;
 
@@ -572,7 +594,7 @@ export function PdfReader({
 
         pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 
-        let doc: PDFDocumentProxy;
+        let doc: PDFDocumentProxy | null = null;
 
         if (localSavedBytes && localSavedBytes.byteLength > 0) {
           // Instant zero-network load from offline-pdfs-v1 (or caller-provided bytes).
@@ -590,12 +612,32 @@ export function PdfReader({
             wasmUrl: "/pdfjs/wasm/",
           });
           activeTask = loadingTask;
-          doc = await loadingTask.promise;
-          if (cancelled) {
-            await loadingTask.destroy();
-            return;
+          try {
+            doc = await loadingTask.promise;
+            if (cancelled) {
+              await loadingTask.destroy();
+              return;
+            }
+          } catch (offlineErr) {
+            await loadingTask.destroy().catch(() => {});
+            activeTask = null;
+            if (cancelled) return;
+            const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+            if (!offlineBytes && isOnline) {
+              // Self-heal any corrupt/truncated legacy offline copy and stream online cleanly.
+              console.warn("Removing unreadable offline PDF copy and streaming online:", offlineErr);
+              await removeOfflinePdf(fileId);
+              setIsLoadedOffline(false);
+              setIsEdgeCached(false);
+              onCacheSourceChange?.(null, null);
+              doc = null;
+            } else {
+              throw offlineErr;
+            }
           }
-        } else {
+        }
+
+        if (!doc) {
           setLoadingPhase("checksum");
           setLoadingStage(
             md5Checksum
@@ -1494,177 +1536,177 @@ export function PdfReader({
         className={`pdf-chrome-wrap${toolbarHidden && !chromePinned ? " is-hidden" : ""}`}
       >
         <div className="pdf-reader-toolbar pdf-fx-toolbar" data-tour="watch-toolbar">
-          {/* Left: Sidebar toggle (desktop + fullscreen only) & Page navigation */}
-          <div className="pdf-toolbar-group pdf-toolbar-nav" aria-label="Page navigation">
-            {sidebarAllowed && (
+          {/* Left: Sidebar toggle (desktop + fullscreen only), Page switcher, Zoom controls */}
+          <div className="pdf-toolbar-left">
+            <div className="pdf-toolbar-group pdf-toolbar-nav" aria-label="Page navigation">
+              {sidebarAllowed && (
+                <button
+                  type="button"
+                  className={`pdf-tb-btn pdf-sidebar-btn${sidebarOpen ? " is-active" : ""}`}
+                  onClick={() => setSidebarOpen((open) => !open)}
+                  disabled={status !== "ready"}
+                  aria-pressed={sidebarOpen}
+                  aria-label={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
+                  title={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
+                  data-testid="pdf-sidebar-toggle"
+                >
+                  <PanelLeft size={15} />
+                </button>
+              )}
+              {sidebarAllowed && <span className="pdf-toolbar-sep" aria-hidden="true" />}
               <button
                 type="button"
-                className={`pdf-tb-btn${sidebarOpen ? " is-active" : ""}`}
-                onClick={() => setSidebarOpen((open) => !open)}
-                disabled={status !== "ready"}
-                aria-pressed={sidebarOpen}
-                aria-label={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
-                title={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
-                data-testid="pdf-sidebar-toggle"
+                className="pdf-tb-btn"
+                onClick={() => jumpToPage(currentPage - 1)}
+                disabled={status !== "ready" || currentPage <= 1 || isPageTurning}
+                aria-label="Previous page"
+                title="Previous page"
               >
-                <PanelLeft size={15} />
+                <ChevronLeft size={16} />
               </button>
-            )}
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => jumpToPage(currentPage - 1)}
-              disabled={status !== "ready" || currentPage <= 1 || isPageTurning}
-              aria-label="Previous page"
-              title="Previous page"
-            >
-              <ChevronUp size={16} />
-            </button>
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => jumpToPage(currentPage + 1)}
-              disabled={status !== "ready" || currentPage >= numPages || isPageTurning}
-              aria-label="Next page"
-              title="Next page"
-            >
-              <ChevronDown size={16} />
-            </button>
-            <form className="pdf-page-jump" onSubmit={handlePageSubmit}>
-              <input
-                type="text"
-                inputMode="numeric"
-                className="pdf-page-input"
-                value={pageInput}
-                disabled={status !== "ready" || numPages === 0 || isPageTurning}
-                onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
-                onBlur={handlePageSubmit}
-                aria-label="Current page"
-              />
-              <span className="pdf-page-total">of {numPages || "–"}</span>
-            </form>
-          </div>
+              <form className="pdf-page-jump" onSubmit={handlePageSubmit}>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="pdf-page-input"
+                  value={pageInput}
+                  disabled={status !== "ready" || numPages === 0 || isPageTurning}
+                  onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
+                  onBlur={handlePageSubmit}
+                  aria-label="Current page"
+                />
+                <span className="pdf-page-total">of {numPages || "–"}</span>
+              </form>
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={() => jumpToPage(currentPage + 1)}
+                disabled={status !== "ready" || currentPage >= numPages || isPageTurning}
+                aria-label="Next page"
+                title="Next page"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
 
-          {/* Subtle document title (desktop only) */}
-          <span
-            className="pdf-toolbar-title"
-            data-testid="pdf-toolbar-title"
-            title={title}
-          >
-            {title}
-          </span>
+            <span className="pdf-toolbar-sep pdf-toolbar-sep-mid" aria-hidden="true" />
 
-          {/* Center: Firefox PDF.js zoom group (-, +, scale select dropdown) */}
-          <div className="pdf-toolbar-group pdf-toolbar-zoom" ref={zoomMenuRef} aria-label="Zoom controls">
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => {
-                setScalePreset("custom");
-                zoomOut();
-              }}
-              disabled={status !== "ready" || zoom <= PDF_ZOOM_LEVELS[0]}
-              aria-label="Zoom out"
-              title="Zoom out (Ctrl + -)"
-            >
-              <ZoomOut size={15} />
-            </button>
-            <span className="pdf-fx-zoom-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => {
-                setScalePreset("custom");
-                zoomIn();
-              }}
-              disabled={status !== "ready" || zoom >= PDF_ZOOM_LEVELS[PDF_ZOOM_LEVELS.length - 1]!}
-              aria-label="Zoom in"
-              title="Zoom in (Ctrl + +)"
-            >
-              <ZoomIn size={15} />
-            </button>
-            <button
-              type="button"
-              className={`pdf-zoom-trigger pdf-fx-scale-select${zoomMenuOpen ? " is-active" : ""}`}
-              onClick={() => {
-                setZoomMenuOpen((o) => !o);
-                setSecondaryMenuOpen(false);
-              }}
-              disabled={status !== "ready"}
-              aria-expanded={zoomMenuOpen}
-              aria-haspopup="menu"
-              aria-label="Zoom level"
-              title="Choose zoom level"
-            >
-              <span>
-                {scalePreset === "auto" && Math.abs(zoom - 1) < 0.02
-                  ? "Auto"
-                  : formatZoomPercent(zoom)}
-              </span>
-              <ChevronDown size={13} />
-            </button>
+            {/* Zoom group immediately to the right of page switcher: [ - ] [ Auto ▾ ] [ + ] */}
+            <div className="pdf-toolbar-group pdf-toolbar-zoom" ref={zoomMenuRef} aria-label="Zoom controls">
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={() => {
+                  setScalePreset("custom");
+                  zoomOut();
+                }}
+                disabled={status !== "ready" || zoom <= PDF_ZOOM_LEVELS[0]}
+                aria-label="Zoom out"
+                title="Zoom out (Ctrl + -)"
+              >
+                <ZoomOut size={15} />
+              </button>
+              <button
+                type="button"
+                className={`pdf-zoom-trigger pdf-fx-scale-select${zoomMenuOpen ? " is-active" : ""}`}
+                onClick={() => {
+                  setZoomMenuOpen((o) => !o);
+                  setSecondaryMenuOpen(false);
+                }}
+                disabled={status !== "ready"}
+                aria-expanded={zoomMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Zoom level"
+                title="Choose zoom level"
+              >
+                <span>
+                  {scalePreset === "auto" && Math.abs(zoom - 1) < 0.02
+                    ? "Auto"
+                    : formatZoomPercent(zoom)}
+                </span>
+                <ChevronDown size={13} />
+              </button>
+              <button
+                type="button"
+                className="pdf-tb-btn"
+                onClick={() => {
+                  setScalePreset("custom");
+                  zoomIn();
+                }}
+                disabled={status !== "ready" || zoom >= PDF_ZOOM_LEVELS[PDF_ZOOM_LEVELS.length - 1]!}
+                aria-label="Zoom in"
+                title="Zoom in (Ctrl + +)"
+              >
+                <ZoomIn size={15} />
+              </button>
 
-            {zoomMenuOpen && (
-              <div className="pdf-zoom-popover pdf-fx-popover" role="menu" aria-label="Zoom presets">
-                <div className="pdf-fx-preset-list">
-                  {(
-                    [
-                      { id: "auto", label: "Automatic Zoom" },
-                      { id: "page-actual", label: "Actual Size" },
-                      { id: "page-fit", label: "Page Fit" },
-                      { id: "page-width", label: "Page Width" },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="menuitem"
-                      className={`pdf-fx-menu-row${scalePreset === item.id ? " is-selected" : ""}`}
-                      onClick={() => applyScalePreset(item.id)}
-                    >
-                      <span>{item.label}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="pdf-fx-menu-divider" role="separator" />
-                <div className="pdf-zoom-slider-row">
-                  <input
-                    type="range"
-                    min={50}
-                    max={400}
-                    step={5}
-                    value={Math.round(zoom * 100)}
-                    onChange={(e) => {
-                      setScalePreset("custom");
-                      zoomTo(Number(e.target.value) / 100, false, false);
-                    }}
-                    aria-label="Fine zoom slider"
-                    className="pdf-zoom-slider"
-                  />
-                  <span className="pdf-zoom-slider-val">{formatZoomPercent(zoom)}</span>
-                </div>
-                <div className="pdf-zoom-preset-grid">
-                  {PDF_ZOOM_LEVELS.map((level) => {
-                    const selected = scalePreset === "custom" && Math.abs(zoom - level) < 0.01;
-                    return (
+              {zoomMenuOpen && (
+                <div className="pdf-zoom-popover pdf-fx-popover" role="menu" aria-label="Zoom presets">
+                  <div className="pdf-fx-preset-list">
+                    {(
+                      [
+                        { id: "auto", label: "Automatic Zoom" },
+                        { id: "page-actual", label: "Actual Size" },
+                        { id: "page-fit", label: "Page Fit" },
+                        { id: "page-width", label: "Page Width" },
+                      ] as const
+                    ).map((item) => (
                       <button
-                        key={level}
+                        key={item.id}
                         type="button"
                         role="menuitem"
-                        className={`pdf-zoom-preset${selected ? " is-selected" : ""}`}
-                        onClick={() => {
-                          setScalePreset("custom");
-                          zoomTo(level, false, true);
-                          setZoomMenuOpen(false);
-                        }}
+                        className={`pdf-fx-menu-row${scalePreset === item.id ? " is-selected" : ""}`}
+                        onClick={() => applyScalePreset(item.id)}
                       >
-                        {formatZoomPercent(level)}
+                        <span>{item.label}</span>
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
+                  <div className="pdf-fx-menu-divider" role="separator" />
+                  <div className="pdf-zoom-slider-row">
+                    <input
+                      type="range"
+                      min={50}
+                      max={400}
+                      step={5}
+                      value={Math.round(zoom * 100)}
+                      onChange={(e) => {
+                        setScalePreset("custom");
+                        zoomTo(Number(e.target.value) / 100, false, false);
+                      }}
+                      aria-label="Fine zoom slider"
+                      className="pdf-zoom-slider"
+                      style={
+                        {
+                          "--slider-pct": `${Math.min(100, Math.max(0, ((Math.round(zoom * 100) - 50) / 350) * 100))}%`,
+                        } as React.CSSProperties
+                      }
+                    />
+                    <span className="pdf-zoom-slider-val">{formatZoomPercent(zoom)}</span>
+                  </div>
+                  <div className="pdf-zoom-preset-grid">
+                    {PDF_ZOOM_LEVELS.map((level) => {
+                      const selected = scalePreset === "custom" && Math.abs(zoom - level) < 0.01;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          role="menuitem"
+                          className={`pdf-zoom-preset${selected ? " is-selected" : ""}`}
+                          onClick={() => {
+                            setScalePreset("custom");
+                            zoomTo(level, false, true);
+                            setZoomMenuOpen(false);
+                          }}
+                        >
+                          {formatZoomPercent(level)}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* Right: Essential controls + collapsed secondary tools menu (>>) */}
@@ -1989,6 +2031,17 @@ export function PdfReader({
               >
                 <Highlighter size={14} />
                 <span>Highlight</span>
+              </button>
+              <button
+                type="button"
+                className={`pdf-ink-btn${inkTool === "text" ? " is-active" : ""}`}
+                onClick={() => setInkTool("text")}
+                aria-pressed={inkTool === "text"}
+                title="Add text note on page"
+                data-testid="pdf-ink-text-btn"
+              >
+                <Type size={14} />
+                <span>Text</span>
               </button>
               <button
                 type="button"
@@ -2482,18 +2535,44 @@ export function PdfReader({
                   <dd>{formatFileSize(fileSizeBytes)}</dd>
                 </>
               ) : null}
+              <dt>Created</dt>
+              <dd>{formatDate(createdTime ?? null) ?? "—"}</dd>
+              <dt>Modified</dt>
+              <dd>{formatDate(modifiedTime ?? null) ?? "—"}</dd>
               <dt>Offline copy</dt>
               <dd>{isLoadedOffline || isPdfSavedOffline(fileId) ? "Saved offline" : "Not saved"}</dd>
               <dt>Fast web view</dt>
               <dd>{isLinearized ? "Yes (linearized)" : isLoadedOffline ? "Full local copy" : "Standard"}</dd>
               <dt>Rotation</dt>
               <dd>{rotation}°</dd>
-              {md5Checksum ? (
-                <>
-                  <dt>Checksum</dt>
-                  <dd className="pdf-doc-props-mono">{md5Checksum.slice(0, 16)}…</dd>
-                </>
-              ) : null}
+              <dt>Checksum</dt>
+              <dd>
+                {md5Checksum ? (
+                  <div className="pdf-doc-props-copy-row">
+                    <code className="pdf-doc-props-mono" title={md5Checksum}>
+                      {md5Checksum}
+                    </code>
+                    <button
+                      type="button"
+                      className={`pdf-doc-props-copy-btn${md5Copied ? " is-copied" : ""}`}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(md5Checksum).then(() => {
+                          setMd5Copied(true);
+                          window.setTimeout(() => setMd5Copied(false), 1800);
+                        });
+                      }}
+                      aria-label={md5Copied ? "Checksum copied" : "Copy MD5 checksum"}
+                      title={md5Copied ? "Copied" : "Copy checksum"}
+                      data-testid="pdf-doc-props-copy-md5"
+                    >
+                      {md5Copied ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{md5Copied ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                ) : (
+                  "—"
+                )}
+              </dd>
             </dl>
           </div>
         </div>

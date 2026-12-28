@@ -37,18 +37,27 @@ export async function exportAnnotatedPdf(
   sourceUrl: string,
   inkDoc: InkDocumentMap,
   originalFilename: string,
+  sourceBytes?: Uint8Array | null,
 ): Promise<void> {
-  const [{ PDFDocument, rgb, LineCapStyle }, response] = await Promise.all([
+  const [{ PDFDocument, StandardFonts, rgb, LineCapStyle }, pdfBytes] = await Promise.all([
     import("pdf-lib"),
-    fetch(sourceUrl),
+    sourceBytes && sourceBytes.byteLength > 0
+      ? Promise.resolve(
+          sourceBytes.buffer.slice(
+            sourceBytes.byteOffset,
+            sourceBytes.byteOffset + sourceBytes.byteLength,
+          ) as ArrayBuffer,
+        )
+      : fetch(sourceUrl).then(async (response) => {
+          if (!response.ok) {
+            throw new Error(`Could not fetch PDF (${response.status})`);
+          }
+          return response.arrayBuffer();
+        }),
   ]);
 
-  if (!response.ok) {
-    throw new Error(`Could not fetch PDF (${response.status})`);
-  }
-
-  const pdfBytes = await response.arrayBuffer();
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const textFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const pages = pdfDoc.getPages();
 
   for (const [pageKey, strokes] of Object.entries(inkDoc)) {
@@ -62,6 +71,26 @@ export async function exportAnnotatedPdf(
       if (stroke.points.length === 0) continue;
       const { r, g, b } = hexToRgbUnit(stroke.color);
       const color = rgb(r, g, b);
+
+      if (stroke.tool === "text") {
+        const pt = stroke.points[0];
+        const rawText = stroke.text?.trim();
+        if (!pt || !rawText) continue;
+        const fontSize = Math.max(8, (stroke.fontSize ?? 0.022) * height);
+        const lineHeight = fontSize * 1.26;
+        const lines = rawText.split("\n");
+        lines.forEach((line, idx) => {
+          page.drawText(line, {
+            x: pt.x * width,
+            y: height - pt.y * height - fontSize - idx * lineHeight,
+            size: fontSize,
+            font: textFont,
+            color,
+          });
+        });
+        continue;
+      }
+
       const thickness = Math.max(0.8, stroke.width * width);
       const opacity = stroke.tool === "highlighter" ? getHighlighterOpacity(stroke.color) : 1;
       const lineCap =

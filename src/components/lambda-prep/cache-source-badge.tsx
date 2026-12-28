@@ -107,6 +107,10 @@ export function CacheSourceBadge({ source, edgeColo }: CacheSourceBadgeProps) {
   const active = CACHE_SOURCE_META[source];
   const ActiveIcon = active.Icon;
   const edgeLocation = formatEdgeLocation(edgeColo);
+  const badgeLabel =
+    source === "hit" && edgeLocation?.code
+      ? `${active.label} - ${edgeLocation.code}`
+      : active.label;
   const edgeCityCaption = edgeLocation
     ? source === "hit"
       ? `Cached in ${edgeLocation.label}`
@@ -138,13 +142,13 @@ export function CacheSourceBadge({ source, edgeColo }: CacheSourceBadgeProps) {
         }}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`PDF source: ${active.label}. Click for details.`}
+        aria-label={`PDF source: ${badgeLabel}. Click for details.`}
         data-testid="pdf-cache-badge"
         data-cache-source={source}
         className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active.pillClass}`}
       >
         <ActiveIcon size={13} aria-hidden="true" />
-        <span>{active.label}</span>
+        <span>{badgeLabel}</span>
       </button>
 
       {open && (

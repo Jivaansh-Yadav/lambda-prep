@@ -11,7 +11,8 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  isPdfSavedOffline,
+  getOfflinePdfMeta,
+  readOfflinePdfBytes,
   removeOfflinePdf,
   savePdfOffline,
   subscribeOfflinePdfs,
@@ -26,12 +27,25 @@ interface OfflineDownloadButtonProps {
   title: string;
   inlineUrl: string;
   downloadUrl: string;
+  mimeType?: string | null | undefined;
+  isImage?: boolean | undefined;
   md5Checksum?: string | null | undefined;
   sizeBytes?: number | null | undefined;
   classLabel?: string | undefined;
   href?: string | undefined;
   inkDoc?: InkDocumentMap | undefined;
   totalStrokeCount?: number | undefined;
+  onDownloadAnnotated?: (() => Promise<void>) | undefined;
+}
+
+function withFullDownloadParam(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl, typeof window !== "undefined" ? window.location.origin : "http://localhost");
+    parsed.searchParams.set("full", "1");
+    return rawUrl.startsWith("http") ? parsed.toString() : `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}full=1`;
+  }
 }
 
 /**
@@ -45,14 +59,17 @@ interface OfflineDownloadButtonProps {
 export function OfflineDownloadButton({
   fileId,
   title,
-  inlineUrl,
+  inlineUrl: _inlineUrl,
   downloadUrl,
+  mimeType,
+  isImage = false,
   md5Checksum,
   sizeBytes,
   classLabel,
   href,
   inkDoc,
   totalStrokeCount = 0,
+  onDownloadAnnotated,
 }: OfflineDownloadButtonProps) {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -63,13 +80,25 @@ export function OfflineDownloadButton({
   const anchorRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const isFullySavedOffline = useCallback(
+    (id: string) => {
+      const meta = getOfflinePdfMeta(id);
+      if (!meta) return false;
+      if (sizeBytes && Number.isFinite(sizeBytes) && sizeBytes > 0 && meta.sizeBytes < Math.trunc(sizeBytes)) {
+        return false;
+      }
+      return true;
+    },
+    [sizeBytes],
+  );
+
   useEffect(() => {
-    const sync = () => setSaved(isPdfSavedOffline(fileId));
+    const sync = () => setSaved(isFullySavedOffline(fileId));
     sync();
     setMenuOpen(false);
     setErrorMsg(null);
     return subscribeOfflinePdfs(sync);
-  }, [fileId]);
+  }, [fileId, isFullySavedOffline]);
 
   useEffect(() => {
     return () => {
@@ -105,8 +134,9 @@ export function OfflineDownloadButton({
 
     const result = await savePdfOffline({
       fileId,
-      url: inlineUrl,
+      url: withFullDownloadParam(downloadUrl),
       name: title,
+      mimeType: mimeType ?? (isImage ? "image/png" : "application/pdf"),
       md5Checksum,
       knownSizeBytes: sizeBytes,
       classLabel,
@@ -125,14 +155,14 @@ export function OfflineDownloadButton({
       setErrorMsg(result.message);
       setProgress(0);
     }
-  }, [classLabel, fileId, href, inlineUrl, md5Checksum, saving, sizeBytes, title]);
+  }, [classLabel, downloadUrl, fileId, href, isImage, md5Checksum, mimeType, saving, sizeBytes, title]);
 
   const handleLocalDownload = useCallback(async () => {
     setMenuOpen(false);
     const downloadedFromCache = await triggerOfflineLocalDownload(fileId, title);
     if (!downloadedFromCache && typeof document !== "undefined") {
       const a = document.createElement("a");
-      a.href = downloadUrl;
+      a.href = withFullDownloadParam(downloadUrl);
       a.download = title;
       document.body.appendChild(a);
       a.click();
@@ -141,18 +171,29 @@ export function OfflineDownloadButton({
   }, [downloadUrl, fileId, title]);
 
   const handleDownloadAnnotated = useCallback(async () => {
-    if (!inkDoc || totalStrokeCount <= 0) return;
+    if (totalStrokeCount <= 0) return;
     setMenuOpen(false);
     setExportingAnnotated(true);
     try {
-      await exportAnnotatedPdf(inlineUrl, inkDoc, title);
+      if (onDownloadAnnotated) {
+        await onDownloadAnnotated();
+        return;
+      }
+      if (!inkDoc) return;
+      const cachedBytes = await readOfflinePdfBytes(fileId, sizeBytes);
+      await exportAnnotatedPdf(
+        withFullDownloadParam(downloadUrl),
+        inkDoc,
+        title,
+        cachedBytes,
+      );
     } catch (err) {
-      console.error("Annotated PDF export failed:", err);
-      setErrorMsg("Unable to export annotated PDF while offline.");
+      console.error("Annotated export failed:", err);
+      setErrorMsg(`Unable to export annotated ${isImage ? "image" : "PDF"}.`);
     } finally {
       setExportingAnnotated(false);
     }
-  }, [inlineUrl, inkDoc, title, totalStrokeCount]);
+  }, [downloadUrl, fileId, inkDoc, isImage, onDownloadAnnotated, sizeBytes, title, totalStrokeCount]);
 
   const handleRemoveOffline = useCallback(async () => {
     setMenuOpen(false);
@@ -210,7 +251,7 @@ export function OfflineDownloadButton({
       )}
 
       {menuOpen && saved && (
-        <div className="offline-dl-popover" role="menu" aria-label="Offline PDF options">
+        <div className="offline-dl-popover" role="menu" aria-label={isImage ? "Offline image options" : "Offline PDF options"}>
           <button
             type="button"
             role="menuitem"
@@ -219,12 +260,12 @@ export function OfflineDownloadButton({
           >
             <FileDown size={15} />
             <span>
-              <strong>Download PDF locally</strong>
+              <strong>{isImage ? "Download image locally" : "Download PDF locally"}</strong>
               <small>{sizeHint ? `Save ${sizeHint} file to device` : "Save file to device"}</small>
             </span>
           </button>
 
-          {totalStrokeCount > 0 && inkDoc && (
+          {totalStrokeCount > 0 && (inkDoc || onDownloadAnnotated) && (
             <button
               type="button"
               role="menuitem"
@@ -234,8 +275,12 @@ export function OfflineDownloadButton({
             >
               <FileCheck2 size={15} />
               <span>
-                <strong>{exportingAnnotated ? "Preparing PDF…" : "Download with annotations"}</strong>
-                <small>{totalStrokeCount} stroke{totalStrokeCount === 1 ? "" : "s"} embedded</small>
+                <strong>
+                  {exportingAnnotated
+                    ? (isImage ? "Preparing PNG…" : "Preparing PDF…")
+                    : "Download with annotations"}
+                </strong>
+                <small>{totalStrokeCount} annotation{totalStrokeCount === 1 ? "" : "s"} embedded</small>
               </span>
             </button>
           )}
@@ -249,7 +294,7 @@ export function OfflineDownloadButton({
             <HardDrive size={15} />
             <span>
               <strong>Open offline library</strong>
-              <small>Browse all saved PDFs</small>
+              <small>Browse all saved files</small>
             </span>
           </Link>
 

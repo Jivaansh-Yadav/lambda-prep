@@ -17,7 +17,7 @@ import { extractColoFromCfRay, normalizeColoCode } from "./cf-edge-colo";
 import type { CloudflareExecutionContext, EdgeCacheLike } from "./files-list-server";
 import { isLinearizedPdfHeader, LINEARIZED_HEADER_SCAN_BYTES } from "./pdf-linearization";
 import { RateLimiter } from "./rate-limit";
-import { resolveFileMetadata } from "./resource-lookup-server";
+import { resolveFileByMd5, resolveFileMetadata } from "./resource-lookup-server";
 
 const DOWNLOAD_WINDOW_MS = 10 * 60 * 1000;
 const MAX_DOWNLOADS_PER_IP = 120;
@@ -355,15 +355,25 @@ export async function handleResourceDownload(
   }
 
   const url = new URL(request.url);
-  const rawId = url.searchParams.get("id")?.trim() ?? "";
+  const rawMd5Param = normalizeMd5Checksum(url.searchParams.get("md5"));
+  let rawId = url.searchParams.get("id")?.trim() ?? "";
+  let preResolvedByMd5: Awaited<ReturnType<typeof resolveFileByMd5>> = null;
+  if (!rawId && rawMd5Param) {
+    preResolvedByMd5 = await resolveFileByMd5(rawMd5Param);
+    if (!preResolvedByMd5) {
+      return new Response("Resource not found for md5", { status: 404 });
+    }
+    rawId = preResolvedByMd5.fileId;
+  }
   if (!isValidDriveFileId(rawId)) {
     return new Response("Invalid file id", { status: 400 });
   }
 
   const mode: DownloadDispositionMode =
     url.searchParams.get("mode")?.trim().toLowerCase() === "inline" ? "inline" : "attachment";
+  const forceFullDownload = url.searchParams.get("full")?.trim() === "1";
   const requestedVersion = normalizeMd5Checksum(url.searchParams.get("v"));
-  const rangeHeader = sanitizeRangeHeader(request.headers.get("range"));
+  const rangeHeader = forceFullDownload ? null : sanitizeRangeHeader(request.headers.get("range"));
 
   const ip = readRequestIp(request);
   const rate = downloadLimiter.hit(rangeHeader ? `range|${ip}` : `download|${ip}`, {
@@ -377,7 +387,7 @@ export async function handleResourceDownload(
     });
   }
 
-  const catalogMeta = await resolveFileMetadata(rawId);
+  const catalogMeta = preResolvedByMd5 ?? (await resolveFileMetadata(rawId));
   const catalogVersion = normalizeMd5Checksum(catalogMeta?.md5Checksum);
   const canonicalVersion = catalogVersion ?? requestedVersion;
   const catalogSizeBytes =
@@ -405,7 +415,9 @@ export async function handleResourceDownload(
 
   // Fixed 2 MB aligned block caching path is the single hot path for inline PDF viewing
   // & all Range requests when file size is known in O(1) from the catalog (zero legacy lookups).
+  // Explicit `?full=1` bypasses slicing so offline saves always receive the full `200 OK` PDF.
   const isInlineAlignedCandidate =
+    !forceFullDownload &&
     request.method === "GET" &&
     knownTotalSize !== null &&
     knownTotalSize > 0 &&
@@ -505,6 +517,7 @@ export async function handleResourceDownload(
   // Fixed 2 MB aligned block caching path for inline PDF viewing & all Range requests
   // whenever total file size is known in O(1) from the catalog (or Drive metadata).
   const useAlignedBlocks =
+    !forceFullDownload &&
     request.method === "GET" &&
     knownTotalSize !== null &&
     knownTotalSize > 0 &&

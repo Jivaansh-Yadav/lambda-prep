@@ -14,3 +14,15 @@ export function formatFileSize(sizeBytes: number | null): string | null {
   const mb = sizeBytes / (1024 * 1024);
   return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
 }
+
+/** ISO timestamp → "14 Mar 2026" (locale-friendly short date). Null for missing/invalid values. */
+export function formatDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}

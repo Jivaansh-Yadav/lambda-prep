@@ -315,6 +315,68 @@ export function findFolderPathForFile(folders: ResourceFolderNode[], fileId: str
   return null;
 }
 
+export function getNormalizedItemMd5(item: { md5Checksum?: string | null | undefined }): string | null {
+  const raw = item.md5Checksum?.trim().toLowerCase();
+  return raw && /^[a-f0-9]{32}$/.test(raw) ? raw : null;
+}
+
+/** Builds a canonical resource deep-link URL using `?md5=<checksum>` when available,
+ * falling back to `?file=<driveId>` for items without a binary MD5 (e.g. Google Docs). */
+export function buildResourceShareUrl(params: {
+  origin: string;
+  sourcePath: string;
+  classSlug?: string | undefined;
+  subject?: string | undefined;
+  item: Pick<ResourceItem, 'id' | 'md5Checksum'>;
+}): string {
+  const q = new URLSearchParams();
+  if (params.classSlug) q.set('class', params.classSlug);
+  if (params.subject) q.set('subject', params.subject);
+  const md5 = getNormalizedItemMd5(params.item);
+  if (md5) q.set('md5', md5);
+  else q.set('file', params.item.id);
+  return `${params.origin}${params.sourcePath}?${q.toString()}`;
+}
+
+/** Find the folder path containing a file matching the given 32-char hex MD5 checksum. */
+export function findFolderPathForMd5(folders: ResourceFolderNode[], md5: string): ResourceFolderNode[] | null {
+  const target = md5.trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(target)) return null;
+  for (const folder of folders) {
+    for (const child of folder.children) {
+      if (!isFolderNode(child) && getNormalizedItemMd5(child) === target) return [folder];
+      if (isFolderNode(child)) {
+        const nested = findFolderPathForMd5([child], target);
+        if (nested) return [folder, ...nested];
+      }
+    }
+  }
+  return null;
+}
+
+/** Resolve a Drive file MD5 checksum against a subject's loose items + nested folders. */
+export function findItemInSubjectByMd5(
+  subjectItems: ResourceItem[],
+  editorFolders: ResourceFolderNode[] | undefined,
+  md5: string
+): { item: ResourceItem; folderScope: ResourceFolderNode | null } | null {
+  const target = md5.trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(target)) return null;
+  const loose = subjectItems.find(i => getNormalizedItemMd5(i) === target);
+  if (loose) return { item: loose, folderScope: null };
+  if (editorFolders?.length) {
+    const path = findFolderPathForMd5(editorFolders, target);
+    if (path) {
+      const folderScope = path[path.length - 1]!;
+      const item = folderScope.children.find(
+        (c): c is ResourceItem => !isFolderNode(c) && getNormalizedItemMd5(c) === target
+      );
+      if (item) return { item, folderScope };
+    }
+  }
+  return null;
+}
+
 /** Resolve a Drive file id against a subject's loose items + its Editor's
  * Choice folder tree (used to reopen a deep-linked `?file=<id>` resource).
  * Returns the matching item plus the immediate folder it lives in, if any —

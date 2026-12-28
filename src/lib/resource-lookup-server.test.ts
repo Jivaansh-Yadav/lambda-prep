@@ -1,15 +1,50 @@
 import { describe, expect, it } from "vitest";
-import { getCatalogMd5Coverage } from "./resource-lookup-server";
+import { getCatalogMd5Coverage, resolveFileByMd5 } from "./resource-lookup-server";
+import { buildResourceShareUrl, findItemInSubjectByMd5 } from "./resources-data";
 
 describe("getCatalogMd5Coverage", () => {
-  it("reports real MD5 checksum counts and surfaces datasets missing checksums", async () => {
+  it("reports real MD5 checksum counts, excludes Google Docs, and supports O(1) MD5 lookup", async () => {
     const coverage = await getCatalogMd5Coverage();
     expect(coverage.total).toBeGreaterThan(0);
     expect(coverage.withMd5 + coverage.missingMd5).toBe(coverage.total);
+    expect(coverage.skippedGoogleApps).toBeGreaterThan(0);
     expect(coverage.percent).toBeGreaterThanOrEqual(0);
     expect(coverage.percent).toBeLessThanOrEqual(100);
     expect(coverage.datasets.length).toBeGreaterThan(0);
     const sum = coverage.datasets.reduce((acc, d) => acc + d.total, 0);
     expect(sum).toBe(coverage.total);
+
+    // Invalid MD5 returns null
+    expect(await resolveFileByMd5("not-an-md5")).toBeNull();
+  });
+
+  it("builds canonical ?md5= share URLs and falls back to ?file= when MD5 is absent", () => {
+    const md5 = "d41d8cd98f00b204e9800998ecf8427e";
+    expect(
+      buildResourceShareUrl({
+        origin: "https://lambdaprep.example",
+        sourcePath: "/resources/community",
+        classSlug: "icse-10",
+        subject: "Physics",
+        item: { id: "drive123456", md5Checksum: md5.toUpperCase() },
+      })
+    ).toBe(`https://lambdaprep.example/resources/community?class=icse-10&subject=Physics&md5=${md5}`);
+
+    expect(
+      buildResourceShareUrl({
+        origin: "https://lambdaprep.example",
+        sourcePath: "/resources/community",
+        classSlug: "icse-10",
+        subject: "Physics",
+        item: { id: "doc12345678", md5Checksum: null },
+      })
+    ).toBe("https://lambdaprep.example/resources/community?class=icse-10&subject=Physics&file=doc12345678");
+
+    const found = findItemInSubjectByMd5(
+      [{ id: "drive123456", name: "Sample.pdf", group: "General", md5Checksum: md5 }],
+      undefined,
+      md5
+    );
+    expect(found?.item.id).toBe("drive123456");
   });
 });

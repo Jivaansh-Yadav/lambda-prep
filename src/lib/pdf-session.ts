@@ -119,14 +119,18 @@ function sanitizeInkMap(raw: unknown): InkDocumentMap {
     for (const item of v) {
       if (!item || typeof item !== "object") continue;
       const s = item as Record<string, unknown>;
+      const tool = s["tool"];
       if (
         typeof s["id"] !== "string" ||
-        (s["tool"] !== "pen" && s["tool"] !== "highlighter") ||
+        (tool !== "pen" && tool !== "highlighter" && tool !== "text") ||
         typeof s["color"] !== "string" ||
         typeof s["width"] !== "number" ||
         !Number.isFinite(s["width"]) ||
         !Array.isArray(s["points"])
       ) {
+        continue;
+      }
+      if (tool === "text" && (typeof s["text"] !== "string" || !s["text"].trim())) {
         continue;
       }
       const points: InkPoint[] = [];
@@ -139,19 +143,32 @@ function sanitizeInkMap(raw: unknown): InkDocumentMap {
         ) {
           const x = (pt as Record<string, unknown>)["x"] as number;
           const y = (pt as Record<string, unknown>)["y"] as number;
+          const rawW = (pt as Record<string, unknown>)["w"];
           if (Number.isFinite(x) && Number.isFinite(y)) {
-            points.push({ x, y });
+            points.push(
+              typeof rawW === "number" && Number.isFinite(rawW) ? { x, y, w: rawW } : { x, y },
+            );
           }
         }
       }
       if (points.length > 0) {
-        strokes.push({
+        const stroke: InkStroke = {
           id: s["id"],
-          tool: s["tool"],
+          tool,
           color: s["color"],
           width: s["width"],
           points,
-        });
+        };
+        if (s["inkStyle"] === "relative" || s["inkStyle"] === "uniform") {
+          stroke.inkStyle = s["inkStyle"];
+        }
+        if (tool === "text" && typeof s["text"] === "string") {
+          stroke.text = s["text"];
+          if (typeof s["fontSize"] === "number" && Number.isFinite(s["fontSize"])) {
+            stroke.fontSize = s["fontSize"];
+          }
+        }
+        strokes.push(stroke);
       }
     }
     if (strokes.length > 0) {

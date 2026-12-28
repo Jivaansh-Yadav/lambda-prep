@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   INK_COLORS,
   computeRelativePointWidth,
   createInkStrokeId,
   eraseStrokeAtPoint,
+  hitTestStroke,
   normalizePointerPoint,
   traceRelativeRibbonPath,
   traceSmoothStrokePath,
@@ -30,20 +38,57 @@ interface PdfInkLayerProps {
   onStrokesReplace: (pageNumber: number, nextStrokes: InkStroke[]) => void;
 }
 
+interface TextDraftState {
+  id: string | null;
+  x: number;
+  y: number;
+  value: string;
+  color: string;
+  fontSize: number;
+}
+
 function getHighlighterAlpha(color: string): number {
   const match = INK_COLORS.find((c) => c.value.toLowerCase() === color.toLowerCase());
   return match?.highlighterAlpha ?? 0.34;
 }
 
-function drawStroke(
+function mapWidthToFontSize(penWidth: number): number {
+  if (penWidth <= 0.003) return 0.017;
+  if (penWidth <= 0.006) return 0.023;
+  return 0.032;
+}
+
+export function drawStroke(
   ctx: CanvasRenderingContext2D,
-  stroke: Pick<InkStroke, "tool" | "color" | "width" | "inkStyle" | "points">,
+  stroke: Pick<InkStroke, "tool" | "color" | "width" | "inkStyle" | "points" | "text" | "fontSize">,
   cssWidth: number,
   cssHeight: number,
   inverted: boolean,
 ): void {
   if (stroke.points.length === 0) return;
   ctx.save();
+  if (stroke.tool === "text") {
+    const anchor = stroke.points[0];
+    const content = stroke.text?.trim();
+    if (anchor && content) {
+      const fontPx = Math.max(10, Math.round((stroke.fontSize ?? 0.023) * cssHeight));
+      const lineHeight = fontPx * 1.26;
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.textBaseline = "top";
+      ctx.fillStyle = stroke.color;
+      const lines = content.split("\n");
+      const startX = anchor.x * cssWidth;
+      const startY = anchor.y * cssHeight;
+      for (let i = 0; i < lines.length; i += 1) {
+        ctx.fillText(lines[i] ?? "", startX, startY + i * lineHeight);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
   const baseWidthPx = Math.max(1.25, stroke.width * cssWidth);
   if (stroke.tool === "highlighter") {
     ctx.globalAlpha = getHighlighterAlpha(stroke.color);
@@ -75,8 +120,9 @@ function drawStroke(
 }
 
 /**
- * Transparent per-page ink annotation overlay.
+ * Transparent per-page ink & text annotation overlay.
  * - Supports lightweight single-fill Excalidraw-style stroke-relative pen ink
+ * - Supports inline editable text annotations (type directly on any PDF page)
  * - Uses bounding-box-accelerated pixel/segment erasing so partial strokes split cleanly
  * - Throttles live redraws to `requestAnimationFrame` to stay smooth on low-end devices
  */
@@ -97,12 +143,31 @@ export function PdfInkLayer({
   onStrokesReplace,
 }: PdfInkLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textInputRef = useRef<HTMLTextAreaElement>(null);
   const livePointsRef = useRef<InkPoint[] | null>(null);
   const lastSampleTimeRef = useRef<number>(0);
   const activePointerIdRef = useRef<number | null>(null);
   const workingStrokesRef = useRef<InkStroke[] | null>(null);
   const eraseDirtyRef = useRef(false);
   const rafRef = useRef<number | null>(null);
+  const [textDraft, setTextDraft] = useState<TextDraftState | null>(null);
+
+  // Focus inline text box immediately upon placement.
+  useEffect(() => {
+    if (textDraft) {
+      const id = window.requestAnimationFrame(() => {
+        textInputRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [textDraft?.x, textDraft?.y, textDraft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Close draft cleanly when draw mode turns off or tool switches away from text.
+  useEffect(() => {
+    if ((!active || tool !== "text") && textDraft) {
+      setTextDraft(null);
+    }
+  }, [active, tool, textDraft]);
 
   const redraw = useCallback(
     (previewPoints?: readonly InkPoint[] | null) => {
@@ -110,7 +175,9 @@ export function PdfInkLayer({
       if (!canvas || width <= 0 || height <= 0) return;
 
       const activeList = workingStrokesRef.current ?? strokes;
-      const hasPreview = Boolean(previewPoints && previewPoints.length > 0 && tool !== "eraser");
+      const hasPreview = Boolean(
+        previewPoints && previewPoints.length > 0 && tool !== "eraser" && tool !== "text",
+      );
       if (!active && activeList.length === 0 && !hasPreview) {
         if (canvas.width !== 0 || canvas.height !== 0) {
           canvas.width = 0;
@@ -132,10 +199,12 @@ export function PdfInkLayer({
       ctx.clearRect(0, 0, width, height);
 
       for (const stroke of activeList) {
+        // Hide the item currently being edited inside the inline textarea.
+        if (textDraft?.id && stroke.id === textDraft.id) continue;
         drawStroke(ctx, stroke, width, height, inverted);
       }
 
-      if (previewPoints && previewPoints.length > 0 && tool !== "eraser") {
+      if (previewPoints && previewPoints.length > 0 && tool !== "eraser" && tool !== "text") {
         drawStroke(
           ctx,
           {
@@ -151,7 +220,20 @@ export function PdfInkLayer({
         );
       }
     },
-    [active, color, dprCap, height, highlighterWidth, inkStyle, inverted, penWidth, strokes, tool, width],
+    [
+      active,
+      color,
+      dprCap,
+      height,
+      highlighterWidth,
+      inkStyle,
+      inverted,
+      penWidth,
+      strokes,
+      textDraft?.id,
+      tool,
+      width,
+    ],
   );
 
   const scheduleRedraw = useCallback(() => {
@@ -174,6 +256,44 @@ export function PdfInkLayer({
   useEffect(() => {
     redraw(livePointsRef.current);
   }, [redraw]);
+
+  const commitTextDraft = useCallback(
+    (draft: TextDraftState | null) => {
+      if (!draft) return;
+      setTextDraft(null);
+      const trimmed = draft.value.replace(/\s+$/g, "");
+      if (draft.id) {
+        if (!trimmed) {
+          onStrokesReplace(
+            pageNumber,
+            strokes.filter((s) => s.id !== draft.id),
+          );
+          return;
+        }
+        onStrokesReplace(
+          pageNumber,
+          strokes.map((s) =>
+            s.id === draft.id
+              ? { ...s, text: trimmed, color: draft.color, fontSize: draft.fontSize }
+              : s,
+          ),
+        );
+        return;
+      }
+      if (!trimmed) return;
+      const annotation: InkStroke = {
+        id: createInkStrokeId(),
+        tool: "text",
+        color: draft.color,
+        width: penWidth,
+        text: trimmed,
+        fontSize: draft.fontSize,
+        points: [{ x: draft.x, y: draft.y }],
+      };
+      onStrokeCommit(pageNumber, annotation);
+    },
+    [onStrokeCommit, onStrokesReplace, pageNumber, penWidth, strokes],
+  );
 
   const eraseAtPoint = useCallback(
     (pt: InkPoint) => {
@@ -204,10 +324,42 @@ export function PdfInkLayer({
     if (!canvas) return;
     e.preventDefault();
     e.stopPropagation();
+
+    const pt = normalizePointerPoint(e.clientX, e.clientY, canvas.getBoundingClientRect());
+    if (tool === "text") {
+      if (textDraft) {
+        commitTextDraft(textDraft);
+        return;
+      }
+      // Clicking an existing text annotation lets the user edit it directly.
+      const existingText = [...strokes]
+        .reverse()
+        .find((s) => s.tool === "text" && hitTestStroke(s, pt, 0.014));
+      if (existingText && existingText.points[0]) {
+        setTextDraft({
+          id: existingText.id,
+          x: existingText.points[0].x,
+          y: existingText.points[0].y,
+          value: existingText.text ?? "",
+          color: existingText.color,
+          fontSize: existingText.fontSize ?? mapWidthToFontSize(penWidth),
+        });
+        return;
+      }
+      setTextDraft({
+        id: null,
+        x: Math.min(0.88, Math.max(0.02, pt.x)),
+        y: Math.min(0.92, Math.max(0.02, pt.y)),
+        value: "",
+        color,
+        fontSize: mapWidthToFontSize(penWidth),
+      });
+      return;
+    }
+
     canvas.setPointerCapture(e.pointerId);
     activePointerIdRef.current = e.pointerId;
 
-    const pt = normalizePointerPoint(e.clientX, e.clientY, canvas.getBoundingClientRect());
     if (tool === "eraser") {
       workingStrokesRef.current = [...strokes];
       eraseDirtyRef.current = false;
@@ -281,7 +433,7 @@ export function PdfInkLayer({
 
     const pts = livePointsRef.current;
     livePointsRef.current = null;
-    if (pts && pts.length > 0) {
+    if (pts && pts.length > 0 && tool !== "text") {
       const stroke: InkStroke = {
         id: createInkStrokeId(),
         tool,
@@ -296,23 +448,68 @@ export function PdfInkLayer({
     }
   };
 
+  const handleTextKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setTextDraft(null);
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      commitTextDraft(textDraft);
+    }
+  };
+
   const cursorClass = !active
     ? ""
     : tool === "eraser"
       ? "is-eraser"
       : tool === "highlighter"
         ? "is-highlighter"
-        : "is-pen";
+        : tool === "text"
+          ? "is-text"
+          : "is-pen";
+
+  const draftFontPx = textDraft
+    ? Math.max(12, Math.round(textDraft.fontSize * Math.max(240, height)))
+    : 14;
 
   return (
-    <canvas
-      ref={canvasRef}
-      className={`pdf-ink-layer${active ? " is-active" : ""}${cursorClass ? ` ${cursorClass}` : ""}`}
-      aria-hidden={!active}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishPointer}
-      onPointerCancel={finishPointer}
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        className={`pdf-ink-layer${active ? " is-active" : ""}${cursorClass ? ` ${cursorClass}` : ""}`}
+        aria-hidden={!active}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishPointer}
+        onPointerCancel={finishPointer}
+      />
+      {active && textDraft && (
+        <textarea
+          ref={textInputRef}
+          className="pdf-ink-text-input"
+          data-testid="pdf-ink-text-input"
+          placeholder="Type text…"
+          rows={Math.max(1, textDraft.value.split("\n").length)}
+          value={textDraft.value}
+          onChange={(e) =>
+            setTextDraft((prev) => (prev ? { ...prev, value: e.target.value } : null))
+          }
+          onKeyDown={handleTextKeyDown}
+          onBlur={() => commitTextDraft(textDraft)}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${textDraft.x * 100}%`,
+            top: `${textDraft.y * 100}%`,
+            color: textDraft.color,
+            fontSize: `${draftFontPx}px`,
+            maxWidth: `${Math.max(18, (0.97 - textDraft.x) * 100)}%`,
+          }}
+        />
+      )}
+    </>
   );
 }

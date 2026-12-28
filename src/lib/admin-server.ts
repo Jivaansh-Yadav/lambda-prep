@@ -52,9 +52,10 @@ import {
   type ResourceCountsSummary,
 } from "./resource-catalogue";
 import { getCloudflareIntegrationConfig } from "./cloudflare-integration-server";
-import { SITE_URL } from "./lambda-prep";
+import { classes, SITE_URL } from "./lambda-prep";
 import {
   getCatalogMd5Coverage,
+  resolveFileByMetadataHint,
   resolveFileLocations,
   type CatalogMd5Coverage,
 } from "./resource-lookup-server";
@@ -2320,6 +2321,71 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       for (const r of shareResult.results) allFileIds.add(r.file_id);
       for (const r of timeRowsRaw) allFileIds.add(r.file_id);
       const locations = await resolveFileLocations([...allFileIds]);
+      const unknownIds = [...allFileIds].filter((id) => !locations.get(id)?.classSlug);
+      if (unknownIds.length > 0) {
+        // When Drive files are moved/re-uploaded during linearization, historical
+        // rows keep the old file_id alongside saved file_name/class_slug/subject.
+        // Recover their real display name and match them back to the new entry.
+        const placeholders = unknownIds.map(() => "?").join(", ");
+        const savedMeta = new Map<
+          string,
+          { file_name: string | null; class_slug: string | null; subject: string | null; source: string | null }
+        >();
+        for (const table of ["resource_daily_time", "resource_daily_views"] as const) {
+          try {
+            const rows = await db
+              .prepare(
+                `SELECT file_id, MAX(file_name) AS file_name, MAX(class_slug) AS class_slug,
+                        MAX(subject) AS subject, MAX(source) AS source
+                 FROM ${table}
+                 WHERE file_id IN (${placeholders})
+                 GROUP BY file_id`
+              )
+              .bind(...unknownIds)
+              .all<{
+                file_id: string;
+                file_name: string | null;
+                class_slug: string | null;
+                subject: string | null;
+                source: string | null;
+              }>();
+            for (const row of rows.results) {
+              const prev = savedMeta.get(row.file_id);
+              savedMeta.set(row.file_id, {
+                file_name: row.file_name ?? prev?.file_name ?? null,
+                class_slug: row.class_slug ?? prev?.class_slug ?? null,
+                subject: row.subject ?? prev?.subject ?? null,
+                source: row.source ?? prev?.source ?? null,
+              });
+            }
+          } catch {
+            // Ignore missing optional metadata table gracefully.
+          }
+        }
+        const classBySlug = new Map(classes.map((c) => [c.slug, `${c.board} Class ${c.grade}`]));
+        for (const oldId of unknownIds) {
+          const hint = savedMeta.get(oldId);
+          if (!hint || (!hint.file_name && !hint.class_slug)) continue;
+          const matched = await resolveFileByMetadataHint({
+            fileName: hint.file_name,
+            classSlug: hint.class_slug,
+            source: hint.source,
+          });
+          if (matched) {
+            locations.set(oldId, matched);
+          } else {
+            const sourceVal: "cisce" | "community" | null =
+              hint.source === "cisce" || hint.source === "community" ? hint.source : null;
+            locations.set(oldId, {
+              name: hint.file_name || "Unknown file",
+              classLabel: (hint.class_slug && classBySlug.get(hint.class_slug)) || "Unknown class",
+              classSlug: hint.class_slug ?? null,
+              subject: hint.subject ?? null,
+              source: sourceVal,
+            });
+          }
+        }
+      }
       const locate = (fileId: string) =>
         locations.get(fileId) ?? {
           name: "Unknown file",

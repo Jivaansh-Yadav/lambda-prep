@@ -130,4 +130,136 @@ describe("offline-pdf-store", () => {
     expect(isPdfSavedOffline("evicted_1")).toBe(false);
     expect(listOfflinePdfs()).toHaveLength(0);
   });
+
+  it("rejects HTTP 206 partial responses so truncated 512 KiB slices are never saved offline", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(SAMPLE_PDF_BYTES.slice(), {
+          status: 206,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Range": `bytes 0-${SAMPLE_PDF_BYTES.byteLength - 1}/9000000`,
+          },
+        }),
+      ),
+    );
+
+    const result = await savePdfOffline({
+      fileId: "partial_1",
+      url: "/api/resources/download?id=partial_1",
+      name: "Partial.pdf",
+      knownSizeBytes: 9_000_000,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("invalid");
+    }
+    expect(isPdfSavedOffline("partial_1")).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects truncated 200 responses shorter than knownSizeBytes and self-heals stale truncated cache entries", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(SAMPLE_PDF_BYTES.slice(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Length": String(SAMPLE_PDF_BYTES.byteLength),
+          },
+        }),
+      ),
+    );
+
+    const result = await savePdfOffline({
+      fileId: "short_1",
+      url: "/api/resources/download?id=short_1",
+      name: "Short.pdf",
+      knownSizeBytes: SAMPLE_PDF_BYTES.byteLength + 10_000,
+    });
+    expect(result.ok).toBe(false);
+    expect(isPdfSavedOffline("short_1")).toBe(false);
+
+    // Seed an old truncated cache entry and verify readOfflinePdfBytes removes it.
+    const cache = await window.caches.open(OFFLINE_PDF_CACHE_NAME);
+    await cache.put(
+      buildOfflinePdfCacheKey("legacy_trunc"),
+      new Response(SAMPLE_PDF_BYTES.slice(), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      }),
+    );
+    window.localStorage.setItem(
+      OFFLINE_PDF_INDEX_KEY,
+      JSON.stringify([
+        {
+          fileId: "legacy_trunc",
+          name: "Legacy.pdf",
+          sizeBytes: SAMPLE_PDF_BYTES.byteLength,
+          savedAt: Date.now(),
+        },
+      ]),
+    );
+
+    const readBack = await readOfflinePdfBytes("legacy_trunc", 5_000_000);
+    expect(readBack).toBeNull();
+    expect(isPdfSavedOffline("legacy_trunc")).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("saves and reads back valid PNG images while rejecting invalid image bytes", async () => {
+    const samplePng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(samplePng.slice(), {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Length": String(samplePng.byteLength),
+          },
+        }),
+      ),
+    );
+
+    const saved = await savePdfOffline({
+      fileId: "img_1",
+      url: "/api/resources/download?id=img_1&full=1",
+      name: "diagram.png",
+      mimeType: "image/png",
+      knownSizeBytes: samplePng.byteLength,
+    });
+    expect(saved.ok).toBe(true);
+    if (saved.ok) {
+      expect(saved.meta.mimeType).toBe("image/png");
+    }
+
+    const bytes = await readOfflinePdfBytes("img_1", samplePng.byteLength, { kind: "image" });
+    expect(bytes?.byteLength).toBe(samplePng.byteLength);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(new TextEncoder().encode("<html>not an image</html>"), {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      ),
+    );
+    const bad = await savePdfOffline({
+      fileId: "img_bad",
+      url: "/api/resources/download?id=img_bad&full=1",
+      name: "broken.png",
+      mimeType: "image/png",
+    });
+    expect(bad.ok).toBe(false);
+    expect(isPdfSavedOffline("img_bad")).toBe(false);
+    vi.unstubAllGlobals();
+  });
 });
