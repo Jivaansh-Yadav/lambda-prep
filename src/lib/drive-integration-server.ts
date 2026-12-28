@@ -771,8 +771,8 @@ export async function listDriveFilesCreatedBefore(
 // least-privilege and fast within Cloudflare Workers Free Plan limits.
 // ---------------------------------------------------------------------
 
-const READONLY_META_FIELDS = "id, name, mimeType, size, modifiedTime, md5Checksum, parents, trashed";
-const READONLY_LIST_FIELDS = "id, name, mimeType, size, modifiedTime, md5Checksum, shortcutDetails";
+const READONLY_META_FIELDS = "id, name, mimeType, size, createdTime, modifiedTime, md5Checksum, parents, trashed";
+const READONLY_LIST_FIELDS = "id, name, mimeType, size, createdTime, modifiedTime, md5Checksum, shortcutDetails";
 const VERIFIED_PARENT_TTL_MS = 10 * 60 * 1000;
 const verifiedHierarchyCache = new Map<string, { expiresAt: number; entry?: DriveFileEntry }>();
 

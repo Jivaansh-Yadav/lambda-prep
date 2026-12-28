@@ -17,7 +17,7 @@ import { DoxxmarksLink } from "@/components/lambda-prep/doxxmarks-link";
 import { SITE_URL, OG_IMAGE } from "@/lib/lambda-prep";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
-import { I18nProvider, useI18n } from "../lib/i18n";
+import { I18nProvider, useI18n, useOptionalI18n } from "../lib/i18n";
 import { captureCampaignTouch } from "../lib/campaign-tracking";
 import { trackEngagementRoute } from "../lib/engagement-tracker";
 import { resolveBeaconToken } from "../lib/cf-beacon";
@@ -87,7 +87,7 @@ const NOTFOUND_MESSAGE_KEYS: readonly string[] = [
 ];
 
 function NotFoundComponent() {
-  const { t } = useI18n();
+  const { t } = useOptionalI18n();
   const [contactOpen, setContactOpen] = useState(false);
   // Chosen deterministically from the pathname rather than via Math.random():
   // the 404 page is server-rendered *and* hydrated on the client, and a fresh
@@ -158,13 +158,36 @@ function NotFoundComponent() {
   );
 }
 
+const STALE_CHUNK_RELOAD_KEY = "lp:chunk-reload-once";
+
+function isStaleChunkError(error: unknown): boolean {
+  const msg = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
+  return /dynamically imported module|Failed to fetch dynamically imported|Importing a module script failed|ChunkLoadError|Unable to preload CSS/i.test(msg);
+}
+
+function tryReloadOnceForStaleChunk(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (window.sessionStorage.getItem(STALE_CHUNK_RELOAD_KEY) === "1") return false;
+    window.sessionStorage.setItem(STALE_CHUNK_RELOAD_KEY, "1");
+    window.location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
-  const { t } = useI18n();
+  const { t } = useOptionalI18n();
+  const staleChunk = isStaleChunkError(error);
   useEffect(() => {
+    if (staleChunk && tryReloadOnceForStaleChunk()) {
+      return;
+    }
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
-  }, [error]);
+  }, [error, staleChunk]);
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -237,7 +260,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       // adding latency once the browser reaches this link.
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Manrope:wght@400;500;600;650;700;750;800&family=Kaushan+Script&display=swap" },
+      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Manrope:wght@400;500;600;650;700;750;800&family=Nunito:wght@500;600;700&family=Kaushan+Script&display=swap" },
     ],
   }),
   shellComponent: RootShell,
@@ -341,6 +364,17 @@ function RootComponent() {
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [isOnline, setIsOnline] = useState(true);
+
+  // Recover seamlessly once per session if a deploy replaced hashed JS/CSS chunks.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPreloadError = (event: Event) => {
+      event.preventDefault();
+      tryReloadOnceForStaleChunk();
+    };
+    window.addEventListener("vite:preloadError", onPreloadError);
+    return () => window.removeEventListener("vite:preloadError", onPreloadError);
+  }, []);
 
   // Register offline-first service worker (caches /offline & PDF.js assets).
   useEffect(() => {

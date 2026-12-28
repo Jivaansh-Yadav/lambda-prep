@@ -191,65 +191,150 @@ export interface ResourceSearchHit {
   folderPath?: string[] | undefined;
 }
 
+async function importWithRetry<T>(loader: () => Promise<T>, retries = 1): Promise<T> {
+  try {
+    return await loader();
+  } catch (err) {
+    if (retries <= 0) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return loader();
+  }
+}
+
 const classFilesCache = new Map<string, ResourceSearchHit[]>();
 const sourceFilesCache = new Map<SourceId, ResourceSearchHit[]>();
 let libraryFilesCache: ResourceSearchHit[] | undefined;
+let lastLibraryLoadHadErrors = false;
+
+/** Whether the most recent `loadAllLibraryFiles` call skipped one or more failed shards. */
+export function didLastLibraryLoadHaveErrors(): boolean {
+  return lastLibraryLoadHadErrors;
+}
+
+const SHARD_CONCURRENCY = 6;
 
 /** Every file in one class (across all its subjects, misc bucket and any
- * Editor's Choice folder nesting), confined to the given source. Used by the
- * class-level "search this class" broad search — loaded once per class on
- * first use (not on every keystroke) and cached, so refining the query
- * after that is pure in-memory filtering. */
-export async function loadAllClassFiles(source: SourceId, classSlug: string): Promise<ResourceSearchHit[]> {
-  const key = `${source}/${classSlug}`;
-  const cached = classFilesCache.get(key);
-  if (cached) return cached;
-  if (!hasResourceDataset(source, classSlug)) return [];
-  const manifest = await loadResourceManifest(source, classSlug);
-  if (!manifest) return [];
-  const hits: ResourceSearchHit[] = [];
-  for (const { subject } of manifest.subjects) {
-    const entry = await loadResourceSubject(source, classSlug, subject);
-    if (!entry) continue;
-    for (const item of entry.items) hits.push({ item, classSlug, subject, source });
-    for (const folder of entry.editorFolders ?? []) {
-      for (const { item, folderPath } of flattenFolderFilesWithPath(folder)) {
-        hits.push({ item, classSlug, subject, source, folderPath });
-      }
-    }
-  }
-  if (manifest.miscCount > 0) {
-    const misc = await loadResourceMisc(source, classSlug);
-    for (const item of misc) hits.push({ item, classSlug, subject: 'Miscellaneous', source });
-  }
-  classFilesCache.set(key, hits);
+ * Editor's Choice folder nesting), confined to the given source. Loads subjects
+ * in parallel batches with retry so search stays fast and a single failing shard
+ * never crashes the entire library search index. */
+export async function loadAllClassFiles(
+  source: SourceId,
+  classSlug: string,
+): Promise<ResourceSearchHit[]> {
+  const { hits } = await loadAllClassFilesInternal(source, classSlug);
   return hits;
 }
 
-/** Every file across every indexed class for a source. Used by the
- * top-level "search this source" broad search (e.g. every CISCE file,
- * across ICSE 9/10 and ISC 11/12 at once). `classSlugs` is the full list of
- * class slugs to consider — classes with no dataset yet are skipped. */
-export async function loadAllSourceFiles(source: SourceId, classSlugs: readonly string[]): Promise<ResourceSearchHit[]> {
-  const cached = sourceFilesCache.get(source);
-  if (cached) return cached;
-  const perClass = await Promise.all(
-    classSlugs.filter(slug => hasResourceDataset(source, slug)).map(slug => loadAllClassFiles(source, slug))
-  );
-  const hits = perClass.flat();
-  sourceFilesCache.set(source, hits);
+async function loadAllClassFilesInternal(
+  source: SourceId,
+  classSlug: string,
+): Promise<{ hits: ResourceSearchHit[]; hadErrors: boolean }> {
+  const key = `${source}/${classSlug}`;
+  const cached = classFilesCache.get(key);
+  if (cached) return { hits: cached, hadErrors: false };
+  if (!hasResourceDataset(source, classSlug)) return { hits: [], hadErrors: false };
+  let manifest: ResourceManifest | undefined;
+  try {
+    manifest = await importWithRetry(() => loadResourceManifest(source, classSlug));
+  } catch (err) {
+    console.warn(`[resources] failed to load manifest for ${source}/${classSlug}`, err);
+    return { hits: [], hadErrors: true };
+  }
+  if (!manifest) return { hits: [], hadErrors: false };
+
+  const hits: ResourceSearchHit[] = [];
+  let hadErrors = false;
+
+  for (let i = 0; i < manifest.subjects.length; i += SHARD_CONCURRENCY) {
+    const batch = manifest.subjects.slice(i, i + SHARD_CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map(({ subject }) =>
+        importWithRetry(() => loadResourceSubject(source, classSlug, subject)).then((entry) => ({
+          subject,
+          entry,
+        })),
+      ),
+    );
+    for (let j = 0; j < settled.length; j += 1) {
+      const outcome = settled[j]!;
+      const subjectName = batch[j]!.subject;
+      if (outcome.status === 'rejected') {
+        hadErrors = true;
+        console.warn(`[resources] skipped failed subject shard ${source}/${classSlug}/${subjectName}`, outcome.reason);
+        continue;
+      }
+      const { entry, subject } = outcome.value;
+      if (!entry) continue;
+      for (const item of entry.items) hits.push({ item, classSlug, subject, source });
+      for (const folder of entry.editorFolders ?? []) {
+        for (const { item, folderPath } of flattenFolderFilesWithPath(folder)) {
+          hits.push({ item, classSlug, subject, source, folderPath });
+        }
+      }
+    }
+  }
+
+  if (manifest.miscCount > 0) {
+    try {
+      const misc = await importWithRetry(() => loadResourceMisc(source, classSlug));
+      for (const item of misc) hits.push({ item, classSlug, subject: 'Miscellaneous', source });
+    } catch (err) {
+      hadErrors = true;
+      console.warn(`[resources] skipped failed misc shard ${source}/${classSlug}`, err);
+    }
+  }
+
+  if (!hadErrors) {
+    classFilesCache.set(key, hits);
+  }
+  return { hits, hadErrors };
+}
+
+/** Every file across every indexed class for a source. */
+export async function loadAllSourceFiles(
+  source: SourceId,
+  classSlugs: readonly string[],
+): Promise<ResourceSearchHit[]> {
+  const { hits } = await loadAllSourceFilesInternal(source, classSlugs);
   return hits;
+}
+
+async function loadAllSourceFilesInternal(
+  source: SourceId,
+  classSlugs: readonly string[],
+): Promise<{ hits: ResourceSearchHit[]; hadErrors: boolean }> {
+  const cached = sourceFilesCache.get(source);
+  if (cached) return { hits: cached, hadErrors: false };
+  const perClass = await Promise.all(
+    classSlugs
+      .filter((slug) => hasResourceDataset(source, slug))
+      .map((slug) => loadAllClassFilesInternal(source, slug)),
+  );
+  const hits = perClass.flatMap((entry) => entry.hits);
+  const hadErrors = perClass.some((entry) => entry.hadErrors);
+  if (!hadErrors) {
+    sourceFilesCache.set(source, hits);
+  }
+  return { hits, hadErrors };
 }
 
 /** Every file across both Community and Official CISCE sources for global library search. */
 export async function loadAllLibraryFiles(classSlugs: readonly string[]): Promise<ResourceSearchHit[]> {
-  if (libraryFilesCache) return libraryFilesCache;
-  const [communityHits, cisceHits] = await Promise.all([
-    loadAllSourceFiles('community', classSlugs),
-    loadAllSourceFiles('cisce', classSlugs),
+  if (libraryFilesCache) {
+    lastLibraryLoadHadErrors = false;
+    return libraryFilesCache;
+  }
+  const [communityRes, cisceRes] = await Promise.all([
+    loadAllSourceFilesInternal('community', classSlugs),
+    loadAllSourceFilesInternal('cisce', classSlugs),
   ]);
-  libraryFilesCache = [...communityHits, ...cisceHits];
-  return libraryFilesCache;
+  const combined = [...communityRes.hits, ...cisceRes.hits];
+  const hadErrors = communityRes.hadErrors || cisceRes.hadErrors;
+  lastLibraryLoadHadErrors = hadErrors;
+  if (!hadErrors) {
+    libraryFilesCache = combined;
+  }
+  return combined;
 }
 
 export async function loadResourceDataset(source: SourceId, classSlug: string): Promise<ResourceDataset | undefined> {
@@ -258,7 +343,7 @@ export async function loadResourceDataset(source: SourceId, classSlug: string): 
   if (cached) return cached;
   const loader = MONOLITHIC_LOADERS[source][classSlug];
   if (!loader) return undefined;
-  const mod = await loader();
+  const mod = await importWithRetry(loader);
   const dataset = mod.default as ResourceDataset;
   datasetCache.set(key, dataset);
   return dataset;

@@ -352,3 +352,8 @@ export function useI18n() {
   if (!ctx) throw new Error('useI18n must be used within I18nProvider');
   return ctx;
 }
+
+/** Safe variant for error/not-found boundaries that may render outside I18nProvider. */
+export function useOptionalI18n() {
+  return useContext(I18nContext) ?? i18nValue;
+}

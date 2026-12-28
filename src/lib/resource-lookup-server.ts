@@ -22,7 +22,15 @@ import {
   loadResourceManifest,
   loadResourceMisc,
   loadResourceSubject,
+  type ResourceFolderNode,
+  type ResourceItem,
 } from "./resources-data";
+import {
+  buildDriveFileUrl,
+  sanitizePathSegment,
+  sanitizeRelativeFolderPath,
+  type SyncFileEntry,
+} from "./resource-sync";
 
 export type FileLocation = {
   name: string;
@@ -327,4 +335,108 @@ export function getCatalogMd5Coverage(): Promise<CatalogMd5Coverage> {
   }
   return md5CoveragePromise;
 }
+
+let fullSyncCatalogPromise: Promise<SyncFileEntry[]> | null = null;
+
+/**
+ * Returns every indexed resource file across Official CISCE and Community
+ * datasets with full nested folder paths, MD5 checksums, byte sizes, MIME
+ * types, created/modified timestamps, and Drive URLs for Admin → Sync resources.
+ */
+export function getFullSyncCatalogFiles(): Promise<SyncFileEntry[]> {
+  if (!fullSyncCatalogPromise) {
+    fullSyncCatalogPromise = (async () => {
+      const files: SyncFileEntry[] = [];
+      const seenPathKeys = new Set<string>();
+
+      const pushEntry = (
+        item: ResourceItem,
+        source: "cisce" | "community",
+        clsLabel: string,
+        subject: string | null,
+        rawFolderPath: string,
+      ) => {
+        if (!item.id || !item.name) return;
+        const folderPath = sanitizeRelativeFolderPath(rawFolderPath) || "Unsorted";
+        const safeName = sanitizePathSegment(item.name, item.id);
+        const relativePath = `${folderPath}/${safeName}`;
+        const key = `${item.id}|${relativePath}`;
+        if (seenPathKeys.has(key)) return;
+        seenPathKeys.add(key);
+
+        files.push({
+          id: item.id,
+          name: item.name,
+          folderPath,
+          relativePath,
+          source,
+          classLabel: clsLabel,
+          subject,
+          md5Checksum: normalizeMd5(item.md5Checksum),
+          size: parsePositiveByteSize(item.size),
+          mimeType: item.mimeType ?? null,
+          createdTime: item.createdTime ?? null,
+          modifiedTime: item.modifiedTime ?? null,
+          driveUrl: buildDriveFileUrl(item.id),
+        });
+      };
+
+      const walkFolder = (
+        folder: ResourceFolderNode,
+        parentPath: string,
+        source: "cisce" | "community",
+        clsLabel: string,
+        subject: string,
+      ) => {
+        const currentPath = `${parentPath}/${sanitizePathSegment(folder.name, "Folder")}`;
+        for (const child of folder.children) {
+          if (child.type === "folder") {
+            walkFolder(child, currentPath, source, clsLabel, subject);
+          } else {
+            pushEntry(child, source, clsLabel, subject, currentPath);
+          }
+        }
+      };
+
+      for (const source of ["cisce", "community"] as const) {
+        const sourceRoot = source === "cisce" ? "CISCE Resources" : "Community Resources";
+        for (const cls of classes) {
+          if (!hasResourceDataset(source, cls.slug)) continue;
+          const label = classLabel(cls.board, cls.grade);
+          const manifest = await loadResourceManifest(source, cls.slug);
+          if (!manifest) continue;
+
+          for (const { subject } of manifest.subjects) {
+            const entry = await loadResourceSubject(source, cls.slug, subject);
+            if (!entry) continue;
+            const subjectBase = `${sourceRoot}/${sanitizePathSegment(label)}/${sanitizePathSegment(subject)}`;
+            for (const item of entry.items) {
+              const groupSeg = sanitizePathSegment(item.group || "General", "General");
+              pushEntry(item, source, label, subject, `${subjectBase}/${groupSeg}`);
+            }
+            const folderGroupSeg = sanitizePathSegment(
+              entry.editorFoldersGroup || "General",
+              "General",
+            );
+            for (const folder of entry.editorFolders ?? []) {
+              walkFolder(folder, `${subjectBase}/${folderGroupSeg}`, source, label, subject);
+            }
+          }
+
+          if (manifest.miscCount > 0) {
+            const misc = await loadResourceMisc(source, cls.slug);
+            const miscBase = `${sourceRoot}/${sanitizePathSegment(label)}/Miscellaneous`;
+            for (const item of misc) {
+              pushEntry(item, source, label, null, miscBase);
+            }
+          }
+        }
+      }
+
+      return files;
+    })();
+  }
+  return fullSyncCatalogPromise;
+}
+
 

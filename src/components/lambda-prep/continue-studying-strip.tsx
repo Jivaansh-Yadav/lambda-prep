@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Bookmark, Clock, FileText, X } from 'lucide-react';
+import { ArrowUpRight, Bookmark, Clock, FileText, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { trackBookmarkAnalytics } from '@/lib/bookmarks-server';
 import {
@@ -64,22 +64,22 @@ export function ContinueStudyingStrip({ classFilter }: { classFilter?: string })
   }
 
   return (
-    <section className="container my-6 space-y-3" aria-label="Continue studying">
+    <section className="container my-10 space-y-4 sm:my-12" aria-label="Continue studying">
       {sharedHashBanner && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/35 bg-[var(--blue-soft)] px-4 py-3 text-sm text-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/35 bg-[var(--blue-soft)] px-5 py-4 text-sm text-foreground">
           <span>Someone shared a bookmarks link with you. Add it to your saved bookmarks?</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleAcceptSharedList}
-              className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+              className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
             >
               Import bookmarks
             </button>
             <button
               type="button"
               onClick={() => setSharedHashBanner(null)}
-              className="rounded-lg px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+              className="rounded-xl px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             >
               Dismiss
             </button>
@@ -87,25 +87,34 @@ export function ContinueStudyingStrip({ classFilter }: { classFilter?: string })
         </div>
       )}
 
-      <div className="rounded-2xl border border-border bg-card p-4 sm:p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground sm:text-base">
-            <Clock size={16} className="text-primary" aria-hidden="true" />
-            Continue studying
-          </h2>
-          <div className="flex items-center gap-2">
+      <div className="rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-7">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">
+              <Clock size={20} aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-lg font-bold tracking-tight text-foreground sm:text-xl">
+                Continue studying
+              </h2>
+              <p className="text-xs text-muted-foreground sm:text-sm">
+                Pick up right where you left off.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
             <Link
               to="/bookmarks"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+              className="inline-flex items-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2.5 text-sm font-semibold text-foreground transition-colors hover:border-primary/45 hover:text-primary"
             >
-              <Bookmark size={13} />
+              <Bookmark size={15} />
               My bookmarks{bookmarkCount > 0 ? ` (${bookmarkCount})` : ''}
             </Link>
             {recent.length > 0 && (
               <button
                 type="button"
                 onClick={clearRecentlyViewed}
-                className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                className="rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground"
               >
                 Clear
               </button>
@@ -114,37 +123,45 @@ export function ContinueStudyingStrip({ classFilter }: { classFilter?: string })
         </div>
 
         {recent.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="rounded-xl border border-dashed border-border bg-background/50 px-5 py-6 text-sm text-muted-foreground">
             Open any note or paper to pick up right where you left off.
           </p>
         ) : (
-          <div className="flex gap-3 overflow-x-auto pb-1">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {recent.slice(0, 6).map((item) => (
               <div
                 key={item.fileId}
-                className="group relative flex min-w-[210px] max-w-[260px] shrink-0 items-center gap-2.5 rounded-xl border border-border bg-background px-3 py-2.5 transition-colors hover:border-primary/45"
+                className="group relative flex min-h-[88px] items-center gap-3 rounded-xl border border-border bg-background p-4 transition-all hover:border-primary/45 hover:bg-accent/35"
               >
-                <a href={item.href} className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--blue-soft)] text-primary">
-                    <FileText size={15} />
+                <a href={item.href} className="flex min-w-0 flex-1 items-center gap-3.5">
+                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">
+                    <FileText size={22} strokeWidth={1.75} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-semibold text-foreground" title={item.fileName}>
+                    <span
+                      className="line-clamp-2 text-sm font-semibold leading-snug text-foreground sm:text-[15px]"
+                      title={item.fileName}
+                    >
                       {item.fileName}
                     </span>
-                    <span className="block truncate text-[11px] text-muted-foreground">
-                      {item.classLabel || 'Resource'}
-                      {item.lastPage ? ` · Page ${item.lastPage}` : ''}
+                    <span className="mt-1 flex items-center gap-1.5 truncate text-xs text-muted-foreground sm:text-[13px]">
+                      <span className="truncate">{item.classLabel || 'Resource'}</span>
+                      {item.lastPage ? <span className="shrink-0">· Page {item.lastPage}</span> : null}
                     </span>
                   </span>
+                  <ArrowUpRight
+                    size={16}
+                    className="shrink-0 text-muted-foreground/50 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary"
+                    aria-hidden="true"
+                  />
                 </a>
                 <button
                   type="button"
                   onClick={() => removeRecentlyViewed(item.fileId)}
                   aria-label={`Remove ${item.fileName} from recently viewed`}
-                  className="shrink-0 rounded p-1 text-muted-foreground/60 opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+                  className="absolute right-2 top-2 shrink-0 rounded-lg p-1.5 text-muted-foreground/60 opacity-0 transition-opacity hover:bg-secondary hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
                 >
-                  <X size={12} />
+                  <X size={14} />
                 </button>
               </div>
             ))}

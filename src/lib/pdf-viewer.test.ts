@@ -135,10 +135,12 @@ describe("pdf-viewer ink helpers", () => {
     const slow = computeRelativePointWidth(start, { x: 0.102, y: 0.2 }, 40);
     const fast = computeRelativePointWidth(start, { x: 0.35, y: 0.2 }, 16);
     expect(slow).toBeGreaterThan(fast);
+    expect(slow / fast).toBeGreaterThanOrEqual(2);
 
     const lightPen = computeRelativePointWidth(start, { x: 0.15, y: 0.2 }, 16, 0.1);
     const heavyPen = computeRelativePointWidth(start, { x: 0.15, y: 0.2 }, 16, 0.9);
     expect(heavyPen).toBeGreaterThan(lightPen);
+    expect(heavyPen / lightPen).toBeGreaterThanOrEqual(2);
   });
 
   it("splits strokes cleanly at erased pixels instead of deleting the whole stroke", () => {

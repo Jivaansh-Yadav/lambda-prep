@@ -145,12 +145,20 @@ export function PdfInkLayer({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const livePointsRef = useRef<InkPoint[] | null>(null);
+  const pendingStrokesRef = useRef<InkStroke[]>([]);
   const lastSampleTimeRef = useRef<number>(0);
   const activePointerIdRef = useRef<number | null>(null);
   const workingStrokesRef = useRef<InkStroke[] | null>(null);
   const eraseDirtyRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   const [textDraft, setTextDraft] = useState<TextDraftState | null>(null);
+
+  // Drop optimistically rendered strokes as soon as the parent prop reflects them.
+  useEffect(() => {
+    if (pendingStrokesRef.current.length === 0) return;
+    const committedIds = new Set(strokes.map((s) => s.id));
+    pendingStrokesRef.current = pendingStrokesRef.current.filter((s) => !committedIds.has(s.id));
+  }, [strokes]);
 
   // Focus inline text box immediately upon placement.
   useEffect(() => {
@@ -174,7 +182,16 @@ export function PdfInkLayer({
       const canvas = canvasRef.current;
       if (!canvas || width <= 0 || height <= 0) return;
 
-      const activeList = workingStrokesRef.current ?? strokes;
+      const baseList = workingStrokesRef.current ?? strokes;
+      const pending = pendingStrokesRef.current;
+      let activeList: readonly InkStroke[] = baseList;
+      if (pending.length > 0 && !workingStrokesRef.current) {
+        const existingIds = new Set(baseList.map((s) => s.id));
+        const extra = pending.filter((s) => !existingIds.has(s.id));
+        if (extra.length > 0) {
+          activeList = [...baseList, ...extra];
+        }
+      }
       const hasPreview = Boolean(
         previewPoints && previewPoints.length > 0 && tool !== "eraser" && tool !== "text",
       );
@@ -290,9 +307,11 @@ export function PdfInkLayer({
         fontSize: draft.fontSize,
         points: [{ x: draft.x, y: draft.y }],
       };
+      pendingStrokesRef.current = [...pendingStrokesRef.current, annotation];
+      redraw(null);
       onStrokeCommit(pageNumber, annotation);
     },
-    [onStrokeCommit, onStrokesReplace, pageNumber, penWidth, strokes],
+    [onStrokeCommit, onStrokesReplace, pageNumber, penWidth, redraw, strokes],
   );
 
   const eraseAtPoint = useCallback(
@@ -385,29 +404,45 @@ export function PdfInkLayer({
     e.preventDefault();
     e.stopPropagation();
 
-    const pt = normalizePointerPoint(e.clientX, e.clientY, canvas.getBoundingClientRect());
+    const rect = canvas.getBoundingClientRect();
+    const native = e.nativeEvent;
+    const coalesced =
+      typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : null;
+    const samples = coalesced && coalesced.length > 0 ? coalesced : [native];
+
     if (tool === "eraser") {
-      eraseAtPoint(pt);
+      for (const sample of samples) {
+        eraseAtPoint(normalizePointerPoint(sample.clientX, sample.clientY, rect));
+      }
       return;
     }
 
     const pts = livePointsRef.current;
     if (!pts) return;
-    const last = pts[pts.length - 1];
-    // Thin out micro-jitter points so saved strokes stay compact and smooth.
-    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.0024) {
-      return;
-    }
+    let added = false;
     const now = performance.now();
-    const dt = now - lastSampleTimeRef.current;
-    lastSampleTimeRef.current = now;
-    if (tool === "pen" && inkStyle === "relative") {
-      const w = computeRelativePointWidth(last, pt, dt, e.pressure);
-      pts.push({ ...pt, w });
-    } else {
-      pts.push(pt);
+    const prevTime = lastSampleTimeRef.current;
+    const stepDt = Math.max(2, (now - prevTime) / Math.max(1, samples.length));
+    for (let i = 0; i < samples.length; i += 1) {
+      const sample = samples[i]!;
+      const pt = normalizePointerPoint(sample.clientX, sample.clientY, rect);
+      const last = pts[pts.length - 1];
+      // Thin out micro-jitter points so saved strokes stay compact and smooth.
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.0022) {
+        continue;
+      }
+      if (tool === "pen" && inkStyle === "relative") {
+        const w = computeRelativePointWidth(last, pt, stepDt, sample.pressure);
+        pts.push({ ...pt, w });
+      } else {
+        pts.push(pt);
+      }
+      added = true;
     }
-    scheduleRedraw();
+    if (added) {
+      lastSampleTimeRef.current = now;
+      scheduleRedraw();
+    }
   };
 
   const finishPointer = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -417,6 +452,12 @@ export function PdfInkLayer({
       canvas.releasePointerCapture(e.pointerId);
     }
     activePointerIdRef.current = null;
+
+    // Cancel any pending rAF so a stale frame can never overwrite the newly committed stroke.
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
 
     if (tool === "eraser") {
       const next = workingStrokesRef.current;
@@ -434,6 +475,21 @@ export function PdfInkLayer({
     const pts = livePointsRef.current;
     livePointsRef.current = null;
     if (pts && pts.length > 0 && tool !== "text") {
+      // Include the final pointerup coordinate for very fast flicks where pointermove
+      // may not have fired near the release point.
+      if (canvas) {
+        const endPt = normalizePointerPoint(e.clientX, e.clientY, canvas.getBoundingClientRect());
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(endPt.x - last.x, endPt.y - last.y) >= 0.0012) {
+          const dt = Math.max(4, performance.now() - lastSampleTimeRef.current);
+          if (tool === "pen" && inkStyle === "relative") {
+            const w = computeRelativePointWidth(last, endPt, dt, e.pressure);
+            pts.push({ ...endPt, w });
+          } else {
+            pts.push(endPt);
+          }
+        }
+      }
       const stroke: InkStroke = {
         id: createInkStrokeId(),
         tool,
@@ -442,6 +498,9 @@ export function PdfInkLayer({
         ...(tool === "pen" && inkStyle === "relative" ? { inkStyle: "relative" } : {}),
         points: pts,
       };
+      // Paint immediately via pendingStrokesRef so the stroke never flashes blank before parent re-render.
+      pendingStrokesRef.current = [...pendingStrokesRef.current, stroke];
+      redraw(null);
       onStrokeCommit(pageNumber, stroke);
     } else {
       redraw(null);

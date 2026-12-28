@@ -36,6 +36,7 @@ import {
   FolderPlus,
   Search,
   GitCommit,
+  HardDrive,
   HeartHandshake,
   Layers,
   LayoutDashboard,
@@ -55,6 +56,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ResourceCatalogueModal } from '@/components/lambda-prep/resource-catalogue-modal';
+import { SyncResourcesPanel } from '@/components/lambda-prep/admin-analytics/sync-resources-panel';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -112,7 +114,7 @@ import { formatDurationMs } from '@/lib/engagement-metrics';
 import {
   getAdminSiteEngagement,
   type AdminSiteEngagementResult,
-} from '@/lib/engagement-server';
+} from '@/lib/admin-engagement-server';
 import { AdminOverview } from '@/components/lambda-prep/admin-analytics/admin-overview';
 import { ResourceStatsSkeleton } from '@/components/lambda-prep/admin-analytics/admin-skeleton';
 import {
@@ -259,7 +261,7 @@ function AdminPage() {
     md5Missing?: number | null;
   } | null>(null);
   const [overviewOpsLoaded, setOverviewOpsLoaded] = useState(false);
-  const [initialManageTab, setInitialManageTab] = useState<'drive' | 'workflow'>('drive');
+  const [initialManageTab, setInitialManageTab] = useState<'drive' | 'workflow' | 'sync'>('drive');
 
   async function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
@@ -2699,8 +2701,12 @@ function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSummary }: 
   );
 }
 
-function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 'workflow' }) {
-  const [manageTab, setManageTab] = useState<'drive' | 'workflow'>(initialTab);
+function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 'workflow' | 'sync' }) {
+  const [manageTab, setManageTab] = useState<'drive' | 'workflow' | 'sync'>(initialTab);
+  const [syncStatus, setSyncStatus] = useState<{ running: boolean; paused: boolean }>({
+    running: false,
+    paused: false,
+  });
   useEffect(() => {
     setManageTab(initialTab);
   }, [initialTab]);
@@ -2931,8 +2937,11 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
     : 'Upload files';
 
   return (
-    <AdminPanel tone={manageTab === 'workflow' ? 'violet' : 'emerald'} className="space-y-6">
-      {/* Two clear workspace tabs: Drive folder browser vs GitHub Actions workflow */}
+    <AdminPanel
+      tone={manageTab === 'workflow' ? 'violet' : manageTab === 'sync' ? 'teal' : 'emerald'}
+      className="space-y-6"
+    >
+      {/* Workspace tabs: Drive folder browser, GitHub Actions workflow, and Sync resources */}
       <div
         className="flex flex-wrap items-center gap-2.5 border-b border-border/70 pb-4"
         role="tablist"
@@ -2976,6 +2985,29 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
           GitHub Actions workflow
           <ResourceDeltaBadge delta={workflowSummary.delta} size="xs" />
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={manageTab === 'sync'}
+          onClick={() => setManageTab('sync')}
+          className={`inline-flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition-all sm:text-[15px] ${
+            manageTab === 'sync'
+              ? 'border-teal-500/40 bg-teal-500/12 text-teal-700 shadow-xs dark:border-teal-400/40 dark:bg-teal-400/15 dark:text-teal-300'
+              : 'border-border/60 bg-muted/35 text-muted-foreground hover:border-teal-500/25 hover:bg-muted/60 hover:text-foreground'
+          }`}
+        >
+          {syncStatus.running ? (
+            <Loader2 size={16} className="animate-spin text-teal-600 dark:text-teal-300" />
+          ) : (
+            <HardDrive size={17} />
+          )}
+          Sync resources
+          {(syncStatus.running || syncStatus.paused) && (
+            <span className="rounded-full bg-background/80 px-2 py-0.5 text-xs font-medium text-foreground/80">
+              {syncStatus.paused ? 'Paused' : 'Syncing'}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Keep workflow mounted so live run polling continues across tab switches */}
@@ -2984,6 +3016,14 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
           rootFolderUrl={state?.configured ? state.rootFolderUrl : null}
           onFinished={() => void load(currentFolderIdRef.current)}
           onWorkflowSummary={setWorkflowSummary}
+        />
+      </div>
+
+      {/* Keep sync panel mounted so active local folder sync continues across tab switches */}
+      <div className={manageTab === 'sync' ? 'block' : 'hidden'} role="tabpanel" aria-label="Sync resources">
+        <SyncResourcesPanel
+          active={manageTab === 'sync'}
+          onStatusChange={setSyncStatus}
         />
       </div>
 

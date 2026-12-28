@@ -148,7 +148,14 @@ self.addEventListener("fetch", (event) => {
         const networkPromise = fetch(request)
           .then((res) => {
             if (res && res.ok && res.status === 200) {
-              staticCache.put(request, res.clone()).catch(() => {});
+              const contentType = res.headers.get("content-type") || "";
+              const isCodeAsset =
+                url.pathname.endsWith(".js") ||
+                url.pathname.endsWith(".mjs") ||
+                url.pathname.endsWith(".css");
+              if (!isCodeAsset || !contentType.includes("text/html")) {
+                staticCache.put(request, res.clone()).catch(() => {});
+              }
             }
             return res;
           })
@@ -160,7 +167,7 @@ self.addEventListener("fetch", (event) => {
         }
 
         const fresh = await networkPromise;
-        return fresh || new Response("", { status: 504 });
+        return fresh || Response.error();
       })(),
     );
   }

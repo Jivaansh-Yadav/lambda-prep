@@ -272,16 +272,17 @@ export function computeRelativePointWidth(
 ): number {
   let target: number;
   if (typeof pressure === "number" && pressure > 0 && pressure < 1) {
-    target = Math.min(1.55, Math.max(0.45, 0.42 + pressure * 1.15));
+    target = Math.min(1.88, Math.max(0.24, 0.22 + Math.pow(pressure, 0.85) * 1.66));
   } else if (!prev) {
-    target = 1.05;
+    target = 0.82;
   } else {
     const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
     const speed = dist / Math.max(dtMs, 4);
-    target = Math.min(1.38, Math.max(0.48, 1.38 - speed * 420));
+    const norm = Math.min(1, speed * 540);
+    target = Math.min(1.72, Math.max(0.24, 1.72 - Math.pow(norm, 0.72) * 1.48));
   }
-  const prevW = prev?.w ?? 1;
-  const smoothed = prevW * 0.55 + target * 0.45;
+  const prevW = prev?.w ?? 0.9;
+  const smoothed = prevW * 0.34 + target * 0.66;
   return Number(smoothed.toFixed(2));
 }
 
@@ -498,16 +499,29 @@ export function traceRelativeRibbonPath(
       lastNy = ny;
     }
 
-    // Gentle start/end taper matching Excalidraw's organic pen feel.
+    // Pronounced start/end taper matching Excalidraw's organic fountain-pen feel.
+    const distFromEdge = Math.min(i, count - 1 - i);
     const edgeTaper =
-      count >= 4
-        ? i === 0 || i === count - 1
-          ? 0.58
-          : i === 1 || i === count - 2
-            ? 0.82
-            : 1
-        : 1;
-    const halfW = Math.max(0.65, baseWidthPx * 0.5 * (pt.w ?? 1) * edgeTaper);
+      count >= 6
+        ? distFromEdge === 0
+          ? 0.18
+          : distFromEdge === 1
+            ? 0.48
+            : distFromEdge === 2
+              ? 0.78
+              : 1
+        : count >= 4
+          ? distFromEdge === 0
+            ? 0.24
+            : distFromEdge === 1
+              ? 0.68
+              : 1
+          : count === 3
+            ? distFromEdge === 0
+              ? 0.42
+              : 1
+            : 1;
+    const halfW = Math.max(0.45, baseWidthPx * 0.5 * (pt.w ?? 1) * edgeTaper);
     const px = pt.x * cssWidth;
     const py = pt.y * cssHeight;
     leftX[i] = px + nx * halfW;
@@ -525,9 +539,10 @@ export function traceRelativeRibbonPath(
   }
   ctx.lineTo(leftX[count - 1]!, leftY[count - 1]!);
 
-  // Rounded tip at stroke end.
+  // Rounded tip at stroke end matching the edge taper.
+  const capEdgeTaper = count >= 6 ? 0.18 : count >= 4 ? 0.24 : count === 3 ? 0.42 : 1;
   const endPt = points[count - 1]!;
-  const endR = Math.max(0.65, baseWidthPx * 0.5 * (endPt.w ?? 1) * (count >= 4 ? 0.58 : 1));
+  const endR = Math.max(0.45, baseWidthPx * 0.5 * (endPt.w ?? 1) * capEdgeTaper);
   const endAngle = Math.atan2(
     leftY[count - 1]! - endPt.y * cssHeight,
     leftX[count - 1]! - endPt.x * cssWidth,
@@ -541,8 +556,8 @@ export function traceRelativeRibbonPath(
   }
   ctx.lineTo(rightX[0]!, rightY[0]!);
 
-  // Rounded cap at stroke start.
-  const startR = Math.max(0.65, baseWidthPx * 0.5 * (first.w ?? 1) * (count >= 4 ? 0.58 : 1));
+  // Rounded cap at stroke start matching the edge taper.
+  const startR = Math.max(0.45, baseWidthPx * 0.5 * (first.w ?? 1) * capEdgeTaper);
   const startAngle = Math.atan2(
     rightY[0]! - first.y * cssHeight,
     rightX[0]! - first.x * cssWidth,

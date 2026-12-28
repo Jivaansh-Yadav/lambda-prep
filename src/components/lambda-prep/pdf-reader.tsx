@@ -92,6 +92,9 @@ import {
   type ChunkedPdfSession,
   type PdfCacheSource,
 } from "@/lib/pdf-range-transport";
+import { pickRandomStudyTip, type PdfStudyTip } from "@/lib/pdf-study-tips";
+import { doxxmarksUrl } from "@/lib/doxxmarks";
+import { recordDoxxmarksClick } from "@/lib/outbound-tracking";
 
 interface PdfReaderProps {
   fileId: string;
@@ -235,6 +238,11 @@ export function PdfReader({
   const [cursorMode, setCursorMode] = useState<CursorToolMode>("select");
   const [isPageTurning, setIsPageTurning] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [loadingTip, setLoadingTip] = useState<PdfStudyTip | null>(null);
+
+  useEffect(() => {
+    setLoadingTip((prev) => pickRandomStudyTip(prev?.text));
+  }, [fileId, retryCount]);
 
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
@@ -2399,13 +2407,29 @@ export function PdfReader({
         {status === "loading" && (
           <div className="frame-loading pdf-frame-loading" role="status" aria-live="polite">
             <span className="sr-only">{loadingStage}</span>
-            <div className="frame-loading-sheet" aria-hidden="true">
-              <span className="frame-loading-message">
+            <div className="frame-loading-sheet">
+              <span className="frame-loading-message" aria-hidden="true">
                 <span key={loadingPhase} className="frame-loading-message-text">
                   {loadingStage}
                 </span>
               </span>
-              <div className="pdf-loading-silhouette-stage">
+              {loadingTip && (
+                <div className="pdf-loading-tip">
+                  <p className="pdf-loading-tip-text">{loadingTip.text}</p>
+                  {loadingTip.category === "doxxmarks" && (
+                    <a
+                      href={doxxmarksUrl("lp")}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => recordDoxxmarksClick("lp")}
+                      className="pdf-loading-tip-link"
+                    >
+                      Open Doxxmarks →
+                    </a>
+                  )}
+                </div>
+              )}
+              <div className="pdf-loading-silhouette-stage" aria-hidden="true">
                 <div className="pdf-loading-logo-skeleton">
                   <svg viewBox="0 0 512 512" className="pdf-silhouette-svg" focusable="false">
                     <defs>

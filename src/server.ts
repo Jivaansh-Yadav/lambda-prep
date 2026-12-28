@@ -5,6 +5,8 @@ import { runWithDbEnv } from "./lib/db";
 import { FILES_LIST_ENDPOINT, RESOURCE_DOWNLOAD_ENDPOINT } from "./lib/download-url";
 import { handleResourceDownload } from "./lib/download-server";
 import { handleFilesList, type CloudflareExecutionContext } from "./lib/files-list-server";
+import { handleAdminSyncDownload } from "./lib/admin-sync-download-server";
+import { ADMIN_SYNC_DOWNLOAD_ENDPOINT } from "./lib/browser-folder-sync";
 import { BEACON_ENDPOINT, RESOURCE_TIME_ENDPOINT } from "./lib/engagement-metrics";
 import { handleEngagementBeacon, handleResourceTimeBeacon } from "./lib/engagement-server";
 import { renderErrorPage } from "./lib/error-page";
@@ -221,6 +223,13 @@ export default {
       const cfCtx = runtimeCtx as CloudflareExecutionContext | undefined;
       return withSecurityHeaders(
         await runWithDbEnv(runtimeEnv, () => handleFilesList(request, cfCtx)),
+        url.pathname,
+      );
+    }
+
+    if (url.pathname === ADMIN_SYNC_DOWNLOAD_ENDPOINT) {
+      return withSecurityHeaders(
+        await runWithDbEnv(runtimeEnv, () => handleAdminSyncDownload(request)),
         url.pathname,
       );
     }

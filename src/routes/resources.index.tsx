@@ -5,6 +5,7 @@ import { classes, pageHead } from '@/lib/lambda-prep';
 import { useI18n } from '@/lib/i18n';
 import {
   FILE_KIND_LABEL,
+  didLastLibraryLoadHaveErrors,
   loadAllLibraryFiles,
   type FileKind,
   type ResourceSearchHit,
@@ -119,29 +120,34 @@ function Resources() {
   // What the URL said last time an effect compared it. Seeded, so the mount
   // render (which already matches) isn't treated as a navigation away.
   const lastSearchKey = useRef(searchKey);
-  const [corpusRequested, setCorpusRequested] = useState(false);
+  const [corpusRequested, setCorpusRequested] = useState(() => hasLibrarySearch(urlSearch));
   const [libraryHits, setLibraryHits] = useState<ResourceSearchHit[] | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  const [indexPartialError, setIndexPartialError] = useState(false);
+  const [indexRetryTick, setIndexRetryTick] = useState(0);
 
   useEffect(() => {
     if (!corpusRequested) return;
     let cancelled = false;
     setLoading(true);
+    setIndexPartialError(false);
     loadAllLibraryFiles(classes.map(c => c.slug))
       .then(hits => {
         if (!cancelled) {
           setLibraryHits(hits);
+          setIndexPartialError(didLastLibraryLoadHaveErrors());
           setLoading(false);
         }
       })
       .catch(err => {
         if (!cancelled) {
           console.error('[resources] failed to load global library search index', err);
+          setIndexPartialError(true);
           setLoading(false);
         }
       });
     return () => { cancelled = true; };
-  }, [corpusRequested]);
+  }, [corpusRequested, indexRetryTick]);
 
   const rawFiles = useMemo<RawSearchableFile[]>(
     () => (libraryHits ?? []).map(h => ({
@@ -234,6 +240,33 @@ function Resources() {
         showSubjectFilter
         onActivateCorpus={() => setCorpusRequested(true)}
       />
+
+      {indexPartialError && !loading && (
+        <div
+          role="status"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-foreground"
+        >
+          <span>Some subject indexes couldn’t load right now. Results may be incomplete.</span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setIndexRetryTick(n => n + 1)}
+            >
+              Retry
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => window.location.reload()}
+            >
+              Reload page
+            </Button>
+          </div>
+        </div>
+      )}
 
       {search.isActive ? (
         loading && !libraryHits ? (

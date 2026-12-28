@@ -2417,9 +2417,47 @@ body.pseudo-fullscreen-open { overflow: hidden; }
   align-items: center;
   text-align: center;
 }
+.pdf-loading-tip {
+  margin-top: 14px;
+  max-width: min(520px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  animation: pdf-loading-tip-in 0.35s ease-out both;
+}
+.pdf-loading-tip-text {
+  margin: 0;
+  font-family: 'Nunito', 'Manrope', 'DM Sans', system-ui, sans-serif;
+  font-size: clamp(15px, 1.85vw, 18.5px);
+  font-weight: 600;
+  line-height: 1.48;
+  letter-spacing: -0.01em;
+  color: color-mix(in oklch, var(--foreground) 86%, var(--muted-foreground));
+  text-wrap: balance;
+}
+.pdf-loading-tip-link {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: none;
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: color-mix(in oklch, var(--primary) 10%, transparent);
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+.pdf-loading-tip-link:hover {
+  background: color-mix(in oklch, var(--primary) 18%, transparent);
+}
+@keyframes pdf-loading-tip-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .pdf-loading-silhouette-stage {
-  margin-top: 12px;
-  min-height: 220px;
+  margin-top: 10px;
+  min-height: 200px;
   display: flex;
   align-items: center;
   justify-content: center;

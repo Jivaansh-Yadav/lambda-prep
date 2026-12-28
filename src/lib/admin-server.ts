@@ -24,8 +24,10 @@ import {
 } from "./admin-ranges";
 import {
   getDriveIntegrationConfig,
+  isDriveFolder,
   isDriveId,
   listDriveFolderFiles,
+  listDriveFolderFilesReadOnly,
   uploadDriveFile,
   renameDriveFile,
   trashDriveFile,
@@ -55,10 +57,18 @@ import { getCloudflareIntegrationConfig } from "./cloudflare-integration-server"
 import { classes, SITE_URL } from "./lambda-prep";
 import {
   getCatalogMd5Coverage,
+  getFullSyncCatalogFiles,
   resolveFileByMetadataHint,
   resolveFileLocations,
   type CatalogMd5Coverage,
 } from "./resource-lookup-server";
+import {
+  buildDriveFileUrl,
+  normalizeSyncMd5,
+  sanitizePathSegment,
+  sanitizeRelativeFolderPath,
+  type SyncFileEntry,
+} from "./resource-sync";
 import { chunkWindows, type RumWindow } from "./rum-windows";
 import { buildSections, SECTION_PATH_LIKE, type SectionBreakdownItem } from "./section-breakdown";
 import { BoundedStore } from "./rate-limit";
@@ -2711,5 +2721,133 @@ export const getResourceCatalogueHistory = createServerFn({ method: "POST" })
       };
     }
   });
+
+// ---------------------------------------------------------------------
+// Admin -> Manage Resources -> Sync resources
+// ---------------------------------------------------------------------
+
+export type AdminSyncCatalogResult = {
+  files: SyncFileEntry[];
+  generatedAt: string;
+};
+
+export const getAdminSyncCatalog = createServerFn({ method: "POST" })
+  .validator(() => ({}))
+  .handler(async (): Promise<AdminSyncCatalogResult> => {
+    await requirePasscode();
+    const files = await getFullSyncCatalogFiles();
+    return { files, generatedAt: new Date().toISOString() };
+  });
+
+export type ScanExtraDriveSourceResult =
+  | {
+      ok: true;
+      files: SyncFileEntry[];
+      foldersScanned: number;
+      truncated: boolean;
+    }
+  | { ok: false; reason: string };
+
+const MAX_EXTRA_SCAN_DEPTH = 8;
+const MAX_EXTRA_SCAN_FILES = 5000;
+
+export const scanAdminExtraDriveSource = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const d = (data ?? {}) as {
+      folderId?: unknown;
+      label?: unknown;
+      targetSubfolderPath?: unknown;
+      extraSourceId?: unknown;
+    };
+    const folderId = typeof d.folderId === "string" ? d.folderId.trim() : "";
+    if (!folderId || !/^[A-Za-z0-9_-]{1,200}$/.test(folderId)) {
+      throw new Error("Enter a valid Google Drive folder link or ID.");
+    }
+    const label =
+      typeof d.label === "string" && d.label.trim()
+        ? d.label.trim().slice(0, 80)
+        : "Extra Drive Folder";
+    const targetSubfolderPath =
+      typeof d.targetSubfolderPath === "string" && d.targetSubfolderPath.trim()
+        ? sanitizeRelativeFolderPath(d.targetSubfolderPath.trim())
+        : `Extra Sources/${sanitizePathSegment(label, "Extra Drive Folder")}`;
+    const extraSourceId =
+      typeof d.extraSourceId === "string" && d.extraSourceId.trim()
+        ? d.extraSourceId.trim().slice(0, 64)
+        : undefined;
+    return { folderId, label, targetSubfolderPath, extraSourceId };
+  })
+  .handler(async ({ data }): Promise<ScanExtraDriveSourceResult> => {
+    await requirePasscode();
+    if (!isDriveId(data.folderId)) {
+      return { ok: false, reason: "Invalid Google Drive folder ID." };
+    }
+    const config = await getDriveIntegrationConfig();
+    if (!config) {
+      return { ok: false, reason: "Google Drive integration is not configured yet." };
+    }
+
+    const visitedFolders = new Set<string>();
+    const seenFileIds = new Set<string>();
+    const collected: SyncFileEntry[] = [];
+    let foldersScanned = 0;
+    let truncated = false;
+
+    const walk = async (folderId: string, relFolderPath: string, depth: number) => {
+      if (depth > MAX_EXTRA_SCAN_DEPTH || visitedFolders.has(folderId)) return;
+      if (collected.length >= MAX_EXTRA_SCAN_FILES) {
+        truncated = true;
+        return;
+      }
+      visitedFolders.add(folderId);
+      foldersScanned += 1;
+
+      const children = await listDriveFolderFilesReadOnly(config, folderId);
+      for (const child of children) {
+        if (collected.length >= MAX_EXTRA_SCAN_FILES) {
+          truncated = true;
+          return;
+        }
+        if (isDriveFolder(child)) {
+          const nextPath = `${relFolderPath}/${sanitizePathSegment(child.name, "Folder")}`;
+          await walk(child.id, nextPath, depth + 1);
+          continue;
+        }
+        if (seenFileIds.has(child.id)) continue;
+        seenFileIds.add(child.id);
+
+        const sizeNum = child.size ? Number(child.size) : NaN;
+        const size = Number.isFinite(sizeNum) && sizeNum > 0 ? Math.trunc(sizeNum) : null;
+        const safeFolder = sanitizeRelativeFolderPath(relFolderPath) || "Extra Sources";
+        const safeName = sanitizePathSegment(child.name, child.id);
+
+        collected.push({
+          id: child.id,
+          name: child.name,
+          folderPath: safeFolder,
+          relativePath: `${safeFolder}/${safeName}`,
+          source: "extra",
+          md5Checksum: normalizeSyncMd5(child.md5Checksum),
+          size,
+          mimeType: child.mimeType ?? null,
+          createdTime: child.createdTime ?? null,
+          modifiedTime: child.modifiedTime ?? null,
+          driveUrl: child.webViewLink || buildDriveFileUrl(child.id),
+          extraSourceId: data.extraSourceId,
+        });
+      }
+    };
+
+    try {
+      await walk(data.folderId, data.targetSubfolderPath, 0);
+      return { ok: true, files: collected, foldersScanned, truncated };
+    } catch (error) {
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+
 
 
