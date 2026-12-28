@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   Folder,
   FolderOpen,
   HardDrive,
+  Info,
   KeyRound,
   Link2,
   Loader2,
@@ -120,58 +122,139 @@ function formatEta(seconds: number | null): string {
   return `${h}h ${m % 60}m`;
 }
 
-function CollapsibleSection({
+/** Compact click-to-open info button that keeps explanatory text off the main UI. */
+function InfoHint({ label, children }: { label: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <span ref={wrapRef} className="relative inline-flex items-center align-middle">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        aria-label={label}
+        aria-expanded={open}
+        className="inline-flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <Info size={13} />
+      </button>
+      {open && (
+        <div
+          role="tooltip"
+          onClick={(e) => e.stopPropagation()}
+          className="absolute left-0 top-full z-40 mt-1.5 w-72 max-w-[82vw] rounded-xl border border-border bg-popover p-3 text-xs font-normal leading-relaxed text-popover-foreground shadow-lg"
+        >
+          {children}
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** Clean top-level section card with optional info button and header actions. */
+function SectionCard({
   id,
   title,
-  description,
+  icon,
+  iconClass,
+  infoLabel,
+  info,
+  badge,
+  actions,
+  children,
+}: {
+  id: string;
+  title: string;
+  icon: React.ReactNode;
+  iconClass: string;
+  infoLabel: string;
+  info: React.ReactNode;
+  badge?: React.ReactNode;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section
+      id={id}
+      className="rounded-2xl border border-border/80 bg-background/70 p-4 sm:p-5"
+    >
+      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${iconClass}`}>
+            {icon}
+          </span>
+          <h3 className="text-sm font-semibold text-foreground sm:text-base">{title}</h3>
+          <InfoHint label={infoLabel}>{info}</InfoHint>
+          {badge}
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Compact inline sub-drawer used inside Cloud Drive for secondary tools. */
+function SubDrawer({
+  id,
+  title,
   icon,
   badge,
+  infoLabel,
+  info,
   open,
   onToggle,
   children,
 }: {
   id: string;
   title: string;
-  description?: string;
   icon: React.ReactNode;
   badge?: React.ReactNode;
+  infoLabel: string;
+  info: React.ReactNode;
   open: boolean;
   onToggle: () => void;
   children: React.ReactNode;
 }) {
   return (
-    <div className="overflow-hidden rounded-2xl border border-border/80 bg-background/60">
-      <button
-        type="button"
-        id={`${id}-toggle`}
-        aria-expanded={open}
-        aria-controls={`${id}-body`}
-        onClick={onToggle}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/40 sm:px-5"
-      >
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-muted/70 text-foreground/85">
-            {icon}
-          </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-semibold text-foreground sm:text-[15px]">{title}</span>
-              {badge}
-            </div>
-            {description && (
-              <p className="mt-0.5 truncate text-xs text-muted-foreground">{description}</p>
-            )}
-          </div>
-        </div>
-        <span className="shrink-0 text-muted-foreground">
-          {open ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-        </span>
-      </button>
-      {open && (
-        <div id={`${id}-body`} className="border-t border-border/70 px-4 py-4 sm:px-5">
-          {children}
-        </div>
-      )}
+    <div className="rounded-xl border border-border/70 bg-card/60">
+      <div className="flex items-center justify-between gap-2 px-3 py-2">
+        <button
+          type="button"
+          id={`${id}-toggle`}
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold text-foreground hover:text-primary"
+        >
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {icon}
+          <span className="truncate">{title}</span>
+          {badge}
+        </button>
+        <InfoHint label={infoLabel}>{info}</InfoHint>
+      </div>
+      {open && <div className="border-t border-border/60 p-3">{children}</div>}
     </div>
   );
 }
@@ -187,9 +270,7 @@ function FolderTreeCheckbox({
 }) {
   const ref = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
-    if (ref.current) {
-      ref.current.indeterminate = state === 'indeterminate';
-    }
+    if (ref.current) ref.current.indeterminate = state === 'indeterminate';
   }, [state]);
 
   return (
@@ -276,14 +357,9 @@ function LiveDriveTreeBranch({
           <span className="truncate text-sm font-medium text-foreground" title={node.name}>
             {node.name}
           </span>
-          {node.isRoot && (
-            <span className="hidden rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 sm:inline">
-              Live Drive
-            </span>
-          )}
           {!node.loaded && !node.loading && (
             <span className="hidden rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
-              Click to load
+              Unloaded
             </span>
           )}
         </button>
@@ -294,32 +370,30 @@ function LiveDriveTreeBranch({
               type="button"
               disabled={scanning}
               onClick={() => onScanSubtree(node)}
-              title="Recursively scan all subfolders inside this folder from Google Drive"
+              title="Scan all subfolders inside this folder"
               className="hidden rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50 sm:inline-flex"
             >
-              Scan subtree
+              Scan
             </button>
           )}
           {missingMd5 > 0 && (
             <span
               className="hidden rounded-full bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300 sm:inline"
-              title={`${missingMd5} file${missingMd5 === 1 ? '' : 's'} without MD5 checksum`}
+              title={`${missingMd5} without MD5`}
             >
               {missingMd5} no MD5
             </span>
           )}
-          <span title={node.loaded ? 'Loaded files' : 'Not fetched yet'}>
-            {node.loaded || node.fileCount > 0 ? node.fileCount : '—'}
-          </span>
-          <span className="hidden min-w-[58px] text-right sm:inline">
+          <span>{node.loaded || node.fileCount > 0 ? node.fileCount : '—'}</span>
+          <span className="hidden min-w-[56px] text-right sm:inline">
             {node.loaded || node.totalBytes > 0 ? formatBytes(node.totalBytes) : '—'}
           </span>
           <button
             type="button"
             onClick={() => onRefreshFolder(node)}
             disabled={node.loading}
-            aria-label={`Refresh ${node.name} from Google Drive`}
-            title="Refresh this folder live from Google Drive"
+            aria-label={`Refresh ${node.name}`}
+            title="Refresh folder"
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-60 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100 disabled:opacity-40"
           >
             <RefreshCw size={12} className={node.loading ? 'animate-spin' : undefined} />
@@ -329,7 +403,7 @@ function LiveDriveTreeBranch({
             target="_blank"
             rel="noreferrer"
             aria-label={`Open ${node.name} in Google Drive`}
-            title="Open in Google Drive"
+            title="Open in Drive"
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-60 transition-opacity hover:bg-muted hover:text-primary group-hover:opacity-100"
           >
             <ExternalLink size={12} />
@@ -343,11 +417,7 @@ function LiveDriveTreeBranch({
           style={{ paddingLeft: `${Math.min(depth + 1, 8) * 18 + 20}px` }}
         >
           <span className="truncate">{node.error}</span>
-          <button
-            type="button"
-            onClick={() => onRefreshFolder(node)}
-            className="shrink-0 font-semibold hover:underline"
-          >
+          <button type="button" onClick={() => onRefreshFolder(node)} className="shrink-0 font-semibold hover:underline">
             Retry
           </button>
         </div>
@@ -397,7 +467,6 @@ function LiveDriveTreeBranch({
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Open ${file.name} in Google Drive`}
-                title="Open file in Google Drive"
                 className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:text-primary"
               >
                 <ExternalLink size={11} />
@@ -410,7 +479,7 @@ function LiveDriveTreeBranch({
               className="py-1 text-xs italic text-muted-foreground"
               style={{ paddingLeft: `${Math.min(depth + 1, 8) * 18 + 28}px` }}
             >
-              Empty folder on Google Drive
+              Empty folder
             </p>
           )}
         </div>
@@ -437,7 +506,6 @@ function ExtraFolderTreeBranch({
   const selectionState = getFolderSelectionState(selectedPaths, node);
   const hasChildren = node.children.length > 0;
   const isExpanded = expandedPaths.has(node.path);
-  const missingMd5 = Math.max(0, node.fileCount - node.md5Count);
 
   return (
     <div>
@@ -482,13 +550,8 @@ function ExtraFolderTreeBranch({
         </button>
 
         <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
-          {missingMd5 > 0 && (
-            <span className="hidden rounded-full bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300 sm:inline">
-              {missingMd5} no MD5
-            </span>
-          )}
           <span>{node.fileCount}</span>
-          <span className="hidden min-w-[58px] text-right sm:inline">{formatBytes(node.totalBytes)}</span>
+          <span className="hidden min-w-[56px] text-right sm:inline">{formatBytes(node.totalBytes)}</span>
         </div>
       </div>
 
@@ -514,19 +577,13 @@ function ExtraFolderTreeBranch({
 function filterLiveTreeByQuery(node: LiveDriveFolderNode, query: string): LiveDriveFolderNode | null {
   const q = query.trim().toLowerCase();
   if (!q) return node;
-  if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) {
-    return node;
-  }
+  if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) return node;
   const matchingFiles = node.files.filter((f) => f.name.toLowerCase().includes(q));
   const matchingChildren = node.children
     .map((child) => filterLiveTreeByQuery(child, q))
     .filter((child): child is LiveDriveFolderNode => child !== null);
   if (matchingChildren.length === 0 && matchingFiles.length === 0) return null;
-  return {
-    ...node,
-    files: matchingFiles,
-    children: matchingChildren,
-  };
+  return { ...node, files: matchingFiles, children: matchingChildren };
 }
 
 function filterTreeByQuery(nodes: readonly SyncFolderNode[], query: string): SyncFolderNode[] {
@@ -534,15 +591,12 @@ function filterTreeByQuery(nodes: readonly SyncFolderNode[], query: string): Syn
   if (!q) return [...nodes];
   const out: SyncFolderNode[] = [];
   for (const node of nodes) {
-    const selfMatches = node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q);
-    if (selfMatches) {
+    if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) {
       out.push(node);
       continue;
     }
     const matchingChildren = filterTreeByQuery(node.children, q);
-    if (matchingChildren.length > 0) {
-      out.push({ ...node, children: matchingChildren });
-    }
+    if (matchingChildren.length > 0) out.push({ ...node, children: matchingChildren });
   }
   return out;
 }
@@ -565,6 +619,7 @@ export function SyncResourcesPanel({
   active?: boolean;
   onStatusChange?: (status: { running: boolean; paused: boolean }) => void;
 }) {
+  // Cloud Drive state
   const [driveRoot, setDriveRoot] = useState<LiveDriveFolderNode | null>(null);
   const driveRootRef = useRef<LiveDriveFolderNode | null>(null);
   driveRootRef.current = driveRoot;
@@ -576,7 +631,6 @@ export function SyncResourcesPanel({
   const [driveError, setDriveError] = useState<string | null>(null);
   const [lastFetchedAt, setLastFetchedAt] = useState<string | null>(null);
 
-  // Live concurrent Drive BFS scan state
   const [scanningTree, setScanningTree] = useState(false);
   const [scanStats, setScanStats] = useState<{ scanned: number; queued: number; label: string } | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
@@ -585,6 +639,7 @@ export function SyncResourcesPanel({
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
   const [treeQuery, setTreeQuery] = useState('');
 
+  // Sync settings
   const [workerCount, setWorkerCount] = useState(3);
   const [speedCapBps, setSpeedCapBps] = useState(0);
   const [customSpeedKbps, setCustomSpeedKbps] = useState('');
@@ -598,22 +653,18 @@ export function SyncResourcesPanel({
   const speedCapRef = useRef(0);
   speedCapRef.current = speedCapBps;
 
-  // Persistent local storage folder handle (File System Access API + IndexedDB)
+  // Local Folder state
   const pickerSupported = useMemo(() => supportsDirectoryPicker(), []);
   const [rootHandle, setRootHandle] = useState<FileSystemDirectoryHandle | null>(null);
   const [localTopDirs, setLocalTopDirs] = useState<string[]>([]);
   const [dirPermission, setDirPermission] = useState<FileSystemPermissionState>('prompt');
   const [dirError, setDirError] = useState<string | null>(null);
 
-  // Collapsible sections
-  const [openControls, setOpenControls] = useState(true);
-  const [openCrossSync, setOpenCrossSync] = useState(true);
-  const [openMonitor, setOpenMonitor] = useState(true);
-  const [openTree, setOpenTree] = useState(true);
+  // Secondary sub-drawers inside Cloud Drive
   const [openExtra, setOpenExtra] = useState(false);
-  const [openAudit, setOpenAudit] = useState(true);
+  const [openAudit, setOpenAudit] = useState(false);
 
-  // Cross-Sync verification state
+  // Cross-Sync state
   const [crossScanning, setCrossScanning] = useState(false);
   const [crossScanProgress, setCrossScanProgress] = useState<LocalScanProgress | null>(null);
   const [crossError, setCrossError] = useState<string | null>(null);
@@ -632,7 +683,7 @@ export function SyncResourcesPanel({
   const [extraNotice, setExtraNotice] = useState<string | null>(null);
   const [rescanningId, setRescanningId] = useState<string | null>(null);
 
-  // MD5 audit panel state
+  // MD5 audit state
   const [auditTab, setAuditTab] = useState<'duplicates' | 'missing' | 'manifest'>('duplicates');
   const [auditQuery, setAuditQuery] = useState('');
   const [missingLimit, setMissingLimit] = useState(50);
@@ -659,7 +710,6 @@ export function SyncResourcesPanel({
     };
   }, []);
 
-  // Load persisted settings + saved folder handle on mount
   useEffect(() => {
     const saved = loadPersistedSyncSettings();
     setSelectedPaths(new Set(saved.selectedFolderPaths));
@@ -668,7 +718,6 @@ export function SyncResourcesPanel({
     setDedupeByMd5(saved.dedupeByMd5);
     setExtraSources(saved.extraSources);
     setLastSavedAt(saved.lastSavedAt);
-    if (saved.extraSources.length > 0) setOpenExtra(true);
 
     if (supportsDirectoryPicker()) {
       void loadRootDirHandle().then(async (handle) => {
@@ -718,7 +767,7 @@ export function SyncResourcesPanel({
     } catch (err) {
       setDriveRoot(null);
       setRootFolderUrl(null);
-      setDriveError(err instanceof Error ? err.message : 'Could not fetch Google Drive folder tree.');
+      setDriveError(err instanceof Error ? err.message : 'Could not fetch Google Drive.');
       setDriveLoaded(true);
     } finally {
       setDriveLoading(false);
@@ -747,7 +796,7 @@ export function SyncResourcesPanel({
       setLastFetchedAt(res.fetchedAt);
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not load folder from Google Drive.';
+      const message = err instanceof Error ? err.message : 'Could not load folder.';
       setDriveRoot((prev) =>
         prev ? setLiveDriveNodeStatus(prev, folderId, { loading: false, error: message }) : prev,
       );
@@ -770,9 +819,7 @@ export function SyncResourcesPanel({
       const visited = new Set<string>();
       let scanned = 0;
 
-      const updateProgress = () => {
-        setScanStats({ scanned, queued: queue.size, label });
-      };
+      const updateProgress = () => setScanStats({ scanned, queued: queue.size, label });
       updateProgress();
 
       const runWorker = async () => {
@@ -834,9 +881,7 @@ export function SyncResourcesPanel({
             }
             setLastFetchedAt(res.fetchedAt);
             for (const child of res.children) {
-              if (child.isFolder && !visited.has(child.id)) {
-                queue.add(child.id);
-              }
+              if (child.isFolder && !visited.has(child.id)) queue.add(child.id);
             }
           } else if (res) {
             setDriveRoot((prev) => {
@@ -853,8 +898,7 @@ export function SyncResourcesPanel({
       };
 
       try {
-        const workers = Array.from({ length: 3 }, () => runWorker());
-        await Promise.all(workers);
+        await Promise.all(Array.from({ length: 3 }, () => runWorker()));
       } finally {
         if (scanAbortRef.current === ac) {
           scanAbortRef.current = null;
@@ -895,7 +939,6 @@ export function SyncResourcesPanel({
   );
   const visibleExtraTree = useMemo(() => filterTreeByQuery(extraTree, treeQuery), [extraTree, treeQuery]);
 
-  // Auto-expand branches while searching inside the tree
   const effectiveExpandedPaths = useMemo(() => {
     if (!treeQuery.trim()) return expandedPaths;
     return new Set([
@@ -926,11 +969,34 @@ export function SyncResourcesPanel({
     () =>
       buildMd5Manifest({
         files: syncSelection.files.length > 0 ? syncSelection.files : allFiles,
-        rootFolderName: rootHandle?.name ?? driveRoot?.name ?? 'Google Drive',
+        rootFolderName: driveRoot?.name ?? rootHandle?.name ?? 'Google Drive',
         extraSources,
       }),
     [syncSelection.files, allFiles, rootHandle?.name, driveRoot?.name, extraSources],
   );
+
+  const lambdaPrepBase = useMemo(
+    () =>
+      resolveLambdaPrepBase({
+        localRootName: rootHandle?.name ?? null,
+        driveRootName: driveRoot?.name ?? null,
+        localTopLevelDirs: localTopDirs,
+      }),
+    [rootHandle?.name, driveRoot?.name, localTopDirs],
+  );
+
+  const scopedFolderPrefixes = useMemo(() => {
+    if (!driveRoot) return undefined;
+    if (selectedPaths.has(driveRoot.path)) {
+      return lambdaPrepBase.metaSubdirSegments.length > 0
+        ? [lambdaPrepBase.metaSubdirSegments.join('/')]
+        : [];
+    }
+    const prefixes = [...selectedPaths]
+      .map((p) => remapRelativeFolderForBase(p, lambdaPrepBase.stripPrefix))
+      .filter(Boolean);
+    return prefixes.length > 0 ? prefixes : undefined;
+  }, [driveRoot, selectedPaths, lambdaPrepBase]);
 
   const persistSettings = useCallback(
     (overrides?: Partial<{ selected: Set<string>; extras: ExtraDriveSource[]; workers: number; cap: number; dedupe: boolean }>) => {
@@ -952,30 +1018,6 @@ export function SyncResourcesPanel({
     },
     [selectedPaths, extraSources, workerCount, speedCapBps, dedupeByMd5],
   );
-
-  const lambdaPrepBase = useMemo(
-    () =>
-      resolveLambdaPrepBase({
-        localRootName: rootHandle?.name ?? null,
-        driveRootName: driveRoot?.name ?? null,
-        localTopLevelDirs: localTopDirs,
-      }),
-    [rootHandle?.name, driveRoot?.name, localTopDirs],
-  );
-
-  // Scope extra-file cleanup safely to selected subfolders (or whole Lambda Prep folder when root is selected).
-  const scopedFolderPrefixes = useMemo(() => {
-    if (!driveRoot) return undefined;
-    if (selectedPaths.has(driveRoot.path)) {
-      return lambdaPrepBase.metaSubdirSegments.length > 0
-        ? [lambdaPrepBase.metaSubdirSegments.join('/')]
-        : [];
-    }
-    const prefixes = [...selectedPaths]
-      .map((p) => remapRelativeFolderForBase(p, lambdaPrepBase.stripPrefix))
-      .filter(Boolean);
-    return prefixes.length > 0 ? prefixes : undefined;
-  }, [driveRoot, selectedPaths, lambdaPrepBase]);
 
   async function handleChooseFolder(): Promise<FileSystemDirectoryHandle | null> {
     setDirError(null);
@@ -1000,7 +1042,7 @@ export function SyncResourcesPanel({
     const perm = await requestDirPermission(rootHandle);
     setDirPermission(perm);
     if (perm !== 'granted') {
-      setDirError('Write permission was denied. Choose a folder again to grant access.');
+      setDirError('Write permission denied.');
       return false;
     }
     setLocalTopDirs(await listTopLevelDirNames(rootHandle));
@@ -1019,8 +1061,8 @@ export function SyncResourcesPanel({
 
   function handleSaveOnly() {
     persistSettings();
-    setSaveNotice(`Saved ${selectedPaths.size} selected folder${selectedPaths.size === 1 ? '' : 's'}.`);
-    setTimeout(() => setSaveNotice(null), 3500);
+    setSaveNotice(`Saved (${selectedPaths.size} folders)`);
+    setTimeout(() => setSaveNotice(null), 3000);
   }
 
   async function handleRunCrossSyncVerify() {
@@ -1029,8 +1071,7 @@ export function SyncResourcesPanel({
     setDirError(null);
 
     if (syncSelection.files.length === 0) {
-      setCrossError('Select at least one Google Drive folder first (and scan its subfolders if unloaded).');
-      setOpenTree(true);
+      setCrossError('Select at least one Drive folder first.');
       return;
     }
 
@@ -1056,7 +1097,6 @@ export function SyncResourcesPanel({
     crossAbortRef.current = ac;
     setCrossScanning(true);
     setCrossScanProgress(null);
-    setOpenCrossSync(true);
 
     try {
       const inventory = await scanLocalFolderMd5s(handle, {
@@ -1091,7 +1131,7 @@ export function SyncResourcesPanel({
       else setCrossTab('unchanged');
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setCrossError(err instanceof Error ? err.message : 'Cross-sync verification failed.');
+        setCrossError(err instanceof Error ? err.message : 'Verification failed.');
       }
     } finally {
       if (crossAbortRef.current === ac) {
@@ -1108,8 +1148,7 @@ export function SyncResourcesPanel({
     setDirError(null);
 
     if (syncSelection.files.length === 0 && !precomputedDiff) {
-      setDirError('Select at least one folder with downloadable files before starting sync.');
-      setOpenTree(true);
+      setDirError('Select at least one Drive folder first.');
       return;
     }
 
@@ -1130,7 +1169,6 @@ export function SyncResourcesPanel({
       localTopLevelDirs: topDirs,
     });
 
-    setOpenMonitor(true);
     const { controller, done } = startFolderSync({
       rootHandle: handle,
       filesToSync: syncSelection.files,
@@ -1165,11 +1203,9 @@ export function SyncResourcesPanel({
     }
     try {
       await writeManifestToRoot(rootHandle, manifestPreviewObj, lambdaPrepBase.metaSubdirSegments);
-      setManifestNotice(`Wrote ${SYNC_MANIFEST_FILENAME} to "${lambdaPrepBase.displayLabel}".`);
+      setManifestNotice(`Saved to ${lambdaPrepBase.displayLabel}`);
     } catch (err) {
-      setManifestNotice(
-        `Write failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      setManifestNotice(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1220,9 +1256,9 @@ export function SyncResourcesPanel({
         finishedAt: progress.finishedAt,
       });
       await writeTextFileInSubdir(rootHandle, lambdaPrepBase.metaSubdirSegments, SYNC_LOG_FILENAME, text);
-      setLogNotice(`Saved ${SYNC_LOG_FILENAME} to "${lambdaPrepBase.displayLabel}".`);
+      setLogNotice(`Saved to ${lambdaPrepBase.displayLabel}`);
     } catch (err) {
-      setLogNotice(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+      setLogNotice(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1232,7 +1268,7 @@ export function SyncResourcesPanel({
     setExtraNotice(null);
     const folderId = extractDriveFolderId(extraUrl);
     if (!folderId) {
-      setExtraError('Paste a valid Google Drive folder URL or folder ID.');
+      setExtraError('Enter a valid Google Drive folder URL or ID.');
       return;
     }
     const label = extraLabel.trim() || `Extra Folder ${extraSources.length + 1}`;
@@ -1249,17 +1285,6 @@ export function SyncResourcesPanel({
       if (!res.ok) {
         setExtraError(res.reason);
         return;
-      }
-
-      const existingIds = new Set(allFiles.map((f) => f.id));
-      const existingMd5s = new Set(
-        allFiles.map((f) => f.md5Checksum).filter((m): m is string => Boolean(m)),
-      );
-      let dupCount = 0;
-      for (const f of res.files) {
-        if (existingIds.has(f.id) || (f.md5Checksum && existingMd5s.has(f.md5Checksum))) {
-          dupCount += 1;
-        }
       }
 
       const newSource: ExtraDriveSource = {
@@ -1283,13 +1308,9 @@ export function SyncResourcesPanel({
       setExtraUrl('');
       setExtraLabel('');
       setExtraTargetPath('');
-      setExtraNotice(
-        `Scanned ${res.files.length} files across ${res.foldersScanned} folder${res.foldersScanned === 1 ? '' : 's'}${
-          dupCount > 0 ? ` (${dupCount} already in catalog — skipped on sync)` : ''
-        }${res.truncated ? ' (capped at 5,000 files)' : ''}.`,
-      );
+      setExtraNotice(`Added ${res.files.length} files.`);
     } catch (err) {
-      setExtraError(err instanceof Error ? err.message : 'Could not scan Drive folder.');
+      setExtraError(err instanceof Error ? err.message : 'Scan failed.');
     } finally {
       setExtraScanning(false);
     }
@@ -1313,15 +1334,13 @@ export function SyncResourcesPanel({
         return;
       }
       const nextExtras = extraSources.map((item) =>
-        item.id === src.id
-          ? { ...item, files: res.files, lastScannedAt: new Date().toISOString() }
-          : item,
+        item.id === src.id ? { ...item, files: res.files, lastScannedAt: new Date().toISOString() } : item,
       );
       setExtraSources(nextExtras);
       persistSettings({ extras: nextExtras });
-      setExtraNotice(`Rescanned "${src.label}": ${res.files.length} files found.`);
+      setExtraNotice(`Rescanned: ${res.files.length} files.`);
     } catch (err) {
-      setExtraError(err instanceof Error ? err.message : 'Could not rescan folder.');
+      setExtraError(err instanceof Error ? err.message : 'Rescan failed.');
     } finally {
       setRescanningId(null);
     }
@@ -1358,14 +1377,6 @@ export function SyncResourcesPanel({
     }
   }
 
-  function handleRefreshLiveFolder(node: LiveDriveFolderNode) {
-    void fetchSingleDriveFolder(node.folderId);
-  }
-
-  function handleScanSubtree(node: LiveDriveFolderNode) {
-    void crawlSubtreeLive(node.folderId, node.name);
-  }
-
   function handleToggleExtraSelect(node: SyncFolderNode, checked: boolean) {
     setSelectedPaths((prev) => toggleFolderSubtree(prev, node, checked));
   }
@@ -1383,9 +1394,7 @@ export function SyncResourcesPanel({
     return md5Audit.duplicateGroups.filter(
       (g) =>
         g.md5.includes(q) ||
-        g.files.some(
-          (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
-        ),
+        g.files.some((f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q)),
     );
   }, [md5Audit.duplicateGroups, auditQuery]);
 
@@ -1406,894 +1415,156 @@ export function SyncResourcesPanel({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="flex flex-wrap items-center gap-2.5 text-lg font-semibold text-foreground sm:text-xl">
-            <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
-              <HardDrive size={18} strokeWidth={1.8} />
-            </span>
-            Sync resources
-            {driveAuthMode && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  driveAuthMode === 'oauth'
-                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                }`}
-                title={
-                  driveAuthMode === 'oauth'
-                    ? 'Using configured Google OAuth client, secret, and refresh token'
-                    : 'Using service account fallback (set OAuth credentials in drive_integration for best reliability)'
-                }
-              >
-                <KeyRound size={11} />
-                {driveAuthMode === 'oauth' ? 'OAuth refresh token' : 'Service account'}
-              </span>
-            )}
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Mirrors live Google Drive via OAuth, verifies local MD5s first, removes extra files at the end, and saves{' '}
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{SYNC_MANIFEST_FILENAME}</code> &amp;{' '}
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{SYNC_LOG_FILENAME}</code> inside the
-            Lambda Prep folder.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {rootFolderUrl && (
-            <a
-              href={rootFolderUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
+            <HardDrive size={18} strokeWidth={1.8} />
+          </span>
+          <h2 className="text-lg font-semibold text-foreground sm:text-xl">Sync resources</h2>
+          <InfoHint label="About Sync resources">
+            <p>
+              Mirrors your live Google Drive folders directly to your PC using the browser File System Access API.
+            </p>
+            <p className="mt-1.5">
+              Checksums (<code className="font-mono">{SYNC_MANIFEST_FILENAME}</code>,{' '}
+              <code className="font-mono">{LOCAL_MD5_FILENAME}</code>) and logs (
+              <code className="font-mono">{SYNC_LOG_FILENAME}</code>) are always saved inside the Lambda Prep folder
+              right beside <strong>ICSE</strong> and <strong>ISC</strong>.
+            </p>
+          </InfoHint>
+          {driveAuthMode && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                driveAuthMode === 'oauth'
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+              }`}
             >
-              <ExternalLink size={13} />
-              Open Drive root
-            </a>
+              <KeyRound size={11} />
+              {driveAuthMode === 'oauth' ? 'OAuth' : 'Service acct'}
+            </span>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void loadDriveRoot()}
-            disabled={driveLoading}
-          >
-            {driveLoading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-            Refresh from Drive
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => downloadManifestJson(manifestPreviewObj)}
-          >
-            <FileJson size={14} />
-            Download {SYNC_MANIFEST_FILENAME}
-          </Button>
         </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => downloadManifestJson(manifestPreviewObj)}
+        >
+          <FileJson size={14} />
+          {SYNC_MANIFEST_FILENAME}
+        </Button>
       </div>
 
-      {driveError && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
-          {driveError}
-        </div>
-      )}
-
-      {/* 1. Storage & Sync Controls */}
-      <CollapsibleSection
-        id="sync-controls"
-        title="Storage & Sync Controls"
-        description={
-          rootHandle
-            ? `Target folder: ${rootHandle.name} (${dirPermission === 'granted' ? 'write access ready' : 'permission needed'})`
-            : 'Choose a persistent disk folder, worker count, and speed cap'
-        }
-        icon={<HardDrive size={16} />}
-        badge={
-          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-            {workerCount} worker{workerCount === 1 ? '' : 's'}
-          </span>
-        }
-        open={openControls}
-        onToggle={() => setOpenControls((v) => !v)}
-      >
-        <div className="space-y-4">
-          {!pickerSupported && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
-              Your browser does not expose the File System Access API (`showDirectoryPicker`). Use desktop
-              Chrome, Edge, or Brave to write folders directly to disk. Folder selection, extra Drive links, MD5
-              audit, and downloading <code className="font-mono">{SYNC_MANIFEST_FILENAME}</code> still work here.
-            </div>
-          )}
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            {/* Local Disk / Folder Storage */}
-            <div className="rounded-xl border border-border/70 bg-card p-3.5">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Local destination folder
-              </p>
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-foreground">
-                    {rootHandle ? rootHandle.name : 'No folder chosen yet'}
-                  </p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {rootHandle
-                      ? dirPermission === 'granted'
-                        ? 'Persistent handle saved in browser storage.'
-                        : 'Browser needs permission to resume writing here.'
-                      : 'Pick any drive and folder on your computer.'}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {rootHandle && dirPermission !== 'granted' && (
-                    <Button type="button" size="sm" variant="secondary" onClick={() => void handleGrantPermission()}>
-                      Grant access
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!pickerSupported || isActiveRun}
-                    onClick={() => void handleChooseFolder()}
-                  >
-                    <FolderOpen size={14} />
-                    {rootHandle ? 'Change folder' : 'Choose folder'}
-                  </Button>
-                  {rootHandle && !isActiveRun && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void handleClearFolder()}
-                      aria-label="Clear selected local folder"
-                    >
-                      <Trash2 size={14} />
-                    </Button>
-                  )}
-                </div>
-              </div>
-              {dirError && (
-                <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">{dirError}</p>
-              )}
-              <p className="mt-2.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
-                Checksums &amp; logs folder:{' '}
-                <span className="font-semibold text-foreground">{lambdaPrepBase.displayLabel}</span>
-                {' '}(alongside ICSE &amp; ISC)
-              </p>
-            </div>
-
-            {/* Parallel workers & speed cap */}
-            <div className="rounded-xl border border-border/70 bg-card p-3.5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="sync-workers-select" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Parallel workers
-                  </label>
-                  <select
-                    id="sync-workers-select"
-                    value={workerCount}
-                    disabled={isActiveRun}
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      setWorkerCount(next);
-                      persistSettings({ workers: next });
-                    }}
-                    className="mt-1.5 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                  >
-                    {[1, 2, 3, 4, 5, 6, 8].map((n) => (
-                      <option key={n} value={n}>
-                        {n} parallel worker{n === 1 ? '' : 's'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="sync-speed-cap" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Speed cap (live)
-                  </label>
-                  <select
-                    id="sync-speed-cap"
-                    value={speedPresetMatch ? String(speedCapBps) : 'custom'}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      if (raw === 'custom') return;
-                      const next = Number(raw);
-                      setSpeedCapBps(next);
-                      setCustomSpeedKbps('');
-                      persistSettings({ cap: next });
-                    }}
-                    className="mt-1.5 h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                  >
-                    {SPEED_CAP_PRESETS.map((preset) => (
-                      <option key={preset.bps} value={String(preset.bps)}>
-                        {preset.label}
-                      </option>
-                    ))}
-                    <option value="custom">Custom KB/s…</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="mt-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={dedupeByMd5}
-                      onChange={(e) => {
-                        setDedupeByMd5(e.target.checked);
-                        persistSettings({ dedupe: e.target.checked });
-                      }}
-                      className="h-4 w-4 rounded border-border accent-primary"
-                    />
-                    Skip duplicate MD5s (avoid shortcut copies)
-                  </label>
-
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      type="number"
-                      min={0}
-                      step={64}
-                      placeholder="Custom KB/s"
-                      aria-label="Custom speed cap in kilobytes per second"
-                      value={customSpeedKbps}
-                      onChange={(e) => {
-                        setCustomSpeedKbps(e.target.value);
-                        const kbps = Number(e.target.value);
-                        if (Number.isFinite(kbps) && kbps >= 0) {
-                          const next = Math.trunc(kbps * 1024);
-                          setSpeedCapBps(next);
-                          persistSettings({ cap: next });
-                        }
-                      }}
-                      className="h-8 w-28 text-xs"
-                    />
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={verifyLocalMd5First}
-                      onChange={(e) => setVerifyLocalMd5First(e.target.checked)}
-                      className="h-4 w-4 rounded border-border accent-primary"
-                    />
-                    Verify local MD5s first ({LOCAL_MD5_FILENAME})
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={removeExtraLocalFiles}
-                      onChange={(e) => setRemoveExtraLocalFiles(e.target.checked)}
-                      className="h-4 w-4 rounded border-border accent-primary"
-                    />
-                    Remove extra local files at end of sync
-                  </label>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Primary actions bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/25 px-4 py-3">
-            <div className="text-xs text-muted-foreground">
-              <span className="font-semibold text-foreground">{syncSelection.files.length}</span> files selected (
-              {formatBytes(selectedBytes)})
-              {syncSelection.skippedDuplicateIds + syncSelection.skippedDuplicateMd5 > 0 && (
-                <span>
-                  {' '}
-                  · {syncSelection.skippedDuplicateIds + syncSelection.skippedDuplicateMd5} duplicates skipped
-                </span>
-              )}
-              {lastSavedAt && (
-                <span className="ml-2">
-                  · Saved {new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              )}
-              {saveNotice && (
-                <span className="ml-2 font-medium text-emerald-700 dark:text-emerald-300">{saveNotice}</span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={handleSaveOnly}>
-                Save selection
-              </Button>
-              {!isActiveRun ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={!pickerSupported || driveLoading || scanningTree}
-                  onClick={() => void handleSaveAndStartSync()}
-                >
-                  <Play size={14} />
-                  Save & Start Sync
-                </Button>
-              ) : (
-                <>
-                  {isRunning ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => controllerRef.current?.pause()}
-                    >
-                      <Pause size={14} />
-                      Pause
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => controllerRef.current?.resume()}
-                    >
-                      <Play size={14} />
-                      Resume
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => controllerRef.current?.cancel()}
-                  >
-                    <Square size={14} />
-                    Stop
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      </CollapsibleSection>
-
-      {/* 1b. Cross-Sync & Verify */}
-      <CollapsibleSection
-        id="sync-cross-verify"
-        title="Cross-Sync & Local MD5 Verification"
-        description={
-          crossDiff
-            ? `${crossDiff.stats.unchangedCount} unchanged · ${crossDiff.stats.replaceCount} changed · ${crossDiff.stats.downloadCount} new · ${crossDiff.stats.extraCount} extra`
-            : `Hash your local folder into ${LOCAL_MD5_FILENAME} and preview changes against live Google Drive MD5s`
-        }
-        icon={<FileDiff size={16} />}
-        badge={
-          crossDiff && (
-            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-semibold tabular-nums text-primary">
-              {crossDiff.stats.replaceCount + crossDiff.stats.downloadCount} updates
-            </span>
-          )
-        }
-        open={openCrossSync}
-        onToggle={() => setOpenCrossSync((v) => !v)}
-      >
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">
-              Checks every file inside <strong className="font-mono text-foreground">{lambdaPrepBase.displayLabel}</strong>,
-              writes <code className="rounded bg-muted px-1 py-0.5 font-mono">{LOCAL_MD5_FILENAME}</code>, and compares
-              against live Google Drive MD5 checksums before changing any file on disk.
+      {/* SECTION 1: CLOUD DRIVE */}
+      <SectionCard
+        id="sync-cloud-drive"
+        title="1. Cloud Drive"
+        icon={<Cloud size={16} />}
+        iconClass={ADMIN_TONE_STYLES.sky.iconBg}
+        infoLabel="About Cloud Drive section"
+        info={
+          <>
+            <p>
+              Live folder tree fetched directly from Google Drive (zero static catalog). Expand folders to load them,
+              or click <strong>Scan all</strong> to discover every subfolder.
             </p>
-            <div className="flex flex-wrap items-center gap-2">
-              {crossScanning ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="destructive"
-                  onClick={() => crossAbortRef.current?.abort()}
-                >
-                  <Square size={13} />
-                  Stop verification
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!pickerSupported || isActiveRun || driveLoading}
-                  onClick={() => void handleRunCrossSyncVerify()}
-                >
-                  <FileCheck2 size={14} />
-                  Verify / Cross-Sync Folder
-                </Button>
-              )}
-              {crossDiff && !crossScanning && (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => downloadJsonFile('cross-sync-diff.json', crossDiff)}
-                  >
-                    <Download size={13} />
-                    Export diff JSON
-                  </Button>
-                  {localInventory && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => downloadJsonFile(LOCAL_MD5_FILENAME, localInventory)}
-                    >
-                      <FileJson size={13} />
-                      {LOCAL_MD5_FILENAME}
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={isActiveRun || (crossDiff.stats.downloadCount === 0 && crossDiff.stats.replaceCount === 0 && (!removeExtraLocalFiles || crossDiff.stats.extraCount === 0))}
-                    onClick={() => void handleSaveAndStartSync(crossDiff)}
-                  >
-                    <Play size={13} />
-                    Sync changes now
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {crossError && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
-              {crossError}
-            </div>
-          )}
-
-          {crossScanning && crossScanProgress && (
-            <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 font-medium text-foreground">
-                  <Loader2 size={14} className="animate-spin text-primary" />
-                  {crossScanProgress.phase === 'discovering'
-                    ? `Discovering local files (${crossScanProgress.scanned} found)…`
-                    : `Hashing local files: ${crossScanProgress.scanned} / ${crossScanProgress.total}`}
-                </span>
-                {crossScanProgress.phase === 'hashing' && crossScanProgress.total > 0 && (
-                  <span className="tabular-nums text-muted-foreground">
-                    {Math.round((crossScanProgress.scanned / crossScanProgress.total) * 100)}%
-                  </span>
-                )}
-              </div>
-              {crossScanProgress.phase === 'hashing' && crossScanProgress.total > 0 && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-primary transition-[width] duration-150"
-                    style={{ width: `${Math.min(100, Math.round((crossScanProgress.scanned / crossScanProgress.total) * 100))}%` }}
-                  />
-                </div>
-              )}
-              <p className="truncate font-mono text-[11px] text-muted-foreground">
-                {crossScanProgress.currentFile || 'Starting…'}
-              </p>
-            </div>
-          )}
-
-          {crossDiff && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                  <p className="text-[11px] text-muted-foreground">MD5 Changed (replace)</p>
-                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                    {crossDiff.stats.replaceCount}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">{formatBytes(crossDiff.stats.replaceBytes)}</p>
-                </div>
-                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                  <p className="text-[11px] text-muted-foreground">New on Drive (download)</p>
-                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-primary">
-                    {crossDiff.stats.downloadCount}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">{formatBytes(crossDiff.stats.downloadBytes)}</p>
-                </div>
-                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                  <p className="text-[11px] text-muted-foreground">Extra local {removeExtraLocalFiles ? '(will remove)' : '(keep)'}</p>
-                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-rose-600 dark:text-rose-400">
-                    {crossDiff.stats.extraCount}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">{formatBytes(crossDiff.stats.extraBytes)}</p>
-                </div>
-                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                  <p className="text-[11px] text-muted-foreground">Unchanged (skip)</p>
-                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-                    {crossDiff.stats.unchangedCount}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">{crossDiff.stats.totalLocalFiles} local total</p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Cross-sync diff tabs">
-                  {(
-                    [
-                      ['changed', `Changed (${crossDiff.stats.replaceCount})`],
-                      ['missing', `New (${crossDiff.stats.downloadCount})`],
-                      ['extra', `Extra (${crossDiff.stats.extraCount})`],
-                      ['unchanged', `Unchanged (${crossDiff.stats.unchangedCount})`],
-                    ] as const
-                  ).map(([tabKey, label]) => (
-                    <button
-                      key={tabKey}
-                      type="button"
-                      role="tab"
-                      aria-selected={crossTab === tabKey}
-                      onClick={() => setCrossTab(tabKey)}
-                      className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        crossTab === tabKey
-                          ? 'border-primary/40 bg-primary/12 text-primary'
-                          : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
-                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={crossQuery}
-                    onChange={(e) => setCrossQuery(e.target.value)}
-                    placeholder="Filter diff results…"
-                    className="h-8 pl-8 text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="max-h-72 overflow-y-auto rounded-xl border border-border/70 bg-card divide-y divide-border/60 text-xs">
-                {(() => {
-                  const q = crossQuery.trim().toLowerCase();
-                  if (crossTab === 'changed') {
-                    const rows = crossDiff.toReplace.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
-                    if (rows.length === 0) return <p className="p-4 text-muted-foreground">No changed MD5 files found.</p>;
-                    return rows.slice(0, 150).map((r) => (
-                      <div key={r.relativePath} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={r.relativePath}>
-                          {r.relativePath}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10px] text-amber-700 dark:text-amber-300">
-                          {r.localMd5.slice(0, 8)} → {r.driveMd5 ? r.driveMd5.slice(0, 8) : `${r.driveSize ?? '?'} B`}
-                        </span>
-                      </div>
-                    ));
-                  }
-                  if (crossTab === 'missing') {
-                    const rows = crossDiff.toDownload.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
-                    if (rows.length === 0) return <p className="p-4 text-muted-foreground">No missing files — everything in Drive is present locally.</p>;
-                    return rows.slice(0, 150).map((r) => (
-                      <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={r.relativePath}>
-                          {r.relativePath}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                          {r.driveSize ? formatBytes(r.driveSize) : '—'}
-                        </span>
-                      </div>
-                    ));
-                  }
-                  if (crossTab === 'extra') {
-                    const rows = crossDiff.extraLocal.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
-                    if (rows.length === 0) return <p className="p-4 text-muted-foreground">No extra local files found.</p>;
-                    return rows.slice(0, 150).map((r) => (
-                      <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-rose-700 dark:text-rose-300" title={r.relativePath}>
-                          {r.relativePath}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                          {r.md5.slice(0, 8)} · {formatBytes(r.size)}
-                        </span>
-                      </div>
-                    ));
-                  }
-                  const rows = crossDiff.unchanged.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
-                  if (rows.length === 0) return <p className="p-4 text-muted-foreground">No unchanged files matched yet.</p>;
-                  return rows.slice(0, 150).map((r) => (
-                    <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-2">
-                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground/85" title={r.relativePath}>
-                        {r.relativePath}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
-                        {r.localMd5.slice(0, 8)} · {formatBytes(r.localSize)}
-                      </span>
-                    </div>
-                  ));
-                })()}
-              </div>
-            </div>
-          )}
-        </div>
-      </CollapsibleSection>
-
-      {/* 2. Live Monitor & Workers */}
-      <CollapsibleSection
-        id="sync-monitor"
-        title="Live Monitor & Workers"
-        description={
-          progress
-            ? progress.phase === 'verifying'
-              ? 'Verifying local file MD5s before syncing…'
-              : progress.phase === 'cleaning'
-                ? `Removing extra local files (${progress.removedExtraFiles} removed)…`
-                : `${progress.processedFiles}/${progress.totalFiles} processed · ${formatSpeed(progress.aggregateSpeedBps)}`
-            : 'Start a sync to watch MD5 verification, parallel worker progress, cleanup, and exportable logs'
-        }
-        icon={
-          isRunning ? (
-            <Loader2 size={16} className="animate-spin text-primary" />
-          ) : (
-            <CheckCircle2 size={16} />
-          )
+            <p className="mt-1.5">
+              Checking an unloaded folder automatically scans and selects its subfolders. Uses your configured OAuth
+              refresh token when available.
+            </p>
+          </>
         }
         badge={
-          progress && (
-            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-xs font-semibold capitalize text-primary">
-              {progress.status === 'running' ? progress.phase : progress.status}
-            </span>
-          )
-        }
-        open={openMonitor}
-        onToggle={() => setOpenMonitor((v) => !v)}
-      >
-        {!progress ? (
-          <p className="text-sm text-muted-foreground">
-            No active sync session yet. Pick folders below, choose your local folder, and click{' '}
-            <strong className="text-foreground">Verify / Cross-Sync Folder</strong> or{' '}
-            <strong className="text-foreground">Save &amp; Start Sync</strong>.
-          </p>
-        ) : (
-          <div className="space-y-4">
-            {/* Local MD5 verification progress during phase 1 */}
-            {progress.phase === 'verifying' && progress.verifyProgress && (
-              <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 font-medium text-foreground">
-                    <Loader2 size={14} className="animate-spin text-primary" />
-                    {progress.verifyProgress.phase === 'discovering'
-                      ? `Discovering local files (${progress.verifyProgress.scanned} found)…`
-                      : `Creating ${LOCAL_MD5_FILENAME}: ${progress.verifyProgress.scanned} / ${progress.verifyProgress.total}`}
-                  </span>
-                  {progress.verifyProgress.phase === 'hashing' && progress.verifyProgress.total > 0 && (
-                    <span className="tabular-nums text-muted-foreground">
-                      {Math.round((progress.verifyProgress.scanned / progress.verifyProgress.total) * 100)}%
-                    </span>
-                  )}
-                </div>
-                <p className="truncate font-mono text-[11px] text-muted-foreground">
-                  {progress.verifyProgress.currentFile || 'Preparing…'}
-                </p>
-              </div>
-            )}
-
-            {/* Overall summary */}
-            <div>
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-foreground">
-                  {overallPct}% · {progress.processedFiles}/{progress.totalFiles} files
-                </span>
-                <span className="tabular-nums text-muted-foreground">
-                  {formatBytes(progress.bytesTransferred)} / {formatBytes(progress.totalBytesKnown)} ·{' '}
-                  {formatSpeed(progress.aggregateSpeedBps)} · ETA {formatEta(progress.etaSeconds)}
-                </span>
-              </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-primary transition-[width] duration-200"
-                  style={{ width: `${overallPct}%` }}
-                />
-              </div>
-              <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
-                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Downloaded</span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-                    {progress.downloadedFiles}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Replaced</span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                    {progress.replacedFiles}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Unchanged</span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-                    {progress.skippedFiles}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Extra removed</span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-rose-600 dark:text-rose-400">
-                    {progress.removedExtraFiles}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Failed</span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-rose-600 dark:text-rose-400">
-                    {progress.failedFiles}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border/60 bg-card px-3 py-2">
-                  <span className="text-muted-foreground">Logs &amp; MD5</span>
-                  <p className="mt-0.5 truncate text-[11px] font-semibold text-foreground" title={progress.metaDisplayPath}>
-                    {progress.logWrittenAt
-                      ? `Saved ${new Date(progress.logWrittenAt).toLocaleTimeString([], { hour12: false })}`
-                      : 'Pending write'}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Per-worker cards */}
-            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-              {progress.workers.map((worker) => {
-                const pct =
-                  worker.bytesTotal && worker.bytesTotal > 0
-                    ? Math.min(100, Math.round((worker.bytesDone / worker.bytesTotal) * 100))
-                    : worker.status === 'done'
-                      ? 100
-                      : 0;
-                return (
-                  <div
-                    key={worker.id}
-                    className="rounded-xl border border-border/70 bg-card p-3 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-foreground">Worker {worker.id}</span>
-                      <span className="capitalize text-muted-foreground">{worker.status}</span>
-                    </div>
-                    <p className="mt-1 truncate text-foreground/90" title={worker.relativePath ?? undefined}>
-                      {worker.fileName ?? 'Waiting for next file'}
-                    </p>
-                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className={`h-full rounded-full transition-[width] duration-150 ${
-                          worker.status === 'error' ? 'bg-rose-500' : 'bg-primary'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
-                      <span>
-                        {formatBytes(worker.bytesDone)}
-                        {worker.bytesTotal ? ` / ${formatBytes(worker.bytesTotal)}` : ''}
-                      </span>
-                      <span>{worker.speedBps > 0 ? formatSpeed(worker.speedBps) : '—'}</span>
-                    </div>
-                    {worker.error && (
-                      <p className="mt-1 truncate text-[11px] text-rose-600 dark:text-rose-400">
-                        {worker.error}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Exportable activity log */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <ScrollText size={13} />
-                  Session log ({progress.fullLog.length} entries · stored as <code className="font-mono">{SYNC_LOG_FILENAME}</code> in {progress.metaDisplayPath})
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={handleExportSyncLogTxt}>
-                    <Download size={12} />
-                    Export .txt
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={handleExportSyncLogJson}>
-                    <FileJson size={12} />
-                    Export .json
-                  </Button>
-                  {rootHandle && (
-                    <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => void handleSaveLogToFolder()}>
-                      Save to folder
-                    </Button>
-                  )}
-                </div>
-              </div>
-              {logNotice && (
-                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">{logNotice}</p>
-              )}
-              {progress.recentLog.length > 0 && (
-                <div className="max-h-48 overflow-y-auto rounded-xl border border-border/70 bg-muted/20 p-2.5 font-mono text-[11px]">
-                  {progress.recentLog.map((item, idx) => (
-                    <div
-                      key={`${item.ts}-${idx}`}
-                      className={`truncate py-0.5 ${
-                        item.level === 'error'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : item.level === 'ok'
-                            ? 'text-emerald-700 dark:text-emerald-300'
-                            : 'text-muted-foreground'
-                      }`}
-                    >
-                      <span className="mr-2 opacity-65">{item.ts}</span>
-                      {item.message}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </CollapsibleSection>
-
-      {/* 3. Live Google Drive Folder Tree */}
-      <CollapsibleSection
-        id="sync-folder-tree"
-        title="Live Google Drive Folder Tree"
-        description={
-          driveRoot
-            ? `${driveRoot.name} · ${allFolderPaths.length} folders discovered · ${allFiles.length} live files loaded${
-                lastFetchedAt
-                  ? ` · updated ${new Date(lastFetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-                  : ''
-              }`
-            : 'Exact live folder structure fetched directly from Google Drive'
-        }
-        icon={<FolderOpen size={16} />}
-        badge={
-          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-foreground">
-            {selectedPaths.size} selected
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground">
+            {selectedPaths.size} selected · {allFiles.length} loaded
           </span>
         }
-        open={openTree}
-        onToggle={() => setOpenTree((v) => !v)}
+        actions={
+          <>
+            {driveRoot && !driveRoot.fullyLoaded && !scanningTree && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void crawlSubtreeLive(driveRoot.folderId, driveRoot.name)}
+              >
+                <RefreshCw size={13} />
+                Scan all
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadDriveRoot()}
+              disabled={driveLoading}
+            >
+              {driveLoading ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+              Refresh
+            </Button>
+            {rootFolderUrl && (
+              <a
+                href={rootFolderUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <ExternalLink size={13} />
+                Open
+              </a>
+            )}
+          </>
+        }
       >
         <div className="space-y-3">
+          {driveError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+              {driveError}
+            </div>
+          )}
+
           {scanningTree && scanStats && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2 text-xs text-foreground">
-              <span className="flex items-center gap-2 font-medium">
-                <Loader2 size={14} className="animate-spin text-primary" />
-                Scanning <strong className="truncate">{scanStats.label}</strong> live from Google Drive ·{' '}
-                <span className="tabular-nums">
-                  {scanStats.scanned} folder{scanStats.scanned === 1 ? '' : 's'} scanned · {scanStats.queued} queued ·{' '}
-                  {liveDriveFiles.length} files
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/8 px-3 py-2 text-xs">
+              <span className="flex items-center gap-2 font-medium text-foreground">
+                <Loader2 size={13} className="animate-spin text-primary" />
+                Scanning <strong>{scanStats.label}</strong> · {scanStats.scanned} done · {scanStats.queued} queued ·{' '}
+                {liveDriveFiles.length} files
               </span>
               <Button type="button" size="sm" variant="outline" onClick={stopTreeScan} className="h-7 px-2.5 text-xs">
-                <Square size={12} />
-                Stop scan
+                <Square size={11} />
+                Stop
               </Button>
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1">
+            <div className="relative min-w-[190px] flex-1">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={treeQuery}
                 onChange={(e) => setTreeQuery(e.target.value)}
-                placeholder="Filter loaded Drive folders & files…"
-                aria-label="Search live Google Drive folders"
-                className="h-9 pl-8 text-sm"
+                placeholder="Filter folders & files…"
+                aria-label="Filter Cloud Drive folders"
+                className="h-8 pl-8 text-xs"
               />
             </div>
-            {driveRoot && !driveRoot.fullyLoaded && !scanningTree && (
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                onClick={() => void crawlSubtreeLive(driveRoot.folderId, driveRoot.name)}
-              >
-                <RefreshCw size={13} />
-                Scan full tree
-              </Button>
-            )}
             <Button
               type="button"
               size="sm"
               variant="outline"
+              className="h-8 px-2.5 text-xs"
               onClick={() => setSelectedPaths(new Set(allFolderPaths))}
               disabled={allFolderPaths.length === 0}
             >
-              Select loaded
+              Select all
             </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
+              className="h-8 px-2.5 text-xs"
               onClick={() => setSelectedPaths(new Set())}
               disabled={selectedPaths.size === 0}
             >
@@ -2303,33 +1574,40 @@ export function SyncResourcesPanel({
               type="button"
               size="sm"
               variant="ghost"
+              className="h-8 px-2.5 text-xs"
               onClick={() => setExpandedPaths(new Set(allFolderPaths))}
             >
-              Expand all
+              Expand
             </Button>
             <Button
               type="button"
               size="sm"
               variant="ghost"
+              className="h-8 px-2.5 text-xs"
               onClick={() => setExpandedPaths(new Set())}
             >
-              Collapse all
+              Collapse
             </Button>
+            {lastFetchedAt && (
+              <span className="hidden text-[11px] tabular-nums text-muted-foreground md:inline">
+                {new Date(lastFetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            )}
           </div>
 
-          <div className="max-h-[460px] overflow-y-auto rounded-xl border border-border/70 bg-card p-2">
+          <div className="max-h-[380px] overflow-y-auto rounded-xl border border-border/70 bg-card p-2">
             {driveLoading && !driveLoaded ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-                <Loader2 size={16} className="animate-spin" />
-                Fetching live folder tree from Google Drive…
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+                <Loader2 size={15} className="animate-spin" />
+                Loading Google Drive…
               </div>
             ) : !visibleLiveTree && visibleExtraTree.length === 0 ? (
-              <p className="py-10 text-center text-sm text-muted-foreground">
+              <p className="py-8 text-center text-xs text-muted-foreground">
                 {treeQuery.trim()
-                  ? 'No loaded Drive folders or files match that filter.'
+                  ? 'No matching folders or files.'
                   : driveError
-                    ? 'Google Drive could not be reached. Check Drive integration settings and click Refresh from Drive.'
-                    : 'No folders found in Google Drive yet.'}
+                    ? 'Drive unavailable. Check settings and click Refresh.'
+                    : 'No folders found.'}
               </p>
             ) : (
               <>
@@ -2341,8 +1619,8 @@ export function SyncResourcesPanel({
                     expandedPaths={effectiveExpandedPaths}
                     onToggleExpand={handleToggleLiveExpand}
                     onToggleSelect={handleToggleLiveSelect}
-                    onRefreshFolder={handleRefreshLiveFolder}
-                    onScanSubtree={handleScanSubtree}
+                    onRefreshFolder={(n) => void fetchSingleDriveFolder(n.folderId)}
+                    onScanSubtree={(n) => void crawlSubtreeLive(n.folderId, n.name)}
                     scanning={scanningTree}
                   />
                 )}
@@ -2360,411 +1638,880 @@ export function SyncResourcesPanel({
               </>
             )}
           </div>
-        </div>
-      </CollapsibleSection>
 
-      {/* 4. Extra Drive Subfolder Links */}
-      <CollapsibleSection
-        id="sync-extra-links"
-        title="Extra Drive Subfolder Links"
-        description="Sync shared folders or shortcuts into local subfolders without duplicating existing files"
-        icon={<Link2 size={16} />}
-        badge={
-          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-foreground">
-            {extraSources.length}
-          </span>
-        }
-        open={openExtra}
-        onToggle={() => setOpenExtra((v) => !v)}
-      >
-        <div className="space-y-4">
-          <form onSubmit={(e) => void handleAddExtraSource(e)} className="grid gap-3 rounded-xl border border-border/70 bg-card p-3.5 sm:grid-cols-3">
-            <div className="sm:col-span-3">
-              <label htmlFor="extra-drive-url" className="text-xs font-semibold text-foreground">
-                Google Drive folder URL or ID
-              </label>
-              <Input
-                id="extra-drive-url"
-                value={extraUrl}
-                onChange={(e) => setExtraUrl(e.target.value)}
-                placeholder="https://drive.google.com/drive/folders/..."
-                className="mt-1 h-9 text-sm"
-              />
-            </div>
-            <div>
-              <label htmlFor="extra-drive-label" className="text-xs font-semibold text-foreground">
-                Label
-              </label>
-              <Input
-                id="extra-drive-label"
-                value={extraLabel}
-                onChange={(e) => setExtraLabel(e.target.value)}
-                placeholder="e.g. Biology Shortcuts"
-                className="mt-1 h-9 text-sm"
-              />
-            </div>
-            <div>
-              <label htmlFor="extra-drive-target" className="text-xs font-semibold text-foreground">
-                Target subfolder path
-              </label>
-              <Input
-                id="extra-drive-target"
-                value={extraTargetPath}
-                onChange={(e) => setExtraTargetPath(e.target.value)}
-                placeholder="e.g. Community Resources/ICSE Class 10/Biology/Extra"
-                className="mt-1 h-9 text-sm"
-              />
-            </div>
-            <div className="flex items-end">
-              <Button type="submit" size="sm" disabled={extraScanning} className="w-full sm:w-auto">
-                {extraScanning ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-                Scan & Add folder
-              </Button>
-            </div>
-          </form>
-
-          {extraError && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
-              {extraError}
-            </div>
-          )}
-          {extraNotice && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-              {extraNotice}
-            </div>
-          )}
-
-          {extraSources.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No extra Drive links added yet. Any shortcut or shared folder you add here is scanned recursively,
-              merged into the folder tree above, and deduplicated by Drive ID and MD5 checksum.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {extraSources.map((src) => (
-                <div
-                  key={src.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card px-3.5 py-2.5"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-semibold text-foreground">{src.label}</span>
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                        {src.files.length} files
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                      → {src.targetSubfolderPath}
-                    </p>
+          {/* Secondary tools neatly tucked inside Cloud Drive */}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <SubDrawer
+              id="drive-extra"
+              title="Extra Drive links"
+              icon={<Link2 size={13} />}
+              badge={
+                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                  {extraSources.length}
+                </span>
+              }
+              infoLabel="About Extra Drive links"
+              info="Link shared folders or shortcuts outside the main Drive root. Files are scanned recursively and deduplicated by Drive ID and MD5."
+              open={openExtra}
+              onToggle={() => setOpenExtra((v) => !v)}
+            >
+              <div className="space-y-3">
+                <form onSubmit={(e) => void handleAddExtraSource(e)} className="grid gap-2">
+                  <Input
+                    value={extraUrl}
+                    onChange={(e) => setExtraUrl(e.target.value)}
+                    placeholder="Drive folder URL or ID"
+                    className="h-8 text-xs"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input
+                      value={extraLabel}
+                      onChange={(e) => setExtraLabel(e.target.value)}
+                      placeholder="Label"
+                      className="h-8 text-xs"
+                    />
+                    <Input
+                      value={extraTargetPath}
+                      onChange={(e) => setExtraTargetPath(e.target.value)}
+                      placeholder="Target path (optional)"
+                      className="h-8 text-xs"
+                    />
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <a
-                      href={buildDriveFolderUrl(src.folderId)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted"
-                    >
-                      <ExternalLink size={12} />
-                      Open
-                    </a>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={rescanningId === src.id}
-                      onClick={() => void handleRescanExtra(src)}
-                    >
-                      {rescanningId === src.id ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <RefreshCw size={13} />
-                      )}
-                      Rescan
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`Remove ${src.label}`}
-                      onClick={() => handleRemoveExtra(src.id)}
-                    >
-                      <Trash2 size={14} />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </CollapsibleSection>
-
-      {/* 5. MD5 Health & Duplicate Checker */}
-      <CollapsibleSection
-        id="sync-md5-audit"
-        title="MD5 Health & Duplicate Checker"
-        description={`${md5Audit.coveragePct}% MD5 coverage · ${md5Audit.missingMd5} missing · ${md5Audit.duplicateGroups.length} duplicate groups`}
-        icon={
-          md5Audit.missingMd5 > 0 || md5Audit.duplicateGroups.length > 0 ? (
-            <ShieldAlert size={16} className="text-amber-600 dark:text-amber-400" />
-          ) : (
-            <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />
-          )
-        }
-        badge={
-          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-foreground">
-            {md5Audit.coveragePct}%
-          </span>
-        }
-        open={openAudit}
-        onToggle={() => setOpenAudit((v) => !v)}
-      >
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-            <div className="rounded-xl border border-border/70 bg-card px-3 py-2.5">
-              <p className="text-[11px] font-medium text-muted-foreground">Total files</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground">
-                {md5Audit.totalFiles.toLocaleString()}
-              </p>
-            </div>
-            <div className="rounded-xl border border-border/70 bg-card px-3 py-2.5">
-              <p className="text-[11px] font-medium text-muted-foreground">With MD5</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-                {md5Audit.withMd5.toLocaleString()}
-              </p>
-              <p className="text-[11px] text-muted-foreground">{md5Audit.coveragePct}% of binary</p>
-            </div>
-            <div className="rounded-xl border border-border/70 bg-card px-3 py-2.5">
-              <p className="text-[11px] font-medium text-muted-foreground">Missing MD5</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                {md5Audit.missingMd5.toLocaleString()}
-              </p>
-            </div>
-            <div className="rounded-xl border border-border/70 bg-card px-3 py-2.5">
-              <p className="text-[11px] font-medium text-muted-foreground">Google Docs</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-foreground">
-                {md5Audit.skippedGoogleApps.toLocaleString()}
-              </p>
-              <p className="text-[11px] text-muted-foreground">No binary hash</p>
-            </div>
-            <div className="col-span-2 rounded-xl border border-border/70 bg-card px-3 py-2.5 sm:col-span-1">
-              <p className="text-[11px] font-medium text-muted-foreground">Duplicate MD5s</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-rose-600 dark:text-rose-400">
-                {md5Audit.duplicateGroups.length.toLocaleString()}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                {md5Audit.duplicateExtraCopies} extra · {formatBytes(md5Audit.wastedBytes)}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="MD5 audit views">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={auditTab === 'duplicates'}
-                onClick={() => setAuditTab('duplicates')}
-                className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  auditTab === 'duplicates'
-                    ? 'border-primary/40 bg-primary/12 text-primary'
-                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Duplicates ({md5Audit.duplicateGroups.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={auditTab === 'missing'}
-                onClick={() => setAuditTab('missing')}
-                className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  auditTab === 'missing'
-                    ? 'border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                Missing MD5 ({md5Audit.missingMd5})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={auditTab === 'manifest'}
-                onClick={() => setAuditTab('manifest')}
-                className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  auditTab === 'manifest'
-                    ? 'border-primary/40 bg-primary/12 text-primary'
-                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {SYNC_MANIFEST_FILENAME}
-              </button>
-            </div>
-
-            {auditTab !== 'manifest' && (
-              <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-                <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={auditQuery}
-                  onChange={(e) => setAuditQuery(e.target.value)}
-                  placeholder="Filter by filename, path, or MD5…"
-                  aria-label="Filter MD5 audit results"
-                  className="h-8 pl-8 text-xs"
-                />
-              </div>
-            )}
-          </div>
-
-          {auditTab === 'duplicates' && (
-            <div className="max-h-[360px] space-y-2.5 overflow-y-auto pr-1">
-              {filteredDuplicates.length === 0 ? (
-                <div className="flex items-center gap-2 rounded-xl border border-border/70 bg-card p-4 text-sm text-muted-foreground">
-                  <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />
-                  No duplicate MD5 checksums found.
-                </div>
-              ) : (
-                filteredDuplicates.slice(0, 100).map((group) => (
-                  <div key={group.md5} className="rounded-xl border border-border/70 bg-card p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyMd5(group.md5)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-muted px-2 py-1 font-mono text-[11px] font-medium text-foreground hover:bg-muted/80"
-                        title="Copy MD5 checksum"
-                      >
-                        {copiedMd5 === group.md5 ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                        {group.md5}
-                      </button>
-                      <span className="text-[11px] tabular-nums text-muted-foreground">
-                        {group.files.length} copies · {formatBytes(group.wastedBytes)} extra
-                      </span>
-                    </div>
-                    <ul className="mt-2 space-y-1">
-                      {group.files.map((f) => (
-                        <li
-                          key={`${group.md5}-${f.relativePath}`}
-                          className="flex items-center justify-between gap-2 text-xs"
-                        >
-                          <span className="truncate font-mono text-[11px] text-foreground/90" title={f.relativePath}>
-                            {f.relativePath}
-                          </span>
-                          <a
-                            href={f.driveUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="shrink-0 text-[11px] font-medium text-primary hover:underline"
-                          >
-                            Drive
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))
-              )}
-              {filteredDuplicates.length > 100 && (
-                <p className="text-center text-xs text-muted-foreground">
-                  Showing first 100 of {filteredDuplicates.length} duplicate groups.
-                </p>
-              )}
-            </div>
-          )}
-
-          {auditTab === 'missing' && (
-            <div className="space-y-2">
-              <div className="max-h-[360px] overflow-y-auto rounded-xl border border-border/70 bg-card">
-                {filteredMissing.length === 0 ? (
-                  <p className="p-4 text-sm text-muted-foreground">Every binary file has an MD5 checksum.</p>
-                ) : (
-                  <div className="divide-y divide-border/60">
-                    {filteredMissing.slice(0, missingLimit).map((file) => (
-                      <div
-                        key={`${file.id}-${file.relativePath}`}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
-                      >
+                  <Button type="submit" size="sm" disabled={extraScanning} className="h-8 text-xs">
+                    {extraScanning ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                    Add folder
+                  </Button>
+                </form>
+                {extraError && <p className="text-xs text-rose-600 dark:text-rose-400">{extraError}</p>}
+                {extraNotice && <p className="text-xs text-emerald-700 dark:text-emerald-300">{extraNotice}</p>}
+                {extraSources.length > 0 && (
+                  <div className="space-y-1.5">
+                    {extraSources.map((src) => (
+                      <div key={src.id} className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-2.5 py-1.5 text-xs">
                         <div className="min-w-0">
-                          <p className="flex items-center gap-1.5 truncate font-medium text-foreground">
-                            <AlertTriangle size={12} className="shrink-0 text-amber-500" />
-                            {file.name}
+                          <p className="truncate font-medium text-foreground">
+                            {src.label} <span className="font-normal text-muted-foreground">({src.files.length})</span>
                           </p>
-                          <p className="truncate font-mono text-[11px] text-muted-foreground">
-                            {file.relativePath}
-                          </p>
+                          <p className="truncate font-mono text-[10px] text-muted-foreground">{src.targetSubfolderPath}</p>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
-                          <span className="hidden sm:inline">{file.size ? formatBytes(file.size) : 'No size'}</span>
-                          <a
-                            href={file.driveUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-medium text-primary hover:underline"
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 w-7 p-0"
+                            disabled={rescanningId === src.id}
+                            onClick={() => void handleRescanExtra(src)}
+                            aria-label={`Rescan ${src.label}`}
                           >
-                            Drive
-                          </a>
+                            {rescanningId === src.id ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 w-7 p-0"
+                            onClick={() => handleRemoveExtra(src.id)}
+                            aria-label={`Remove ${src.label}`}
+                          >
+                            <Trash2 size={12} />
+                          </Button>
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-              {filteredMissing.length > missingLimit && (
-                <div className="text-center">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setMissingLimit((n) => n + 100)}
-                  >
-                    Show more ({filteredMissing.length - missingLimit} remaining)
-                  </Button>
+            </SubDrawer>
+
+            <SubDrawer
+              id="drive-audit"
+              title="MD5 audit & duplicates"
+              icon={
+                md5Audit.missingMd5 > 0 || md5Audit.duplicateGroups.length > 0 ? (
+                  <ShieldAlert size={13} className="text-amber-600 dark:text-amber-400" />
+                ) : (
+                  <CheckCircle2 size={13} className="text-emerald-600 dark:text-emerald-400" />
+                )
+              }
+              badge={
+                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                  {md5Audit.coveragePct}%
+                </span>
+              }
+              infoLabel="About MD5 audit"
+              info="Inspect loaded Google Drive files for duplicate MD5 checksums, missing hashes, or preview/write the md5-index.json manifest."
+              open={openAudit}
+              onToggle={() => setOpenAudit((v) => !v)}
+            >
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
+                  <div className="rounded-lg border border-border/60 bg-background px-2 py-1.5">
+                    <p className="text-muted-foreground">With MD5</p>
+                    <p className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">{md5Audit.withMd5}</p>
+                  </div>
+                  <div className="rounded-lg border border-border/60 bg-background px-2 py-1.5">
+                    <p className="text-muted-foreground">Missing</p>
+                    <p className="font-mono font-semibold text-amber-700 dark:text-amber-300">{md5Audit.missingMd5}</p>
+                  </div>
+                  <div className="rounded-lg border border-border/60 bg-background px-2 py-1.5">
+                    <p className="text-muted-foreground">Duplicates</p>
+                    <p className="font-mono font-semibold text-rose-600 dark:text-rose-400">{md5Audit.duplicateGroups.length}</p>
+                  </div>
                 </div>
-              )}
+
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ['duplicates', 'Duplicates'],
+                      ['missing', 'Missing'],
+                      ['manifest', 'Manifest'],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setAuditTab(k)}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                        auditTab === k
+                          ? 'border-primary/40 bg-primary/12 text-primary'
+                          : 'border-border bg-background text-muted-foreground'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                {auditTab !== 'manifest' && (
+                  <Input
+                    value={auditQuery}
+                    onChange={(e) => setAuditQuery(e.target.value)}
+                    placeholder="Filter…"
+                    className="h-7 text-xs"
+                  />
+                )}
+
+                {auditTab === 'duplicates' && (
+                  <div className="max-h-44 space-y-1.5 overflow-y-auto text-[11px]">
+                    {filteredDuplicates.length === 0 ? (
+                      <p className="py-2 text-muted-foreground">No duplicates.</p>
+                    ) : (
+                      filteredDuplicates.slice(0, 60).map((g) => (
+                        <div key={g.md5} className="rounded-lg border border-border/60 bg-background p-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyMd5(g.md5)}
+                              className="inline-flex items-center gap-1 font-mono text-[10px] hover:text-primary"
+                            >
+                              {copiedMd5 === g.md5 ? <Check size={10} /> : <Copy size={10} />}
+                              {g.md5.slice(0, 14)}…
+                            </button>
+                            <span className="text-muted-foreground">{g.files.length}×</span>
+                          </div>
+                          {g.files.map((f) => (
+                            <p key={f.relativePath} className="truncate font-mono text-[10px] text-muted-foreground">
+                              {f.relativePath}
+                            </p>
+                          ))}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {auditTab === 'missing' && (
+                  <div className="max-h-44 space-y-1 overflow-y-auto text-[11px]">
+                    {filteredMissing.length === 0 ? (
+                      <p className="py-2 text-muted-foreground">All binary files have MD5.</p>
+                    ) : (
+                      <>
+                        {filteredMissing.slice(0, missingLimit).map((f) => (
+                          <div key={`${f.id}-${f.relativePath}`} className="flex items-center justify-between gap-2 rounded bg-background px-2 py-1">
+                            <span className="flex min-w-0 items-center gap-1 truncate">
+                              <AlertTriangle size={10} className="shrink-0 text-amber-500" />
+                              <span className="truncate">{f.name}</span>
+                            </span>
+                            <a href={f.driveUrl} target="_blank" rel="noreferrer" className="shrink-0 text-primary hover:underline">
+                              Drive
+                            </a>
+                          </div>
+                        ))}
+                        {filteredMissing.length > missingLimit && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 w-full text-xs"
+                            onClick={() => setMissingLimit((n) => n + 50)}
+                          >
+                            Show more
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {auditTab === 'manifest' && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => downloadManifestJson(manifestPreviewObj)}
+                      >
+                        <Download size={11} />
+                        Download
+                      </Button>
+                      <Button type="button" size="sm" className="h-7 text-xs" onClick={() => void handleWriteManifestNow()}>
+                        Write to folder
+                      </Button>
+                    </div>
+                    {manifestNotice && <p className="text-[11px] text-emerald-700 dark:text-emerald-300">{manifestNotice}</p>}
+                  </div>
+                )}
+              </div>
+            </SubDrawer>
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* SECTION 2: LOCAL FOLDER */}
+      <SectionCard
+        id="sync-local-folder"
+        title="2. Local Folder"
+        icon={<HardDrive size={16} />}
+        iconClass={ADMIN_TONE_STYLES.teal.iconBg}
+        infoLabel="About Local Folder section"
+        info={
+          <>
+            <p>
+              Select either your <strong>Lambda Prep</strong> folder (with <strong>ICSE</strong> and{' '}
+              <strong>ISC</strong> inside) or a parent folder above it.
+            </p>
+            <p className="mt-1.5">
+              When sync starts, it hashes local files into <code className="font-mono">{LOCAL_MD5_FILENAME}</code>,
+              downloads only missing or changed-MD5 files, optionally removes extra local files at the end, and saves{' '}
+              <code className="font-mono">{SYNC_MANIFEST_FILENAME}</code> +{' '}
+              <code className="font-mono">{SYNC_LOG_FILENAME}</code> right alongside ICSE and ISC.
+            </p>
+          </>
+        }
+        badge={
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              rootHandle && dirPermission === 'granted'
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                : 'bg-muted text-muted-foreground'
+            }`}
+          >
+            {rootHandle
+              ? dirPermission === 'granted'
+                ? 'Ready'
+                : 'Permission needed'
+              : 'Not chosen'}
+          </span>
+        }
+        actions={
+          <>
+            {rootHandle && dirPermission !== 'granted' && (
+              <Button type="button" size="sm" variant="secondary" onClick={() => void handleGrantPermission()}>
+                Grant access
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!pickerSupported || isActiveRun}
+              onClick={() => void handleChooseFolder()}
+            >
+              <FolderOpen size={14} />
+              {rootHandle ? 'Change folder' : 'Choose folder'}
+            </Button>
+            {rootHandle && !isActiveRun && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => void handleClearFolder()}
+                aria-label="Clear local folder"
+              >
+                <Trash2 size={14} />
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div className="space-y-3.5">
+          {!pickerSupported && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+              Use desktop Chrome, Edge, or Brave for direct local folder access.
             </div>
           )}
 
-          {auditTab === 'manifest' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">
-                  Includes <strong className="text-foreground">{manifestPreviewObj.files.length}</strong> entries
-                  with filename, relative path, MD5, size, created/modified timestamps, and Google Drive links.
+          {/* Selected folder & options row */}
+          <div className="grid gap-3 md:grid-cols-12">
+            <div className="rounded-xl border border-border/70 bg-card px-3.5 py-2.5 md:col-span-5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                Target path
+                <InfoHint label="About target path">
+                  Manifests (<code className="font-mono">{SYNC_MANIFEST_FILENAME}</code>,{' '}
+                  <code className="font-mono">{LOCAL_MD5_FILENAME}</code>) and{' '}
+                  <code className="font-mono">{SYNC_LOG_FILENAME}</code> are stored here right beside ICSE &amp; ISC.
+                </InfoHint>
+              </div>
+              <p className="mt-1 truncate text-sm font-semibold text-foreground">
+                {rootHandle ? lambdaPrepBase.displayLabel : 'No folder selected'}
+              </p>
+              {dirError && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{dirError}</p>}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border/70 bg-card px-3.5 py-2.5 md:col-span-3">
+              <div>
+                <label htmlFor="sync-workers-select" className="text-[11px] font-medium text-muted-foreground">
+                  Workers
+                </label>
+                <select
+                  id="sync-workers-select"
+                  value={workerCount}
+                  disabled={isActiveRun}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setWorkerCount(next);
+                    persistSettings({ workers: next });
+                  }}
+                  className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-2 text-xs text-foreground"
+                >
+                  {[1, 2, 3, 4, 5, 6, 8].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="sync-speed-cap" className="text-[11px] font-medium text-muted-foreground">
+                  Speed cap
+                </label>
+                <select
+                  id="sync-speed-cap"
+                  value={speedPresetMatch ? String(speedCapBps) : 'custom'}
+                  onChange={(e) => {
+                    if (e.target.value === 'custom') return;
+                    const next = Number(e.target.value);
+                    setSpeedCapBps(next);
+                    setCustomSpeedKbps('');
+                    persistSettings({ cap: next });
+                  }}
+                  className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-1.5 text-xs text-foreground"
+                >
+                  {SPEED_CAP_PRESETS.map((p) => (
+                    <option key={p.bps} value={String(p.bps)}>{p.label}</option>
+                  ))}
+                  <option value="custom">Custom…</option>
+                </select>
+              </div>
+              {!speedPresetMatch && (
+                <Input
+                  type="number"
+                  min={0}
+                  step={64}
+                  placeholder="KB/s"
+                  value={customSpeedKbps}
+                  onChange={(e) => {
+                    setCustomSpeedKbps(e.target.value);
+                    const kbps = Number(e.target.value);
+                    if (Number.isFinite(kbps) && kbps >= 0) {
+                      const next = Math.trunc(kbps * 1024);
+                      setSpeedCapBps(next);
+                      persistSettings({ cap: next });
+                    }
+                  }}
+                  className="col-span-2 h-7 text-xs"
+                />
+              )}
+            </div>
+
+            <div className="flex flex-col justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3.5 py-2.5 text-xs md:col-span-4">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-foreground">
+                <input
+                  type="checkbox"
+                  checked={verifyLocalMd5First}
+                  onChange={(e) => setVerifyLocalMd5First(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-border accent-primary"
+                />
+                Verify local MD5s first
+                <InfoHint label="About Verify local MD5s">
+                  Computes real MD5 checksums for existing local files, saves{' '}
+                  <code className="font-mono">{LOCAL_MD5_FILENAME}</code>, and replaces only files whose MD5 changed.
+                </InfoHint>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-foreground">
+                <input
+                  type="checkbox"
+                  checked={removeExtraLocalFiles}
+                  onChange={(e) => setRemoveExtraLocalFiles(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-border accent-primary"
+                />
+                Remove extra files at end
+                <InfoHint label="About Remove extra files">
+                  Deletes local files inside the synced folder scope that are no longer in your selected Google Drive
+                  folders. System files (<code className="font-mono">{SYNC_MANIFEST_FILENAME}</code>,{' '}
+                  <code className="font-mono">{LOCAL_MD5_FILENAME}</code>,{' '}
+                  <code className="font-mono">{SYNC_LOG_FILENAME}</code>) are never deleted.
+                </InfoHint>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-foreground">
+                <input
+                  type="checkbox"
+                  checked={dedupeByMd5}
+                  onChange={(e) => {
+                    setDedupeByMd5(e.target.checked);
+                    persistSettings({ dedupe: e.target.checked });
+                  }}
+                  className="h-3.5 w-3.5 rounded border-border accent-primary"
+                />
+                Skip duplicate MD5s
+              </label>
+            </div>
+          </div>
+
+          {/* Primary Sync Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-muted/25 px-3.5 py-2.5">
+            <div className="text-xs text-muted-foreground">
+              <strong className="text-foreground">{syncSelection.files.length}</strong> files ·{' '}
+              {formatBytes(selectedBytes)}
+              {lastSavedAt && (
+                <span className="ml-2 hidden sm:inline">
+                  · Saved {new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+              {saveNotice && (
+                <span className="ml-2 font-medium text-emerald-700 dark:text-emerald-300">{saveNotice}</span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={handleSaveOnly}>
+                Save
+              </Button>
+              {!isActiveRun ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!pickerSupported || driveLoading || scanningTree}
+                  onClick={() => void handleSaveAndStartSync()}
+                >
+                  <Play size={14} />
+                  Start Sync
+                </Button>
+              ) : (
+                <>
+                  {isRunning ? (
+                    <Button type="button" size="sm" variant="secondary" onClick={() => controllerRef.current?.pause()}>
+                      <Pause size={14} />
+                      Pause
+                    </Button>
+                  ) : (
+                    <Button type="button" size="sm" onClick={() => controllerRef.current?.resume()}>
+                      <Play size={14} />
+                      Resume
+                    </Button>
+                  )}
+                  <Button type="button" size="sm" variant="destructive" onClick={() => controllerRef.current?.cancel()}>
+                    <Square size={14} />
+                    Stop
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Live Sync Progress & Exportable Logs */}
+          {progress && (
+            <div className="space-y-3 rounded-xl border border-border/70 bg-card p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  {isRunning ? (
+                    <Loader2 size={14} className="animate-spin text-primary" />
+                  ) : (
+                    <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span className="font-semibold capitalize text-foreground">
+                    {progress.status === 'running' ? progress.phase : progress.status}
+                  </span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {overallPct}% · {progress.processedFiles}/{progress.totalFiles}
+                  </span>
+                </div>
+                <span className="tabular-nums text-muted-foreground">
+                  {formatSpeed(progress.aggregateSpeedBps)} · ETA {formatEta(progress.etaSeconds)}
+                </span>
+              </div>
+
+              {progress.phase === 'verifying' && progress.verifyProgress && (
+                <p className="truncate font-mono text-[11px] text-primary">
+                  {progress.verifyProgress.phase === 'discovering'
+                    ? `Scanning… ${progress.verifyProgress.scanned} files`
+                    : `Hashing ${progress.verifyProgress.scanned}/${progress.verifyProgress.total} · ${progress.verifyProgress.currentFile}`}
                 </p>
-                <div className="flex flex-wrap items-center gap-2">
+              )}
+
+              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-200"
+                  style={{ width: `${overallPct}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center text-xs sm:grid-cols-5">
+                <div className="rounded-lg bg-muted/40 px-2 py-1.5">
+                  <p className="text-[10px] text-muted-foreground">New</p>
+                  <p className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">{progress.downloadedFiles}</p>
+                </div>
+                <div className="rounded-lg bg-muted/40 px-2 py-1.5">
+                  <p className="text-[10px] text-muted-foreground">Replaced</p>
+                  <p className="font-mono font-semibold text-amber-700 dark:text-amber-300">{progress.replacedFiles}</p>
+                </div>
+                <div className="rounded-lg bg-muted/40 px-2 py-1.5">
+                  <p className="text-[10px] text-muted-foreground">Unchanged</p>
+                  <p className="font-mono font-semibold text-foreground">{progress.skippedFiles}</p>
+                </div>
+                <div className="rounded-lg bg-muted/40 px-2 py-1.5">
+                  <p className="text-[10px] text-muted-foreground">Removed</p>
+                  <p className="font-mono font-semibold text-rose-600 dark:text-rose-400">{progress.removedExtraFiles}</p>
+                </div>
+                <div className="rounded-lg bg-muted/40 px-2 py-1.5">
+                  <p className="text-[10px] text-muted-foreground">Failed</p>
+                  <p className="font-mono font-semibold text-rose-600 dark:text-rose-400">{progress.failedFiles}</p>
+                </div>
+              </div>
+
+              {isActiveRun && (
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {progress.workers.map((w) => {
+                    const pct = w.bytesTotal ? Math.min(100, Math.round((w.bytesDone / w.bytesTotal) * 100)) : 0;
+                    return (
+                      <div key={w.id} className="rounded-lg border border-border/60 bg-background p-2 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold">W{w.id}</span>
+                          <span className="text-muted-foreground">{w.speedBps > 0 ? formatSpeed(w.speedBps) : w.status}</span>
+                        </div>
+                        <p className="mt-0.5 truncate text-muted-foreground">{w.fileName ?? 'Idle'}</p>
+                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+                          <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <ScrollText size={12} />
+                  {progress.fullLog.length} entries
+                  {progress.logWrittenAt && ' · saved'}
+                  {logNotice && <span className="font-medium text-emerald-700 dark:text-emerald-300">· {logNotice}</span>}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={handleExportSyncLogTxt}>
+                    <Download size={11} />
+                    .txt
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={handleExportSyncLogJson}>
+                    <FileJson size={11} />
+                    .json
+                  </Button>
+                  {rootHandle && (
+                    <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => void handleSaveLogToFolder()}>
+                      Save log
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {progress.recentLog.length > 0 && (
+                <div className="max-h-40 overflow-y-auto rounded-lg border border-border/60 bg-muted/20 p-2 font-mono text-[11px]">
+                  {progress.recentLog.map((item, idx) => (
+                    <div
+                      key={`${item.ts}-${idx}`}
+                      className={`truncate py-0.5 ${
+                        item.level === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : item.level === 'ok'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      <span className="mr-2 opacity-60">{item.ts}</span>
+                      {item.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </SectionCard>
+
+      {/* SECTION 3: CROSS-SYNC */}
+      <SectionCard
+        id="sync-cross-verify"
+        title="3. Cross-Sync"
+        icon={<FileDiff size={16} />}
+        iconClass={ADMIN_TONE_STYLES.violet.iconBg}
+        infoLabel="About Cross-Sync section"
+        info={
+          <>
+            <p>
+              Dry-run comparison between your PC folder and the selected Google Drive folders. Nothing is modified or
+              deleted until you click <strong>Apply changes</strong>.
+            </p>
+            <p className="mt-1.5">
+              Generates <code className="font-mono">{LOCAL_MD5_FILENAME}</code> inside{' '}
+              <strong className="font-mono">{lambdaPrepBase.displayLabel}</strong> first, then flags changed MD5s,
+              missing files, extra local files, and unchanged matches.
+            </p>
+          </>
+        }
+        badge={
+          crossDiff && (
+            <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-primary">
+              {crossDiff.stats.replaceCount + crossDiff.stats.downloadCount + (removeExtraLocalFiles ? crossDiff.stats.extraCount : 0)} pending
+            </span>
+          )
+        }
+        actions={
+          <>
+            {crossScanning ? (
+              <Button type="button" size="sm" variant="destructive" onClick={() => crossAbortRef.current?.abort()}>
+                <Square size={13} />
+                Stop
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!pickerSupported || isActiveRun || driveLoading}
+                onClick={() => void handleRunCrossSyncVerify()}
+              >
+                <FileCheck2 size={14} />
+                Compare Drive vs Local
+              </Button>
+            )}
+            {crossDiff && !crossScanning && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => downloadJsonFile('cross-sync-diff.json', crossDiff)}
+                >
+                  <Download size={13} />
+                  Diff JSON
+                </Button>
+                {localInventory && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => downloadManifestJson(manifestPreviewObj)}
+                    onClick={() => downloadJsonFile(LOCAL_MD5_FILENAME, localInventory)}
                   >
-                    <Download size={14} />
-                    Download JSON
+                    <FileJson size={13} />
+                    Local MD5
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => void handleWriteManifestNow()}
-                  >
-                    <FileJson size={14} />
-                    {rootHandle ? 'Write to root folder' : 'Save JSON'}
-                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    isActiveRun ||
+                    (crossDiff.stats.downloadCount === 0 &&
+                      crossDiff.stats.replaceCount === 0 &&
+                      (!removeExtraLocalFiles || crossDiff.stats.extraCount === 0))
+                  }
+                  onClick={() => void handleSaveAndStartSync(crossDiff)}
+                >
+                  <Play size={13} />
+                  Apply changes
+                </Button>
+              </>
+            )}
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {crossError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-300">
+              {crossError}
+            </div>
+          )}
+
+          {crossScanning && crossScanProgress && (
+            <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 font-medium text-foreground">
+                  <Loader2 size={13} className="animate-spin text-primary" />
+                  {crossScanProgress.phase === 'discovering'
+                    ? `Scanning… ${crossScanProgress.scanned} files`
+                    : `Hashing ${crossScanProgress.scanned} / ${crossScanProgress.total}`}
+                </span>
+                {crossScanProgress.phase === 'hashing' && crossScanProgress.total > 0 && (
+                  <span className="tabular-nums text-muted-foreground">
+                    {Math.round((crossScanProgress.scanned / crossScanProgress.total) * 100)}%
+                  </span>
+                )}
+              </div>
+              {crossScanProgress.phase === 'hashing' && crossScanProgress.total > 0 && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary transition-[width] duration-150"
+                    style={{ width: `${Math.min(100, Math.round((crossScanProgress.scanned / crossScanProgress.total) * 100))}%` }}
+                  />
+                </div>
+              )}
+              <p className="truncate font-mono text-[11px] text-muted-foreground">{crossScanProgress.currentFile}</p>
+            </div>
+          )}
+
+          {!crossDiff && !crossScanning && (
+            <p className="rounded-xl border border-dashed border-border bg-card/40 px-4 py-6 text-center text-xs text-muted-foreground">
+              Click <strong>Compare Drive vs Local</strong> to see changed, missing, and extra files before syncing.
+            </p>
+          )}
+
+          {crossDiff && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Replace</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                    {crossDiff.stats.replaceCount}
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">{formatBytes(crossDiff.stats.replaceBytes)}</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Download</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-primary">
+                    {crossDiff.stats.downloadCount}
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">{formatBytes(crossDiff.stats.downloadBytes)}</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">
+                    Extra {removeExtraLocalFiles ? '(remove)' : '(keep)'}
+                  </p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                    {crossDiff.stats.extraCount}
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">{formatBytes(crossDiff.stats.extraBytes)}</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Unchanged</p>
+                  <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {crossDiff.stats.unchangedCount}
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">{crossDiff.stats.totalLocalFiles} local</p>
                 </div>
               </div>
-              {manifestNotice && (
-                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">{manifestNotice}</p>
-              )}
-              <pre className="max-h-72 overflow-auto rounded-xl border border-border/70 bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-foreground">
-                {JSON.stringify(
-                  {
-                    ...manifestPreviewObj,
-                    files: manifestPreviewObj.files.slice(0, 5),
-                  },
-                  null,
-                  2,
-                )}
-              </pre>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Cross-sync diff tabs">
+                  {(
+                    [
+                      ['changed', `Changed (${crossDiff.stats.replaceCount})`],
+                      ['missing', `New (${crossDiff.stats.downloadCount})`],
+                      ['extra', `Extra (${crossDiff.stats.extraCount})`],
+                      ['unchanged', `Unchanged (${crossDiff.stats.unchangedCount})`],
+                    ] as const
+                  ).map(([tabKey, label]) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      role="tab"
+                      aria-selected={crossTab === tabKey}
+                      onClick={() => setCrossTab(tabKey)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        crossTab === tabKey
+                          ? 'border-primary/40 bg-primary/12 text-primary'
+                          : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative min-w-[160px] flex-1 sm:max-w-[220px]">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={crossQuery}
+                    onChange={(e) => setCrossQuery(e.target.value)}
+                    placeholder="Filter…"
+                    className="h-7 pl-8 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto divide-y divide-border/60 rounded-xl border border-border/70 bg-card text-xs">
+                {(() => {
+                  const q = crossQuery.trim().toLowerCase();
+                  if (crossTab === 'changed') {
+                    const rows = crossDiff.toReplace.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                    if (rows.length === 0) return <p className="p-3 text-muted-foreground">No changed files.</p>;
+                    return rows.slice(0, 150).map((r) => (
+                      <div key={r.relativePath} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{r.relativePath}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                          {r.localMd5.slice(0, 8)} → {r.driveMd5 ? r.driveMd5.slice(0, 8) : `${r.driveSize ?? '?'} B`}
+                        </span>
+                      </div>
+                    ));
+                  }
+                  if (crossTab === 'missing') {
+                    const rows = crossDiff.toDownload.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                    if (rows.length === 0) return <p className="p-3 text-muted-foreground">No missing files.</p>;
+                    return rows.slice(0, 150).map((r) => (
+                      <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{r.relativePath}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {r.driveSize ? formatBytes(r.driveSize) : '—'}
+                        </span>
+                      </div>
+                    ));
+                  }
+                  if (crossTab === 'extra') {
+                    const rows = crossDiff.extraLocal.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                    if (rows.length === 0) return <p className="p-3 text-muted-foreground">No extra local files.</p>;
+                    return rows.slice(0, 150).map((r) => (
+                      <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-rose-700 dark:text-rose-300">{r.relativePath}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {r.md5.slice(0, 8)} · {formatBytes(r.size)}
+                        </span>
+                      </div>
+                    ));
+                  }
+                  const rows = crossDiff.unchanged.filter((r) => !q || r.relativePath.toLowerCase().includes(q));
+                  if (rows.length === 0) return <p className="p-3 text-muted-foreground">No unchanged matches.</p>;
+                  return rows.slice(0, 150).map((r) => (
+                    <div key={r.relativePath} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground/80">{r.relativePath}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                        {r.localMd5.slice(0, 8)} · {formatBytes(r.localSize)}
+                      </span>
+                    </div>
+                  ));
+                })()}
+              </div>
             </div>
           )}
         </div>
-      </CollapsibleSection>
+      </SectionCard>
     </div>
   );
 }
