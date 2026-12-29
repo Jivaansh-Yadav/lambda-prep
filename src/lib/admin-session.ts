@@ -15,13 +15,26 @@
 // derived signing secret's output, never the passcode.
 // ---------------------------------------------------------------------
 
-import { deleteCookie, getCookie, getRequestProtocol, setCookie } from "@tanstack/react-start/server";
+import { deleteCookie, getCookie, getRequestHeader, getRequestProtocol, setCookie } from "@tanstack/react-start/server";
 import {
   ADMIN_SESSION_COOKIE,
   ADMIN_SESSION_TTL_SECONDS,
   createAdminSessionToken,
+  isAllowedAdminOrigin,
   verifyAdminSessionToken,
 } from "./admin-token";
+
+/** Throws when a browser request carries an Origin header that doesn't match this host. */
+export function assertAllowedAdminOrigin(): void {
+  const allowed = isAllowedAdminOrigin(
+    getRequestHeader("origin"),
+    getRequestHeader("host"),
+    getRequestHeader("x-forwarded-host"),
+  );
+  if (!allowed) {
+    throw new Error("Forbidden origin");
+  }
+}
 
 /** Issues the session cookie on the outgoing response. */
 export async function setAdminSessionCookie(secret: string): Promise<void> {

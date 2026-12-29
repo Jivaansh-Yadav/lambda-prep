@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cloud,
   Copy,
   Download,
@@ -14,6 +15,7 @@ import {
   FileDiff,
   FileJson,
   FileText,
+  Filter,
   Folder,
   FolderOpen,
   HardDrive,
@@ -30,6 +32,7 @@ import {
   ShieldAlert,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -731,6 +734,45 @@ function filterTreeByQuery(nodes: readonly SyncFolderNode[], query: string): Syn
   return out;
 }
 
+function formatElapsedMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function filterLiveTreeBySelected(
+  node: LiveDriveFolderNode,
+  selected: ReadonlySet<string>,
+): LiveDriveFolderNode | null {
+  if (selected.has(node.path)) return node;
+  const matchingChildren = node.children
+    .map((child) => filterLiveTreeBySelected(child, selected))
+    .filter((child): child is LiveDriveFolderNode => child !== null);
+  if (matchingChildren.length === 0) return null;
+  return { ...node, files: [], children: matchingChildren };
+}
+
+function filterTreeBySelected(
+  nodes: readonly SyncFolderNode[],
+  selected: ReadonlySet<string>,
+): SyncFolderNode[] {
+  const out: SyncFolderNode[] = [];
+  for (const node of nodes) {
+    if (selected.has(node.path)) {
+      out.push(node);
+      continue;
+    }
+    const matchingChildren = filterTreeBySelected(node.children, selected);
+    if (matchingChildren.length > 0) out.push({ ...node, children: matchingChildren });
+  }
+  return out;
+}
+
 function collectLiveFolderPaths(node: LiveDriveFolderNode | null): string[] {
   if (!node) return [];
   const out: string[] = [];
@@ -769,6 +811,7 @@ export function SyncResourcesPanel({
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
   const [treeQuery, setTreeQuery] = useState('');
+  const [showSelectedOnly, setShowSelectedOnly] = useState(false);
 
   // Sync settings
   const [workerCount, setWorkerCount] = useState(3);
@@ -823,15 +866,26 @@ export function SyncResourcesPanel({
   const [copiedMd5, setCopiedMd5] = useState<string | null>(null);
   const [manifestNotice, setManifestNotice] = useState<string | null>(null);
   const [logNotice, setLogNotice] = useState<string | null>(null);
+  const [copiedArtifactPath, setCopiedArtifactPath] = useState(false);
+  const [copiedLog, setCopiedLog] = useState(false);
+  const [autoScrollLog, setAutoScrollLog] = useState(true);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const recentLogRef = useRef<HTMLDivElement | null>(null);
 
   // Active sync state
   const controllerRef = useRef<SyncController | null>(null);
   const [progress, setProgress] = useState<SyncProgressSnapshot | null>(null);
 
+  // Standalone local MD5 refresh state
+  const [localMd5Scanning, setLocalMd5Scanning] = useState(false);
+  const [localMd5Progress, setLocalMd5Progress] = useState<LocalScanProgress | null>(null);
+  const [localMd5Notice, setLocalMd5Notice] = useState<string | null>(null);
+  const localMd5AbortRef = useRef<AbortController | null>(null);
+
   const isRunning = progress?.status === 'running';
   const isPaused = progress?.status === 'paused';
   const isActiveRun = isRunning || isPaused;
-  const isBusy = isActiveRun || crossScanning;
+  const isBusy = isActiveRun || crossScanning || localMd5Scanning;
   const isTreeBusy = driveLoading || scanningTree;
 
   useEffect(() => {
@@ -842,8 +896,34 @@ export function SyncResourcesPanel({
     return () => {
       scanAbortRef.current?.abort();
       crossAbortRef.current?.abort();
+      localMd5AbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!progress?.startedAt) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const startMs = Date.parse(progress.startedAt);
+    if (!Number.isFinite(startMs)) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const computeElapsed = () => {
+      const endMs = progress.finishedAt ? Date.parse(progress.finishedAt) : Date.now();
+      return Number.isFinite(endMs) ? Math.max(0, Math.floor((endMs - startMs) / 1000)) : 0;
+    };
+    setElapsedSeconds(computeElapsed());
+    if (!isActiveRun) return;
+    const id = window.setInterval(() => setElapsedSeconds(computeElapsed()), 1000);
+    return () => window.clearInterval(id);
+  }, [progress?.startedAt, progress?.finishedAt, isActiveRun]);
+
+  useEffect(() => {
+    if (!autoScrollLog || !recentLogRef.current) return;
+    recentLogRef.current.scrollTop = 0;
+  }, [autoScrollLog, progress?.recentLog.length, progress?.fullLog.length]);
 
   useEffect(() => {
     const saved = loadPersistedSyncSettings();
@@ -1079,19 +1159,26 @@ export function SyncResourcesPanel({
     [driveRoot, extraTree],
   );
 
-  const visibleLiveTree = useMemo(
-    () => (driveRoot ? filterLiveTreeByQuery(driveRoot, treeQuery) : null),
-    [driveRoot, treeQuery],
-  );
-  const visibleExtraTree = useMemo(() => filterTreeByQuery(extraTree, treeQuery), [extraTree, treeQuery]);
+  const visibleLiveTree = useMemo(() => {
+    if (!driveRoot) return null;
+    const queried = filterLiveTreeByQuery(driveRoot, treeQuery);
+    if (!queried || !showSelectedOnly) return queried;
+    return filterLiveTreeBySelected(queried, selectedPaths);
+  }, [driveRoot, treeQuery, showSelectedOnly, selectedPaths]);
+
+  const visibleExtraTree = useMemo(() => {
+    const queried = filterTreeByQuery(extraTree, treeQuery);
+    if (!showSelectedOnly) return queried;
+    return filterTreeBySelected(queried, selectedPaths);
+  }, [extraTree, treeQuery, showSelectedOnly, selectedPaths]);
 
   const effectiveExpandedPaths = useMemo(() => {
-    if (!treeQuery.trim()) return expandedPaths;
+    if (!treeQuery.trim() && !showSelectedOnly) return expandedPaths;
     return new Set([
       ...collectLiveFolderPaths(visibleLiveTree),
       ...collectAllFolderPaths(visibleExtraTree),
     ]);
-  }, [expandedPaths, treeQuery, visibleLiveTree, visibleExtraTree]);
+  }, [expandedPaths, treeQuery, showSelectedOnly, visibleLiveTree, visibleExtraTree]);
 
   const syncSelection = useMemo(
     () =>
@@ -1399,9 +1486,61 @@ export function SyncResourcesPanel({
         manifestPreviewObj,
         lambdaPrepBase.metaSubdirSegments,
       );
-      setManifestNotice(`Saved ${SYNC_MANIFEST_FILENAME} & ${datedFilename} to ${lambdaPrepBase.displayLabel}/${SYNC_ARTIFACT_DIRNAME}`);
+      setManifestNotice(`Updated ${SYNC_MANIFEST_FILENAME} & ${datedFilename} in ${lambdaPrepBase.displayLabel}/${SYNC_ARTIFACT_DIRNAME}/`);
     } catch (err) {
       setManifestNotice(`Failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function handleUpdateLocalMd5Only() {
+    if (isBusy) return;
+    setDirError(null);
+    setLocalMd5Notice(null);
+
+    let handle = rootHandle;
+    if (!handle) {
+      handle = await handleChooseFolder();
+      if (!handle) return;
+    } else if (dirPermission !== 'granted') {
+      const ok = await handleGrantPermission();
+      if (!ok) return;
+    }
+
+    const topDirs = await listTopLevelDirNames(handle);
+    setLocalTopDirs(topDirs);
+    const base = resolveLambdaPrepBase({
+      localRootName: handle.name,
+      driveRootName: driveRoot?.name ?? null,
+      localTopLevelDirs: topDirs,
+    });
+
+    localMd5AbortRef.current?.abort();
+    const ac = new AbortController();
+    localMd5AbortRef.current = ac;
+    setLocalMd5Scanning(true);
+    setLocalMd5Progress(null);
+
+    try {
+      const inventory = await scanLocalFolderMd5s(handle, {
+        metaSubdirSegments: base.metaSubdirSegments,
+        signal: ac.signal,
+        writeInventoryFile: true,
+        onProgress: (p) => setLocalMd5Progress(p),
+      });
+      setLocalInventory(inventory);
+      setLocalMd5Notice(
+        `Updated ${LOCAL_MD5_FILENAME} (${inventory.totalFiles} files) in ${base.displayLabel}/${SYNC_ARTIFACT_DIRNAME}/`,
+      );
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setDirError(err instanceof Error ? err.message : 'Local MD5 update failed.');
+      }
+    } finally {
+      if (localMd5AbortRef.current === ac) {
+        localMd5AbortRef.current = null;
+        setLocalMd5Scanning(false);
+        setLocalMd5Progress(null);
+      }
     }
   }
 
@@ -1462,6 +1601,41 @@ export function SyncResourcesPanel({
     } catch (err) {
       setLogNotice(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  async function handleCopyArtifactPath() {
+    const artifactPath = `${lambdaPrepBase.displayLabel}/${SYNC_ARTIFACT_DIRNAME}/`;
+    try {
+      await navigator.clipboard.writeText(artifactPath);
+      setCopiedArtifactPath(true);
+      window.setTimeout(() => setCopiedArtifactPath(false), 1800);
+    } catch {
+      // Clipboard unavailable in restricted context
+    }
+  }
+
+  async function handleCopySyncLog() {
+    if (!progress || progress.fullLog.length === 0) return;
+    const text = formatSyncLogText(progress.fullLog, {
+      rootName: rootHandle?.name,
+      basePath: progress.metaDisplayPath,
+      startedAt: progress.startedAt,
+      finishedAt: progress.finishedAt,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 1800);
+    } catch {
+      setLogNotice('Clipboard unavailable');
+    }
+  }
+
+  function handleClearProgress() {
+    if (isActiveRun) return;
+    setProgress(null);
+    setLogNotice(null);
+    setElapsedSeconds(0);
   }
 
   async function handleAddExtraSource(e: React.FormEvent) {
@@ -1731,6 +1905,17 @@ export function SyncResourcesPanel({
               type="button"
               variant="outline"
               size="sm"
+              disabled={manifestPreviewObj.summary.totalFiles === 0 || isBusy}
+              title={`Update ${SYNC_MANIFEST_FILENAME} and dated snapshot in ${lambdaPrepBase.displayLabel}/${SYNC_ARTIFACT_DIRNAME}/ from loaded Drive files (no download needed)`}
+              onClick={() => void handleWriteManifestNow()}
+            >
+              <FileJson size={13} />
+              Update Drive MD5
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               title="Re-fetch the live Google Drive root folder"
               onClick={() => void loadDriveRoot()}
               disabled={driveLoading || isBusy}
@@ -1754,6 +1939,12 @@ export function SyncResourcesPanel({
         }
       >
         <div className="space-y-3">
+          {manifestNotice && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+              {manifestNotice}
+            </div>
+          )}
+
           {driveError && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
               {driveError}
@@ -1778,13 +1969,27 @@ export function SyncResourcesPanel({
             <div className="relative min-w-[190px] flex-1">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
+                data-admin-search="true"
                 value={treeQuery}
                 onChange={(e) => setTreeQuery(e.target.value)}
-                placeholder="Filter folders & files…"
+                placeholder="Filter folders & files… (/)"
                 aria-label="Filter Cloud Drive folders"
                 className="h-8 pl-8 text-xs"
               />
             </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={showSelectedOnly ? 'default' : 'outline'}
+              className="h-8 px-2.5 text-xs"
+              title="Toggle showing only selected folders"
+              aria-pressed={showSelectedOnly}
+              onClick={() => setShowSelectedOnly((prev) => !prev)}
+              disabled={allFolderPaths.length === 0}
+            >
+              <Filter size={12} />
+              Selected{selectedPaths.size > 0 ? ` (${selectedPaths.size})` : ''}
+            </Button>
             <Button
               type="button"
               size="sm"
@@ -1809,6 +2014,7 @@ export function SyncResourcesPanel({
                   autoSelectTargetIdRef.current = null;
                 }
                 setSelectedPaths(new Set());
+                setShowSelectedOnly(false);
               }}
               disabled={selectedPaths.size === 0 || isBusy}
             >
@@ -2198,6 +2404,30 @@ export function SyncResourcesPanel({
                 Grant access
               </Button>
             )}
+            {localMd5Scanning ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                title="Cancel local MD5 update"
+                onClick={() => localMd5AbortRef.current?.abort()}
+              >
+                <Square size={13} />
+                Stop MD5
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!pickerSupported || isBusy}
+                title={`Hash local files and update ${LOCAL_MD5_FILENAME} (and dated snapshot) inside ${lambdaPrepBase.displayLabel}/${SYNC_ARTIFACT_DIRNAME}/ without syncing`}
+                onClick={() => void handleUpdateLocalMd5Only()}
+              >
+                <FileCheck2 size={14} />
+                Update Local MD5
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -2231,6 +2461,43 @@ export function SyncResourcesPanel({
             </div>
           )}
 
+          {localMd5Notice && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+              {localMd5Notice}
+            </div>
+          )}
+
+          {localMd5Scanning && localMd5Progress && (
+            <div className="space-y-1.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 font-medium text-foreground">
+                  <Loader2 size={13} className="animate-spin text-primary" />
+                  {localMd5Progress.phase === 'discovering'
+                    ? `Scanning local files… ${localMd5Progress.scanned} found`
+                    : `Updating ${LOCAL_MD5_FILENAME}… ${localMd5Progress.scanned} / ${localMd5Progress.total}`}
+                </span>
+                {localMd5Progress.phase === 'hashing' && localMd5Progress.total > 0 && (
+                  <span className="tabular-nums text-muted-foreground">
+                    {Math.round((localMd5Progress.scanned / localMd5Progress.total) * 100)}%
+                  </span>
+                )}
+              </div>
+              {localMd5Progress.phase === 'hashing' && localMd5Progress.total > 0 && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary transition-[width] duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.round((localMd5Progress.scanned / localMd5Progress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+              <p className="truncate font-mono text-[11px] text-muted-foreground">
+                {localMd5Progress.currentFile}
+              </p>
+            </div>
+          )}
+
           {/* Selected folder & options row */}
           <div className="grid gap-3 md:grid-cols-12">
             <div className="rounded-xl border border-border/70 bg-card px-3.5 py-2.5 md:col-span-5">
@@ -2247,9 +2514,24 @@ export function SyncResourcesPanel({
                 {rootHandle ? lambdaPrepBase.displayLabel : 'No folder selected'}
               </p>
               {rootHandle && (
-                <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                  Artifacts: {lambdaPrepBase.displayLabel}/{SYNC_ARTIFACT_DIRNAME}/
-                </p>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <p className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    Artifacts: {lambdaPrepBase.displayLabel}/{SYNC_ARTIFACT_DIRNAME}/
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyArtifactPath()}
+                    title="Copy artifacts folder path"
+                    aria-label="Copy artifacts folder path"
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    {copiedArtifactPath ? (
+                      <Check size={11} className="text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Copy size={11} />
+                    )}
+                  </button>
+                </div>
               )}
               {dirError && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{dirError}</p>}
             </div>
@@ -2490,8 +2772,13 @@ export function SyncResourcesPanel({
                     {overallPct}% · {progress.processedFiles}/{progress.totalFiles}
                   </span>
                 </div>
-                <span className="tabular-nums text-muted-foreground">
-                  {formatSpeed(progress.aggregateSpeedBps)} · ETA {formatEta(progress.etaSeconds)}
+                <span className="flex items-center gap-2 tabular-nums text-muted-foreground">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock size={11} />
+                    {formatElapsedMmSs(elapsedSeconds)}
+                  </span>
+                  <span>·</span>
+                  <span>{formatSpeed(progress.aggregateSpeedBps)} · ETA {formatEta(progress.etaSeconds)}</span>
                 </span>
               </div>
 
@@ -2579,6 +2866,29 @@ export function SyncResourcesPanel({
                     variant="outline"
                     className="h-7 px-2 text-xs"
                     disabled={progress.fullLog.length === 0}
+                    title="Copy full sync log to clipboard"
+                    onClick={() => void handleCopySyncLog()}
+                  >
+                    {copiedLog ? <Check size={11} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={11} />}
+                    {copiedLog ? 'Copied' : 'Copy log'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={autoScrollLog ? 'secondary' : 'outline'}
+                    className="h-7 px-2 text-xs"
+                    aria-pressed={autoScrollLog}
+                    title="Keep the latest log entries pinned in view"
+                    onClick={() => setAutoScrollLog((prev) => !prev)}
+                  >
+                    Auto-scroll
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    disabled={progress.fullLog.length === 0}
                     title={`Download chronological ${SYNC_LOG_FILENAME}`}
                     onClick={handleExportSyncLogTxt}
                   >
@@ -2610,11 +2920,27 @@ export function SyncResourcesPanel({
                       Save to {SYNC_ARTIFACT_DIRNAME}/
                     </Button>
                   )}
+                  {!isActiveRun && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      title="Dismiss finished sync summary"
+                      onClick={handleClearProgress}
+                    >
+                      <X size={11} />
+                      Clear
+                    </Button>
+                  )}
                 </div>
               </div>
 
               {progress.recentLog.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded-lg border border-border/60 bg-muted/20 p-2 font-mono text-[11px]">
+                <div
+                  ref={recentLogRef}
+                  className="max-h-40 overflow-y-auto rounded-lg border border-border/60 bg-muted/20 p-2 font-mono text-[11px]"
+                >
                   {progress.recentLog.map((item, idx) => (
                     <div
                       key={`${item.ts}-${idx}`}

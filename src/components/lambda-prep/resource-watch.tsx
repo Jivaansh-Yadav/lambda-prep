@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, ChevronDown, ChevronUp, Eye, FileText, Flag, Image as ImageIcon, Share2 } from 'lucide-react';
+import { Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, FileText, Flag, Image as ImageIcon, Share2 } from 'lucide-react';
 import { useFullscreen } from '@/hooks/use-fullscreen';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 import { useI18n } from '@/lib/i18n';
@@ -46,7 +46,11 @@ const SIDEBAR_CAP = 6;
 function SidebarSection({ group, items, active, onSelect }: { group: string; items: ResourceItem[]; active: ResourceItem; onSelect: (item: ResourceItem) => void }) {
   const { t } = useI18n();
   const isGeneral = group.toLowerCase() === 'general';
-  const [expanded, setExpanded] = useState(isGeneral);
+  const activeIndex = items.findIndex(item => item.id === active.id);
+  const [expanded, setExpanded] = useState(isGeneral || activeIndex >= SIDEBAR_CAP);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
   // Below the 860px breakpoint the sidebar becomes a horizontally scrollable
   // row instead of a capped vertical list, so the "View all" collapse control
   // doesn't apply there — always show the full list on mobile.
@@ -57,13 +61,116 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
   }, []);
+
+  // Auto-expand when active file moves into a collapsed tail item on desktop.
+  useEffect(() => {
+    if (activeIndex >= SIDEBAR_CAP && !expanded) {
+      setExpanded(true);
+    }
+  }, [activeIndex, expanded]);
+
   const showCollapse = !isGeneral && !isMobile && items.length > SIDEBAR_CAP;
   const visibleItems = showCollapse && !expanded ? items.slice(0, SIDEBAR_CAP) : items;
   const shouldVirtualize = expanded && visibleItems.length > 80;
 
+  const updateScrollEdges = useCallback(() => {
+    const el = listRef.current;
+    if (!el || !isMobile) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, [isMobile]);
+
+  useEffect(() => {
+    updateScrollEdges();
+    const el = listRef.current;
+    if (!el || !isMobile) return;
+    el.addEventListener('scroll', updateScrollEdges, { passive: true });
+    window.addEventListener('resize', updateScrollEdges);
+    return () => {
+      el.removeEventListener('scroll', updateScrollEdges);
+      window.removeEventListener('resize', updateScrollEdges);
+    };
+  }, [isMobile, updateScrollEdges, visibleItems.length]);
+
+  // Keep the active item comfortably scrolled into view inside its own container.
+  useEffect(() => {
+    if (activeIndex < 0 || shouldVirtualize) return;
+    const listEl = listRef.current;
+    if (!listEl) return;
+    const target = listEl.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!target) return;
+    if (isMobile) {
+      const targetLeft = target.offsetLeft - (listEl.clientWidth - target.clientWidth) / 2;
+      listEl.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+      return;
+    }
+    const scrollParent = listEl.closest<HTMLElement>('.content-watch-side');
+    if (!scrollParent) return;
+    const parentRect = scrollParent.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const topPad = 48;
+    const bottomPad = 16;
+    if (targetRect.top < parentRect.top + topPad) {
+      scrollParent.scrollTo({
+        top: Math.max(0, scrollParent.scrollTop + (targetRect.top - parentRect.top) - topPad),
+        behavior: 'smooth',
+      });
+    } else if (targetRect.bottom > parentRect.bottom - bottomPad) {
+      scrollParent.scrollTo({
+        top: scrollParent.scrollTop + (targetRect.bottom - parentRect.bottom) + bottomPad,
+        behavior: 'smooth',
+      });
+    }
+  }, [active.id, activeIndex, isMobile, shouldVirtualize, expanded]);
+
+  const nudgeStrip = (direction: -1 | 1) => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction * Math.max(180, el.clientWidth * 0.72), behavior: 'smooth' });
+  };
+
   return (
     <div className={`content-playlist-section${isGeneral ? ' resource-sidebar-editors-choice' : ''}`}>
-      <h3><span className="content-playlist-icon"><FileText size={15} /></span>{getGroupLabel(group)} <span className="resource-count-badge">({items.length})</span></h3>
+      <div className="content-playlist-head">
+        <h3>
+          <span className="content-playlist-icon"><FileText size={15} /></span>
+          <span className="content-playlist-title-text">{getGroupLabel(group)}</span>
+          <span className="resource-count-badge">({items.length})</span>
+        </h3>
+        {isMobile && items.length > 1 && (
+          <div className="content-playlist-mobile-meta">
+            {activeIndex >= 0 && (
+              <span className="content-playlist-index" aria-label={`Item ${activeIndex + 1} of ${items.length}`}>
+                {activeIndex + 1} / {items.length}
+              </span>
+            )}
+            <div className="content-playlist-nudges">
+              <button
+                type="button"
+                className="content-playlist-nudge-btn"
+                onClick={() => nudgeStrip(-1)}
+                disabled={!canScrollLeft}
+                aria-label="Scroll files left"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="content-playlist-nudge-btn"
+                onClick={() => nudgeStrip(1)}
+                disabled={!canScrollRight}
+                aria-label="Scroll files right"
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
       {shouldVirtualize ? (
         <VirtualFileGrid
           className="content-playlist-list-virtual"
@@ -92,7 +199,7 @@ function SidebarSection({ group, items, active, onSelect }: { group: string; ite
           }}
         />
       ) : (
-        <ul className="content-playlist-list">
+        <ul ref={listRef} className="content-playlist-list">
           {visibleItems.map(item => {
             const isActive = active.id === item.id;
             const isItemImage = getFileKind(item.name) === 'image' || Boolean(item.mimeType?.startsWith('image/'));
@@ -435,6 +542,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl }: ResourceWa
           <ShareWidget
             url={shareUrl}
             title={active.name}
+            classLabel={getGroupLabel(active.group)}
             onShare={handleShare}
           />
         </div>

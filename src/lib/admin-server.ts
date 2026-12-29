@@ -76,7 +76,12 @@ import { buildSections, SECTION_PATH_LIKE, type SectionBreakdownItem } from "./s
 import { BoundedStore } from "./rate-limit";
 import { constantTimeEquals } from "./secure-compare";
 import { clientIp } from "./client-ip";
-import { clearAdminSessionCookie, hasAdminSession, setAdminSessionCookie } from "./admin-session";
+import {
+  assertAllowedAdminOrigin,
+  clearAdminSessionCookie,
+  hasAdminSession,
+  setAdminSessionCookie,
+} from "./admin-session";
 import { formatRetryAfter } from "./rate-limit";
 
 // No fallback default: an unset ADMIN_PASSCODE must disable admin access
@@ -87,7 +92,8 @@ import { formatRetryAfter } from "./rate-limit";
 // Cloudflare Workers/Pages inject secrets onto the per-request `env` object
 // rather than populating `process.env` during module evaluation.
 function getAdminPasscode(): string | undefined {
-  return getEnvVar("ADMIN_PASSCODE");
+  const value = getEnvVar("ADMIN_PASSCODE")?.trim();
+  return value ? value : undefined;
 }
 
 // Signs the admin session cookie (see admin-session.ts). A dedicated var is
@@ -95,7 +101,8 @@ function getAdminPasscode(): string | undefined {
 // falling back to the passcode keeps existing deployments working and means
 // rotating the passcode always invalidates every session.
 function getAdminSessionSecret(): string | undefined {
-  return getEnvVar("ADMIN_SESSION_SECRET") || getAdminPasscode();
+  const value = getEnvVar("ADMIN_SESSION_SECRET")?.trim();
+  return value || getAdminPasscode();
 }
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -196,6 +203,7 @@ function verifyPasscode(passcode: string): { ok: boolean; lockedOutMs?: number }
 export const requirePasscode = createServerOnlyFn(async () => {
   // Cookie only. The passcode is accepted in exactly one place —
   // checkAdminPasscode — and exchanged there for this cookie (GH #3).
+  assertAllowedAdminOrigin();
   const secret = getAdminSessionSecret();
   if (secret && (await hasAdminSession(secret))) return;
   throw new Error("Unauthorized");
@@ -211,6 +219,7 @@ export const getAdminSession = createServerFn({ method: "GET" }).handler(async (
 
 /** Locks the panel on this browser without waiting for the TTL to expire. */
 export const lockAdminSession = createServerFn({ method: "POST" }).handler(async () => {
+  assertAllowedAdminOrigin();
   clearAdminSessionCookie();
   return { ok: true };
 });
@@ -505,6 +514,7 @@ export const checkAdminPasscode = createServerFn({ method: "POST" })
     return { passcode: d.passcode };
   })
   .handler(async ({ data }) => {
+    assertAllowedAdminOrigin();
     const result = verifyPasscode(data.passcode);
     if (result.lockedOutMs) {
       return { ok: false as const, lockedOutSeconds: Math.ceil(result.lockedOutMs / 1000) };
@@ -1992,6 +2002,7 @@ export type AdminRatingRow = {
   classLabel: string;
   classSlug?: string | null;
   subject?: string | null;
+  md5Checksum?: string | null;
   driveUrl: string;
   average: number;
   count: number;
@@ -2005,6 +2016,7 @@ export type AdminCommentRow = {
   classLabel: string;
   classSlug?: string | null;
   subject?: string | null;
+  md5Checksum?: string | null;
   driveUrl: string;
   body: string;
   createdAt: string;
@@ -2016,6 +2028,7 @@ export type AdminViewRow = {
   classLabel: string;
   classSlug?: string | null;
   subject?: string | null;
+  md5Checksum?: string | null;
   driveUrl: string;
   /** Views inside the selected window, from the daily or hourly buckets. */
   viewCount: number;
@@ -2035,6 +2048,7 @@ export type AdminShareRow = {
   classLabel: string;
   classSlug?: string | null;
   subject?: string | null;
+  md5Checksum?: string | null;
   driveUrl: string;
   shareCount: number;
   lastSharedAt: string;
@@ -2046,6 +2060,7 @@ export type AdminResourceTimeRow = {
   classLabel: string;
   classSlug?: string | null;
   subject?: string | null;
+  md5Checksum?: string | null;
   driveUrl: string;
   activeMs: number;
   sessions: number;
@@ -2405,6 +2420,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           classSlug: null,
           subject: null,
           source: null,
+          md5Checksum: null,
         };
 
       const ratings: AdminRatingRow[] = ratingResult.results.map((r) => {
@@ -2415,6 +2431,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           classLabel: loc.classLabel,
           classSlug: loc.classSlug,
           subject: loc.subject,
+          md5Checksum: loc.md5Checksum ?? null,
           driveUrl: driveFileUrl(r.file_id),
           average: Number(r.average),
           count: Number(r.count),
@@ -2431,6 +2448,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           classLabel: loc.classLabel,
           classSlug: loc.classSlug,
           subject: loc.subject,
+          md5Checksum: loc.md5Checksum ?? null,
           driveUrl: driveFileUrl(r.file_id),
           body: r.body,
           createdAt: r.created_at,
@@ -2445,6 +2463,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           classLabel: loc.classLabel,
           classSlug: loc.classSlug,
           subject: loc.subject,
+          md5Checksum: loc.md5Checksum ?? null,
           driveUrl: driveFileUrl(r.file_id),
           viewCount: Number(r.view_count),
           allTimeViewCount: allTimeViews.get(r.file_id)?.count ?? Number(r.view_count),
@@ -2461,6 +2480,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           classLabel: loc.classLabel,
           classSlug: loc.classSlug,
           subject: loc.subject,
+          md5Checksum: loc.md5Checksum ?? null,
           driveUrl: driveFileUrl(r.file_id),
           shareCount: Number(r.share_count),
           lastSharedAt: r.last_shared_at,
@@ -2475,6 +2495,7 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           classLabel: loc.classLabel,
           classSlug: loc.classSlug,
           subject: loc.subject,
+          md5Checksum: loc.md5Checksum ?? null,
           driveUrl: driveFileUrl(r.file_id),
           activeMs: r.active_ms,
           sessions: r.sessions,

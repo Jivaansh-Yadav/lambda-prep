@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ADMIN_SESSION_TTL_SECONDS,
   createAdminSessionToken,
+  isAllowedAdminOrigin,
   verifyAdminSessionToken,
 } from "./admin-token";
 
@@ -60,3 +61,29 @@ describe("admin session tokens", () => {
     expect(await verifyAdminSessionToken(generous, SECRET, NOW)).toBe(false);
   });
 });
+
+describe("isAllowedAdminOrigin", () => {
+  it("allows requests without an Origin header", () => {
+    expect(isAllowedAdminOrigin(undefined, "localhost:3000")).toBe(true);
+    expect(isAllowedAdminOrigin(null, "example.com")).toBe(true);
+    expect(isAllowedAdminOrigin("", "example.com")).toBe(true);
+  });
+
+  it("allows matching host and x-forwarded-host origins", () => {
+    expect(isAllowedAdminOrigin("https://lambdaprep.example", "lambdaprep.example")).toBe(true);
+    expect(isAllowedAdminOrigin("https://lambdaprep.example:443", "lambdaprep.example")).toBe(true);
+    expect(isAllowedAdminOrigin("http://localhost:3000", "localhost:3000")).toBe(true);
+    expect(
+      isAllowedAdminOrigin("https://lambdaprep.example", "127.0.0.1:8787", "lambdaprep.example, proxy.local"),
+    ).toBe(true);
+  });
+
+  it("rejects mismatched, cross-port, missing-host, or malformed origins", () => {
+    expect(isAllowedAdminOrigin("https://evil.example", "lambdaprep.example")).toBe(false);
+    expect(isAllowedAdminOrigin("http://localhost:3001", "localhost:3000")).toBe(false);
+    expect(isAllowedAdminOrigin("https://lambdaprep.example", undefined, undefined)).toBe(false);
+    expect(isAllowedAdminOrigin("javascript:alert(1)", "lambdaprep.example")).toBe(false);
+    expect(isAllowedAdminOrigin("not-a-url", "lambdaprep.example")).toBe(false);
+  });
+});
+

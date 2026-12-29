@@ -13,8 +13,11 @@ import {
   eraseStrokeAtPoint,
   hitTestStroke,
   normalizePointerPoint,
+  resolveInkFont,
+  resolveInkFontCss,
   traceRelativeRibbonPath,
   traceSmoothStrokePath,
+  type InkFontId,
   type InkPoint,
   type InkStroke,
   type InkStrokeStyle,
@@ -30,6 +33,7 @@ interface PdfInkLayerProps {
   penWidth: number;
   highlighterWidth: number;
   inkStyle: InkStrokeStyle;
+  textFont?: InkFontId | undefined;
   inverted: boolean;
   width: number;
   height: number;
@@ -45,6 +49,7 @@ interface TextDraftState {
   value: string;
   color: string;
   fontSize: number;
+  fontFamily: InkFontId;
 }
 
 function getHighlighterAlpha(color: string): number {
@@ -60,7 +65,7 @@ function mapWidthToFontSize(penWidth: number): number {
 
 export function drawStroke(
   ctx: CanvasRenderingContext2D,
-  stroke: Pick<InkStroke, "tool" | "color" | "width" | "inkStyle" | "points" | "text" | "fontSize">,
+  stroke: Pick<InkStroke, "tool" | "color" | "width" | "inkStyle" | "points" | "text" | "fontSize" | "fontFamily">,
   cssWidth: number,
   cssHeight: number,
   inverted: boolean,
@@ -75,7 +80,7 @@ export function drawStroke(
       const lineHeight = fontPx * 1.26;
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
-      ctx.font = `600 ${fontPx}px ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.font = resolveInkFontCss(fontPx, stroke.fontFamily);
       ctx.textBaseline = "top";
       ctx.fillStyle = stroke.color;
       const lines = content.split("\n");
@@ -135,6 +140,7 @@ export function PdfInkLayer({
   penWidth,
   highlighterWidth,
   inkStyle,
+  textFont = "sans",
   inverted,
   width,
   height,
@@ -291,7 +297,13 @@ export function PdfInkLayer({
           pageNumber,
           strokes.map((s) =>
             s.id === draft.id
-              ? { ...s, text: trimmed, color: draft.color, fontSize: draft.fontSize }
+              ? {
+                  ...s,
+                  text: trimmed,
+                  color: draft.color,
+                  fontSize: draft.fontSize,
+                  fontFamily: draft.fontFamily,
+                }
               : s,
           ),
         );
@@ -305,6 +317,7 @@ export function PdfInkLayer({
         width: penWidth,
         text: trimmed,
         fontSize: draft.fontSize,
+        fontFamily: draft.fontFamily,
         points: [{ x: draft.x, y: draft.y }],
       };
       pendingStrokesRef.current = [...pendingStrokesRef.current, annotation];
@@ -362,6 +375,7 @@ export function PdfInkLayer({
           value: existingText.text ?? "",
           color: existingText.color,
           fontSize: existingText.fontSize ?? mapWidthToFontSize(penWidth),
+          fontFamily: existingText.fontFamily ?? textFont,
         });
         return;
       }
@@ -372,6 +386,7 @@ export function PdfInkLayer({
         value: "",
         color,
         fontSize: mapWidthToFontSize(penWidth),
+        fontFamily: textFont,
       });
       return;
     }
@@ -565,6 +580,8 @@ export function PdfInkLayer({
             top: `${textDraft.y * 100}%`,
             color: textDraft.color,
             fontSize: `${draftFontPx}px`,
+            fontFamily: resolveInkFont(textDraft.fontFamily).cssFamily,
+            fontWeight: resolveInkFont(textDraft.fontFamily).weight,
             maxWidth: `${Math.max(18, (0.97 - textDraft.x) * 100)}%`,
           }}
         />

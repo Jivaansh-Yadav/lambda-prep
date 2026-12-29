@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { PdfInkLayer } from "@/components/lambda-prep/pdf-ink-layer";
+import { InkColorPicker, InkFontSelect } from "@/components/lambda-prep/ink-tool-controls";
 import { extractEdgeColo } from "@/lib/cf-edge-colo";
 import { buildResourceDownloadUrl } from "@/lib/download-url";
 import { formatDate, formatFileSize } from "@/lib/format";
@@ -55,6 +56,7 @@ import {
   formatZoomPercent,
   nextZoomLevel,
   type InkDocumentMap,
+  type InkFontId,
   type InkStroke,
   type InkStrokeStyle,
   type InkTool,
@@ -170,6 +172,7 @@ export function ImageReader({
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]?.value ?? "#2563eb");
   const [widthPresetId, setWidthPresetId] = useState<"fine" | "medium" | "thick">("medium");
   const [inkStyle, setInkStyle] = useState<InkStrokeStyle>("relative");
+  const [textFont, setTextFont] = useState<InkFontId>("sans");
   const [strokes, setStrokes] = useState<InkStroke[]>([]);
   const [undoStack, setUndoStack] = useState<InkStroke[][]>([]);
   const [redoStack, setRedoStack] = useState<InkStroke[][]>([]);
@@ -873,26 +876,20 @@ export function ImageReader({
 
           <span className="pdf-ink-divider" aria-hidden="true" />
 
-          <div className="pdf-ink-group" role="group" aria-label="Ink color">
-            {INK_COLORS.map((swatch) => {
-              const selected = inkColor.toLowerCase() === swatch.value.toLowerCase();
-              return (
-                <button
-                  key={swatch.id}
-                  type="button"
-                  className={`pdf-ink-swatch${selected ? " is-selected" : ""}`}
-                  style={{ backgroundColor: swatch.value }}
-                  onClick={() => {
-                    setInkColor(swatch.value);
-                    if (inkTool === "eraser") setInkTool("pen");
-                  }}
-                  aria-label={swatch.label}
-                  aria-pressed={selected}
-                  title={swatch.label}
-                />
-              );
-            })}
-          </div>
+          <InkColorPicker
+            color={inkColor}
+            onChange={(hex) => {
+              setInkColor(hex);
+              if (inkTool === "eraser") setInkTool("pen");
+            }}
+          />
+
+          {inkTool === "text" && (
+            <>
+              <span className="pdf-ink-divider" aria-hidden="true" />
+              <InkFontSelect value={textFont} onChange={setTextFont} />
+            </>
+          )}
 
           <span className="pdf-ink-divider" aria-hidden="true" />
 
@@ -915,16 +912,18 @@ export function ImageReader({
                 />
               </button>
             ))}
-            <button
-              type="button"
-              className={`pdf-ink-btn${inkStyle === "relative" ? " is-active" : ""}`}
-              onClick={() => setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))}
-              aria-pressed={inkStyle === "relative"}
-              title="Stroke-relative ink (tapered pen)"
-            >
-              <Feather size={14} />
-              <span>Taper</span>
-            </button>
+            {inkTool !== "text" && (
+              <button
+                type="button"
+                className={`pdf-ink-btn${inkStyle === "relative" ? " is-active" : ""}`}
+                onClick={() => setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))}
+                aria-pressed={inkStyle === "relative"}
+                title="Stroke-relative ink (tapered pen)"
+              >
+                <Feather size={14} />
+                <span>Taper</span>
+              </button>
+            )}
           </div>
 
           <span className="pdf-ink-divider" aria-hidden="true" />
@@ -1052,6 +1051,7 @@ export function ImageReader({
                 penWidth={widthPreset.penWidth}
                 highlighterWidth={widthPreset.highlighterWidth}
                 inkStyle={inkStyle}
+                textFont={textFont}
                 inverted={inverted}
                 width={displayW}
                 height={displayH}

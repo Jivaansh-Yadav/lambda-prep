@@ -180,6 +180,7 @@ export async function computeBlobMd5Hex(
 ): Promise<string> {
   const chunkSize = Math.max(64 * 1024, options?.chunkSize ?? 1024 * 1024);
   const hasher = new Md5Hasher();
+  let lastYieldMs = Date.now();
   for (let offset = 0; offset < blob.size; offset += chunkSize) {
     if (options?.signal?.aborted) {
       throw new DOMException("MD5 verification cancelled", "AbortError");
@@ -187,6 +188,10 @@ export async function computeBlobMd5Hex(
     const slice = blob.slice(offset, Math.min(offset + chunkSize, blob.size));
     const buf = new Uint8Array(await readBlobChunk(slice));
     hasher.update(buf);
+    if (Date.now() - lastYieldMs >= 16) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYieldMs = Date.now();
+    }
   }
   return hasher.digestHex();
 }

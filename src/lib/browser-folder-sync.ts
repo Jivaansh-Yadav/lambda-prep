@@ -363,6 +363,7 @@ export async function scanLocalFolderMd5s(
     signal?: AbortSignal | undefined;
     writeInventoryFile?: boolean | undefined;
     artifactTimestamp?: string | undefined;
+    waitIfPaused?: (() => Promise<void>) | undefined;
     onProgress?: ((progress: LocalScanProgress) => void) | undefined;
   },
 ): Promise<LocalMd5Inventory> {
@@ -381,6 +382,8 @@ export async function scanLocalFolderMd5s(
   }> = [];
 
   const metaPrefix = metaSubdirSegments.join("/");
+  let lastDiscoverEmitMs = 0;
+  let lastYieldMs = Date.now();
 
   if (baseHandle) {
     const walk = async (dir: FileSystemDirectoryHandle, relSegments: string[]) => {
@@ -390,6 +393,7 @@ export async function scanLocalFolderMd5s(
       const iterable = dir as IterableDirectoryHandle;
       if (typeof iterable.entries !== "function") return;
       for await (const [name, entry] of iterable.entries()) {
+        await options?.waitIfPaused?.();
         if (options?.signal?.aborted) {
           throw new DOMException("Verification cancelled", "AbortError");
         }
@@ -418,13 +422,23 @@ export async function scanLocalFolderMd5s(
           name,
           handle: entry as FileSystemFileHandle,
         });
-        if (discovered.length % 25 === 0) {
+        const now = Date.now();
+        if (
+          discovered.length === 1 ||
+          discovered.length % 25 === 0 ||
+          now - lastDiscoverEmitMs >= 100
+        ) {
+          lastDiscoverEmitMs = now;
           options?.onProgress?.({
             phase: "discovering",
             scanned: discovered.length,
             total: 0,
             currentFile: baseRelativePath,
           });
+        }
+        if (now - lastYieldMs >= 16) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          lastYieldMs = Date.now();
         }
       }
     };
@@ -440,10 +454,17 @@ export async function scanLocalFolderMd5s(
 
   const records: LocalFileMd5Record[] = [];
   for (let i = 0; i < discovered.length; i++) {
+    await options?.waitIfPaused?.();
     if (options?.signal?.aborted) {
       throw new DOMException("Verification cancelled", "AbortError");
     }
     const item = discovered[i]!;
+    options?.onProgress?.({
+      phase: "hashing",
+      scanned: i,
+      total: discovered.length,
+      currentFile: item.baseRelativePath,
+    });
     const file = await item.handle.getFile();
     const md5 = await computeBlobMd5Hex(file, { signal: options?.signal });
     records.push({
@@ -461,6 +482,10 @@ export async function scanLocalFolderMd5s(
       total: discovered.length,
       currentFile: item.baseRelativePath,
     });
+    if (Date.now() - lastYieldMs >= 16) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYieldMs = Date.now();
+    }
   }
 
   const inventory = buildLocalMd5Inventory({
@@ -626,6 +651,64 @@ export interface RunFolderSyncOptions {
 
 const CHECKPOINT_INTERVAL_MS = 15_000;
 const CHECKPOINT_EVERY_FILES = 15;
+const PROGRESS_EMIT_INTERVAL_MS = 100;
+const PROGRESS_HEARTBEAT_MS = 500;
+
+export interface ProgressEmitter {
+  emit: (force?: boolean) => void;
+  dispose: () => void;
+}
+
+/**
+ * Leading + trailing throttle for sync progress snapshots.
+ * Bursts inside `intervalMs` schedule a single trailing flush instead of
+ * dropping updates so the UI never freezes on a stale snapshot.
+ */
+export function createProgressEmitter(
+  onEmit: () => void,
+  intervalMs = PROGRESS_EMIT_INTERVAL_MS,
+): ProgressEmitter {
+  let lastEmitMs = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const emitNow = () => {
+    clearTimer();
+    if (disposed) return;
+    lastEmitMs = Date.now();
+    onEmit();
+  };
+
+  return {
+    emit(force = false) {
+      if (disposed) return;
+      if (force) {
+        emitNow();
+        return;
+      }
+      const now = Date.now();
+      const elapsed = now - lastEmitMs;
+      if (elapsed >= intervalMs && timer === null) {
+        emitNow();
+        return;
+      }
+      if (timer === null) {
+        timer = setTimeout(emitNow, Math.max(0, intervalMs - elapsed));
+      }
+    },
+    dispose() {
+      disposed = true;
+      clearTimer();
+    },
+  };
+}
 
 /**
  * Starts a parallel folder sync job writing files straight to the chosen local
@@ -725,10 +808,10 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
   const speedSamples: Array<{ t: number; bytes: number }> = [];
   let bytesSinceLastEmit = 0;
-  let lastEmitMs = 0;
   let lastCheckpointMs = Date.now();
   let filesSinceCheckpoint = 0;
   let checkpointInFlight = false;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   const pushLog = (level: SyncLogEntry["level"], message: string) => {
     const entry: SyncLogEntry = {
@@ -792,15 +875,55 @@ export function startFolderSync(options: RunFolderSyncOptions): {
     };
   };
 
-  const emit = (force = false, finishedAt: string | null = null) => {
+  const flushProgress = (finishedAt: string | null = null) => {
     const now = Date.now();
-    if (!force && now - lastEmitMs < 140) return;
-    lastEmitMs = now;
     if (bytesSinceLastEmit > 0) {
       speedSamples.push({ t: now, bytes: bytesSinceLastEmit });
       bytesSinceLastEmit = 0;
     }
     onProgress(snapshot(finishedAt));
+  };
+
+  const progressEmitter = createProgressEmitter(() => flushProgress(null), PROGRESS_EMIT_INTERVAL_MS);
+
+  const emit = (force = false, finishedAt: string | null = null) => {
+    if (finishedAt !== null) {
+      progressEmitter.dispose();
+      flushProgress(finishedAt);
+      return;
+    }
+    progressEmitter.emit(force);
+  };
+
+  const stopHeartbeat = () => {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
+
+  const startHeartbeat = () => {
+    if (heartbeatTimer !== null || isCancelled || isPaused || runStatus !== "running") return;
+    heartbeatTimer = setInterval(() => {
+      if (isCancelled || isPaused || runStatus !== "running") {
+        stopHeartbeat();
+        return;
+      }
+      emit(true);
+    }, PROGRESS_HEARTBEAT_MS);
+  };
+
+  const finalizeAndEmit = (finishedAt: string) => {
+    stopHeartbeat();
+    progressEmitter.dispose();
+    const now = Date.now();
+    if (bytesSinceLastEmit > 0) {
+      speedSamples.push({ t: now, bytes: bytesSinceLastEmit });
+      bytesSinceLastEmit = 0;
+    }
+    const finalSnap = snapshot(finishedAt);
+    onProgress(finalSnap);
+    return finalSnap;
   };
 
   let writeLock: Promise<void> = Promise.resolve();
@@ -885,6 +1008,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       if (runStatus !== "running") return;
       isPaused = true;
       runStatus = "paused";
+      stopHeartbeat();
       for (const w of workers) {
         if (w.status === "downloading" || w.status === "verifying") {
           w.status = "paused";
@@ -901,11 +1025,12 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       runStatus = "running";
       for (const w of workers) {
         if (w.status === "paused") {
-          w.status = "downloading";
+          w.status = w.relativePath ? "downloading" : "idle";
         }
       }
       pushLog("info", "Sync resumed.");
       wakePaused();
+      startHeartbeat();
       emit(true);
     },
     cancel: () => {
@@ -913,6 +1038,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
       isCancelled = true;
       isPaused = false;
       runStatus = "cancelled";
+      stopHeartbeat();
       abortController.abort();
       wakePaused();
       pushLog("info", "Sync cancelled by admin.");
@@ -922,6 +1048,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
 
   const done = (async (): Promise<SyncProgressSnapshot> => {
     const consumeTokens = createTokenBucketLimiter(getSpeedCapBps);
+    startHeartbeat();
 
     // Resolve the Lambda Prep base folder (where ICSE and ISC live) so
     // the `sync/` artifact folder sits directly alongside `ICSE` and `ISC`.
@@ -968,6 +1095,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           signal: abortController.signal,
           writeInventoryFile: true,
           artifactTimestamp: artifactStamp,
+          waitIfPaused,
           onProgress: (p) => {
             verifyProgress = p;
             emit();
@@ -995,6 +1123,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           "info",
           `Local MD5 check complete (${inventory.totalFiles} local files hashed -> ${SYNC_ARTIFACT_DIRNAME}/${buildDatedLocalMd5Filename(artifactStamp)}): ${diff.stats.unchangedCount} unchanged, ${diff.stats.replaceCount} changed, ${diff.stats.downloadCount} new, ${diff.stats.extraCount} extra.`,
         );
+        emit(true);
       }
 
       if (diff) {
@@ -1057,22 +1186,20 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         runStatus = "cancelled";
         runPhase = "done";
         verifyProgress = null;
+        stopHeartbeat();
         const fin = new Date().toISOString();
         await writeCurrentManifestAndLog(fin, true);
-        const snap = snapshot(fin);
-        onProgress(snap);
-        return snap;
+        return finalizeAndEmit(fin);
       }
       runStatus = "error";
       runPhase = "done";
       verifyProgress = null;
       runError = err instanceof Error ? err.message : String(err);
       pushLog("error", `Verification failed: ${runError}`);
+      stopHeartbeat();
       const fin = new Date().toISOString();
       await writeCurrentManifestAndLog(fin, true);
-      const snap = snapshot(fin);
-      onProgress(snap);
-      return snap;
+      return finalizeAndEmit(fin);
     }
 
     // Phase 2: Download missing files & replace only changed-MD5 files.
@@ -1267,6 +1394,7 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         worker.bytesDone = 0;
         worker.bytesTotal = null;
         worker.speedBps = 0;
+        emit(true);
       }
     };
 
@@ -1327,10 +1455,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
           `Sync finished: ${downloadedFiles} downloaded, ${replacedFiles} replaced, ${skippedFiles} unchanged, ${removedExtraFiles} extra removed, ${failedFiles} failed. Saved ${SYNC_MANIFEST_FILENAME}, ${LOCAL_MD5_FILENAME}, and ${SYNC_LOG_FILENAME} (plus ${artifactStamp} snapshots) in "${syncDirDisplayPath}".`,
         );
       }
+      stopHeartbeat();
       await writeCurrentManifestAndLog(finishedAt, true);
-      const finalSnap = snapshot(finishedAt);
-      onProgress(finalSnap);
-      return finalSnap;
+      return finalizeAndEmit(finishedAt);
     } catch (err) {
       runPhase = "done";
       const finishedAt = new Date().toISOString();
@@ -1341,10 +1468,9 @@ export function startFolderSync(options: RunFolderSyncOptions): {
         runError = err instanceof Error ? err.message : String(err);
         pushLog("error", `Sync stopped: ${runError}`);
       }
+      stopHeartbeat();
       await writeCurrentManifestAndLog(finishedAt, true);
-      const finalSnap = snapshot(finishedAt);
-      onProgress(finalSnap);
-      return finalSnap;
+      return finalizeAndEmit(finishedAt);
     }
   })();
 

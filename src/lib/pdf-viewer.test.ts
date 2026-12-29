@@ -12,11 +12,15 @@ import {
   eraseStrokeAtPoint,
   formatZoomPercent,
   getInkStorageKey,
+  hexToRgb,
   hitTestStroke,
   loadInkDocument,
   nextDoubleTapZoom,
   nextZoomLevel,
+  normalizeHexColor,
   normalizePointerPoint,
+  resolveInkFontCss,
+  rgbToHex,
   saveInkDocument,
   type InkStroke,
   PDF_DOUBLE_TAP_ZOOM,
@@ -235,6 +239,36 @@ describe("pdf-viewer ink helpers", () => {
 
       expect(saveInkDocument("txtfile", { 1: [note] })).toBe(true);
       expect(loadInkDocument("txtfile")).toEqual({ 1: [note] });
+    });
+  });
+
+  describe("RGB/hex color and font helpers", () => {
+    it("parses 3-digit and 6-digit hex strings and rejects invalid inputs", () => {
+      expect(hexToRgb("#fff")).toEqual({ r: 255, g: 255, b: 255 });
+      expect(hexToRgb("2563eb")).toEqual({ r: 37, g: 99, b: 235 });
+      expect(hexToRgb("#12")).toBeNull();
+      expect(hexToRgb("not-a-color")).toBeNull();
+    });
+
+    it("converts and clamps RGB channels to normalized #rrggbb hex", () => {
+      expect(rgbToHex(37, 99, 235)).toBe("#2563eb");
+      expect(rgbToHex(-10, 300, 12.6)).toBe("#00ff0d");
+      expect(normalizeHexColor("#ABC")).toBe("#aabbcc");
+      expect(normalizeHexColor("invalid", "#18181b")).toBe("#18181b");
+    });
+
+    it("resolves font CSS with weight 400 for Monday Feelings and 600 for others", () => {
+      const monday = resolveInkFontCss(18, "monday");
+      expect(monday).toContain("400 18px");
+      expect(monday).toContain("Monday Feelings");
+
+      const serif = resolveInkFontCss(20, "serif");
+      expect(serif).toContain("600 20px");
+      expect(serif).toContain("Georgia");
+
+      const fallback = resolveInkFontCss(16, undefined);
+      expect(fallback).toContain("600 16px");
+      expect(fallback).toContain("DM Sans");
     });
   });
 });

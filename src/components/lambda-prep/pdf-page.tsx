@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_CANVAS_PIXELS,
   PDF_A4_ASPECT,
   computeCappedRenderScale,
+  type InkFontId,
   type InkStroke,
   type InkStrokeStyle,
   type InkTool,
@@ -35,6 +36,7 @@ interface PdfPageProps {
   penWidth: number;
   highlighterWidth: number;
   inkStyle: InkStrokeStyle;
+  textFont?: InkFontId | undefined;
   strokes: readonly InkStroke[];
   /** Device-tuned DPR cap so low-end phones don't allocate huge bitmaps. */
   dprCap?: number | undefined;
@@ -94,6 +96,7 @@ export const PdfPage = memo(function PdfPage({
   penWidth,
   highlighterWidth,
   inkStyle,
+  textFont = "sans",
   strokes,
   dprCap = 1.75,
   maxCanvasPixels = DEFAULT_MAX_CANVAS_PIXELS,
@@ -504,6 +507,7 @@ export const PdfPage = memo(function PdfPage({
           penWidth={penWidth}
           highlighterWidth={highlighterWidth}
           inkStyle={inkStyle}
+          textFont={textFont}
           inverted={inverted}
           width={settledWidth}
           height={settledHeight}

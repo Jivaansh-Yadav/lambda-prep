@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { PdfPage } from "@/components/lambda-prep/pdf-page";
 import { PdfThumbnailSidebar } from "@/components/lambda-prep/pdf-thumbnail-sidebar";
+import { InkColorPicker, InkFontSelect } from "@/components/lambda-prep/ink-tool-controls";
 import { usePinchZoom } from "@/hooks/use-pinch-zoom";
 import { buildResourceDownloadUrl } from "@/lib/download-url";
 import {
@@ -52,6 +53,7 @@ import {
   clampPageNumber,
   formatZoomPercent,
   type InkDocumentMap,
+  type InkFontId,
   type InkStroke,
   type InkStrokeStyle,
   type InkTool,
@@ -294,6 +296,7 @@ export function PdfReader({
   const [inkTool, setInkTool] = useState<InkTool>("pen");
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]?.value ?? "#2563eb");
   const [inkStyle, setInkStyle] = useState<InkStrokeStyle>("relative");
+  const [textFont, setTextFont] = useState<InkFontId>("sans");
   const [widthPresetId, setWidthPresetId] = useState<"fine" | "medium" | "thick">("medium");
   const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
   const [undoStack, setUndoStack] = useState<InkHistoryEntry[]>([]);
@@ -1605,6 +1608,7 @@ export function PdfReader({
       penWidth={widthPreset.penWidth}
       highlighterWidth={widthPreset.highlighterWidth}
       inkStyle={inkStyle}
+      textFont={textFont}
       strokes={annotationsVisible ? (inkDoc[pageNum] ?? EMPTY_STROKES) : EMPTY_STROKES}
       dprCap={perf.dprCap}
       maxCanvasPixels={perf.maxCanvasPixels}
@@ -2170,26 +2174,20 @@ export function PdfReader({
 
             <span className="pdf-ink-divider" aria-hidden="true" />
 
-            <div className="pdf-ink-group" role="group" aria-label="Ink color">
-              {INK_COLORS.map((swatch) => {
-                const selected = inkColor.toLowerCase() === swatch.value.toLowerCase();
-                return (
-                  <button
-                    key={swatch.id}
-                    type="button"
-                    className={`pdf-ink-swatch${selected ? " is-selected" : ""}`}
-                    style={{ backgroundColor: swatch.value }}
-                    onClick={() => {
-                      setInkColor(swatch.value);
-                      if (inkTool === "eraser") setInkTool("pen");
-                    }}
-                    aria-label={swatch.label}
-                    aria-pressed={selected}
-                    title={swatch.label}
-                  />
-                );
-              })}
-            </div>
+            <InkColorPicker
+              color={inkColor}
+              onChange={(hex) => {
+                setInkColor(hex);
+                if (inkTool === "eraser") setInkTool("pen");
+              }}
+            />
+
+            {inkTool === "text" && (
+              <>
+                <span className="pdf-ink-divider" aria-hidden="true" />
+                <InkFontSelect value={textFont} onChange={setTextFont} />
+              </>
+            )}
 
             <span className="pdf-ink-divider" aria-hidden="true" />
 
@@ -2212,19 +2210,21 @@ export function PdfReader({
                   />
                 </button>
               ))}
-              <button
-                type="button"
-                className={`pdf-ink-btn${inkStyle === "relative" ? " is-active" : ""}`}
-                onClick={() =>
-                  setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))
-                }
-                aria-pressed={inkStyle === "relative"}
-                title="Stroke-relative ink (Excalidraw-style tapered pen)"
-                data-testid="pdf-ink-relative-toggle"
-              >
-                <Feather size={14} />
-                <span>Taper</span>
-              </button>
+              {inkTool !== "text" && (
+                <button
+                  type="button"
+                  className={`pdf-ink-btn${inkStyle === "relative" ? " is-active" : ""}`}
+                  onClick={() =>
+                    setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))
+                  }
+                  aria-pressed={inkStyle === "relative"}
+                  title="Stroke-relative ink (Excalidraw-style tapered pen)"
+                  data-testid="pdf-ink-relative-toggle"
+                >
+                  <Feather size={14} />
+                  <span>Taper</span>
+                </button>
+              )}
             </div>
 
             <span className="pdf-ink-divider" aria-hidden="true" />

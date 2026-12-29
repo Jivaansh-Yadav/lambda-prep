@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, Mail, MessageSquareText, Share2, X } from 'lucide-react';
+import { Check, Copy, FileText, Mail, MessageSquareText, Share2, X } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { DiscordIcon, RedditIcon, TelegramIcon, WhatsAppIcon } from '@/components/lambda-prep/brand-icons';
 import { ShareQr } from '@/components/lambda-prep/share-qr';
@@ -17,24 +17,22 @@ interface ShareWidgetProps {
   url: string;
   /** Resource name, used in pre-filled message templates and the email subject. */
   title: string;
+  /** Optional class/section subtitle (e.g. "ICSE Class 10 · Physics"). */
+  classLabel?: string | undefined;
   /** Icon-only trigger matching the surrounding CTA row (e.g. the PDF
    * viewer's fullscreen/open-in-Drive/download toolbar) instead of the
    * default labeled button. */
   compact?: boolean;
   /** Fired once per completed share action (link copied, a share target
    * opened, or the native share sheet accepted) — not on cancelled/failed
-   * attempts. Used by the Resource Watch pane to track a per-file share
-   * counter; omitted entirely where there's no resource to attribute the
-   * share to. */
+   * attempts. */
   onShare?: () => void;
   /** Optional callback fired when the share dialog opens or closes. */
   onOpenChange?: ((open: boolean) => void) | undefined;
 }
 
-/** Transient "Copied!" / "Link copied — paste it into Discord" hint shown
- * next to the trigger button after a share action, auto-clearing after a
- * few seconds so a later click isn't mistaken for a stale state. */
-function useTransientHint(timeoutMs = 2500) {
+/** Transient status hint shown inside the share dialog after a copy/share action. */
+function useTransientHint(timeoutMs = 2600) {
   const [hint, setHint] = useState<{ message: string; ok: boolean } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
@@ -70,29 +68,16 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** Share popup: opens from a CTA-row trigger, shows a copiable link and a
- * row of share targets (WhatsApp, Email, Message/SMS, Discord, Telegram,
- * Reddit), plus a "More" button that hands off to the device's native share
- * sheet when available. Every target gets the same pre-generated template
- * text so the resource is identifiable wherever it lands. */
-/** One share destination. Either it is a URL we can link to directly
- * (`href`), or it needs code to run (copying the message for Discord). */
 type ShareTarget = {
   key: string;
   label: string;
   icon: ReactNode;
   className: string;
   href?: string;
-  /** Open in a new tab — true for http(s) targets, false for mailto:/sms:,
-   * which must be handled by the OS rather than by a blank tab. */
   external?: boolean;
   onClick?: () => void;
 };
 
-/** Renders a share destination as a link when it has somewhere to go, and as
- * a button when it needs a handler. Links are preferred: `window.open` trips
- * popup blockers for mailto:/sms:, and a real anchor also gives keyboard and
- * middle-click users the behaviour they expect. */
 function ShareTile({ target, onShare, children }: { target: ShareTarget; onShare: (() => void) | undefined; children: ReactNode }) {
   if (target.href) {
     return (
@@ -113,9 +98,28 @@ function ShareTile({ target, onShare, children }: { target: ShareTarget; onShare
   );
 }
 
-export function ShareWidget({ url, title, compact = false, onShare, onOpenChange }: ShareWidgetProps) {
+export function ShareWidget({
+  url,
+  title,
+  classLabel,
+  compact = false,
+  onShare,
+  onOpenChange,
+}: ShareWidgetProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [msgCopied, setMsgCopied] = useState(false);
+  const linkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const msgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (linkTimerRef.current) clearTimeout(linkTimerRef.current);
+      if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    };
+  }, []);
+
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     onOpenChange?.(next);
@@ -127,19 +131,37 @@ export function ShareWidget({ url, title, compact = false, onShare, onOpenChange
     setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
   }, []);
 
-  const message = t('share.messageTemplate').replace('{name}', title).replace('{url}', url);
+  const cleanClass = classLabel?.trim();
+  const classSuffix = cleanClass ? ` (${cleanClass})` : '';
+  const message = t('share.messageTemplate')
+    .replace('{name}', title)
+    .replace('{classSuffix}', classSuffix)
+    .replace('{url}', url);
   const emailSubject = t('share.emailSubject').replace('{name}', title);
 
-  const handleCopy = async () => {
+  const handleCopyLink = async () => {
     const ok = await copyToClipboard(url);
     show(ok ? t('share.copied') : t('share.copyFailed'), ok);
-    if (ok) onShare?.();
+    if (ok) {
+      setLinkCopied(true);
+      if (linkTimerRef.current) clearTimeout(linkTimerRef.current);
+      linkTimerRef.current = setTimeout(() => setLinkCopied(false), 1800);
+      onShare?.();
+    }
+  };
+
+  const handleCopyMessage = async () => {
+    const ok = await copyToClipboard(message);
+    show(ok ? t('share.messageCopied') : t('share.copyFailed'), ok);
+    if (ok) {
+      setMsgCopied(true);
+      if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+      msgTimerRef.current = setTimeout(() => setMsgCopied(false), 1800);
+      onShare?.();
+    }
   };
 
   const handleDiscord = async () => {
-    // Discord has no public web share-intent URL — the established pattern
-    // is copying the link (with message) so the viewer pastes it into a
-    // channel or DM themselves.
     const ok = await copyToClipboard(message);
     show(ok ? t('share.discordHint') : t('share.copyFailed'), ok);
     if (ok) onShare?.();
@@ -151,19 +173,15 @@ export function ShareWidget({ url, title, compact = false, onShare, onOpenChange
       await navigator.share({ title, text: message, url });
       onShare?.();
     } catch {
-      // User cancelled the share sheet or it's unsupported for this
-      // payload — no error state needed, the popup just stays open.
+      // User cancelled or unsupported — stay open quietly.
     }
   };
 
-  // WhatsApp and Discord are the two targets the Lambda Prep community
-  // actually lives on, so they get their own full-width, brand-gradient
-  // tiles (with the app name) above the regular grid of smaller targets.
   const heroTargets: ShareTarget[] = [
     {
       key: 'whatsapp',
       label: t('share.whatsapp'),
-      icon: <WhatsAppIcon width={30} height={30} />,
+      icon: <WhatsAppIcon width={26} height={26} />,
       href: `https://wa.me/?text=${encodeURIComponent(message)}`,
       external: true,
       className: 'share-hero-btn share-hero-whatsapp',
@@ -171,7 +189,7 @@ export function ShareWidget({ url, title, compact = false, onShare, onOpenChange
     {
       key: 'discord',
       label: t('share.discord'),
-      icon: <DiscordIcon width={30} height={30} />,
+      icon: <DiscordIcon width={26} height={26} />,
       onClick: handleDiscord,
       className: 'share-hero-btn share-hero-discord',
     },
@@ -181,33 +199,30 @@ export function ShareWidget({ url, title, compact = false, onShare, onOpenChange
     {
       key: 'telegram',
       label: t('share.telegram'),
-      icon: <TelegramIcon width={26} height={26} />,
-      href: `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`,
+      icon: <TelegramIcon width={24} height={24} />,
+      href: `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(message)}`,
       external: true,
       className: 'share-target-btn share-target-telegram',
     },
     {
       key: 'reddit',
       label: t('share.reddit'),
-      icon: <RedditIcon width={26} height={26} />,
-      href: `https://www.reddit.com/submit?url=${encodeURIComponent(url)}&title=${encodeURIComponent(title)}`,
+      icon: <RedditIcon width={24} height={24} />,
+      href: `https://www.reddit.com/submit?url=${encodeURIComponent(url)}&title=${encodeURIComponent(`${title}${classSuffix} — Lambda Prep`)}`,
       external: true,
       className: 'share-target-btn share-target-reddit',
     },
     {
       key: 'email',
       label: t('share.email'),
-      icon: <Mail size={24} strokeWidth={2} />,
-      // mailto:/sms: hand off to the OS handler. These must be real links:
-      // window.open() on a non-http scheme is treated as a popup and silently
-      // dropped by most mobile browsers (GH #10).
+      icon: <Mail size={22} strokeWidth={2} />,
       href: `mailto:?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(message)}`,
       className: 'share-target-btn share-target-email',
     },
     {
       key: 'message',
       label: t('share.message'),
-      icon: <MessageSquareText size={24} strokeWidth={2} />,
+      icon: <MessageSquareText size={22} strokeWidth={2} />,
       href: `sms:?body=${encodeURIComponent(message)}`,
       className: 'share-target-btn share-target-message',
     },
@@ -233,57 +248,113 @@ export function ShareWidget({ url, title, compact = false, onShare, onOpenChange
           className="share-dialog"
           describedBy="share-dialog-description"
         >
-            <ModalClose asChild>
-              <button type="button" className="share-dialog-close" aria-label={t('nav.close')}><X size={18} /></button>
-            </ModalClose>
-            <ModalTitle>{t('share.title')}</ModalTitle>
-            <ModalDescription id="share-dialog-description" className="share-dialog-description">{t('share.description')}</ModalDescription>
+          <ModalClose asChild>
+            <button type="button" className="share-dialog-close" aria-label={t('nav.close')}>
+              <X size={18} />
+            </button>
+          </ModalClose>
 
-            <div className="share-link-card">
-              <ShareQr url={url} title={title} />
+          <div className="share-dialog-grid">
+            {/* Left column: promotional pitch, QR scan code, direct link */}
+            <div className="share-col-left">
+              <div className="share-col-intro">
+                <ModalTitle>{t('share.title')}</ModalTitle>
+                <ModalDescription id="share-dialog-description" className="share-dialog-description">
+                  {t('share.description')}
+                </ModalDescription>
+              </div>
 
-              <div className="share-link-row">
-                <input
-                  className="share-link-input"
-                  type="text"
-                  readOnly
-                  value={url}
-                  aria-label={t('share.copyLink')}
-                  onFocus={e => e.currentTarget.select()}
-                />
-                <button type="button" className="share-copy-btn" onClick={handleCopy}>
-                  <Copy size={15} /> {t('share.copyLink')}
-                </button>
+              <div className="share-link-card">
+                <ShareQr url={url} title={title} />
+
+                <div className="share-link-row">
+                  <input
+                    className="share-link-input"
+                    type="text"
+                    readOnly
+                    value={url}
+                    aria-label={t('share.copyLink')}
+                    onFocus={e => e.currentTarget.select()}
+                  />
+                  <button type="button" className="share-copy-btn" onClick={handleCopyLink}>
+                    {linkCopied ? <Check size={15} /> : <Copy size={15} />}
+                    {linkCopied ? t('share.copied') : t('share.copyLink')}
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="share-hero-row">
-              {heroTargets.map(target => (
-                <ShareTile key={target.key} target={target} onShare={onShare}>
-                  <span className="share-hero-icon">{target.icon}</span>
-                  <span className="share-hero-label-target">{target.label}</span>
-                </ShareTile>
-              ))}
-            </div>
+            {/* Right column: file summary, promotional message body, share options */}
+            <div className="share-col-right">
+              <div className="share-file-card">
+                <span className="share-file-icon" aria-hidden="true">
+                  <FileText size={18} />
+                </span>
+                <div className="share-file-meta">
+                  <span className="share-section-label">{t('share.filenameLabel')}</span>
+                  <p className="share-file-name" title={title}>{title}</p>
+                  {cleanClass && <p className="share-file-class">{cleanClass}</p>}
+                </div>
+              </div>
 
-            <div className="share-targets-grid">
-              {targets.map(target => (
-                <ShareTile key={target.key} target={target} onShare={onShare}>
-                  <span className="share-target-icon">{target.icon}</span>
-                  <span className="share-target-label">{target.label}</span>
-                </ShareTile>
-              ))}
-              {canNativeShare && (
-                <button type="button" className="share-target-btn share-target-more" onClick={handleNativeShare}>
-                  <span className="share-target-icon"><Share2 size={24} strokeWidth={2} /></span>
-                  <span className="share-target-label">{t('share.more')}</span>
-                </button>
-              )}
-            </div>
+              <div className="share-message-card">
+                <div className="share-message-head">
+                  <span className="share-section-label">{t('share.messagePreviewLabel')}</span>
+                  <button
+                    type="button"
+                    className="share-msg-copy-btn"
+                    onClick={handleCopyMessage}
+                    data-testid="share-copy-message-btn"
+                  >
+                    {msgCopied ? <Check size={13} /> : <Copy size={13} />}
+                    {msgCopied ? t('share.messageCopied') : t('share.copyMessage')}
+                  </button>
+                </div>
+                <textarea
+                  className="share-message-preview"
+                  readOnly
+                  rows={5}
+                  value={message}
+                  aria-label={t('share.messagePreviewLabel')}
+                  onFocus={e => e.currentTarget.select()}
+                />
+              </div>
 
-            <span className="share-hint" role="status" aria-live="polite">
-              {hint && <>{hint.ok ? <Check size={13} /> : null} {hint.message}</>}
-            </span>
+              <div className="share-options-group">
+                <span className="share-section-label">{t('share.quickShare')}</span>
+                <div className="share-hero-row">
+                  {heroTargets.map(target => (
+                    <ShareTile key={target.key} target={target} onShare={onShare}>
+                      <span className="share-hero-icon">{target.icon}</span>
+                      <span className="share-hero-label-target">{target.label}</span>
+                    </ShareTile>
+                  ))}
+                </div>
+              </div>
+
+              <div className="share-options-group">
+                <span className="share-section-label">{t('share.shareVia')}</span>
+                <div className="share-targets-grid">
+                  {targets.map(target => (
+                    <ShareTile key={target.key} target={target} onShare={onShare}>
+                      <span className="share-target-icon">{target.icon}</span>
+                      <span className="share-target-label">{target.label}</span>
+                    </ShareTile>
+                  ))}
+                  {canNativeShare && (
+                    <button type="button" className="share-target-btn share-target-more" onClick={handleNativeShare}>
+                      <span className="share-target-icon"><Share2 size={22} strokeWidth={2} /></span>
+                      <span className="share-target-label">{t('share.more')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <span className="share-hint" role="status" aria-live="polite">
+                {hint && <>{hint.ok ? <Check size={13} /> : null} {hint.message}</>}
+              </span>
+            </div>
+          </div>
         </ModalSurface>
       </ModalRoot>
     </div>

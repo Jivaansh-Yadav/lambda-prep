@@ -1,4 +1,4 @@
-import { ADMIN_SESSION_COOKIE, verifyAdminSessionToken } from "./admin-token";
+import { ADMIN_SESSION_COOKIE, isAllowedAdminOrigin, verifyAdminSessionToken } from "./admin-token";
 import { getEnvVar } from "./db";
 import {
   getDriveFileMetadataReadOnly,
@@ -36,7 +36,21 @@ export async function handleAdminSyncDownload(request: Request): Promise<Respons
     });
   }
 
-  const secret = getEnvVar("ADMIN_SESSION_SECRET") || getEnvVar("ADMIN_PASSCODE");
+  if (
+    !isAllowedAdminOrigin(
+      request.headers.get("origin"),
+      request.headers.get("host"),
+      request.headers.get("x-forwarded-host"),
+    )
+  ) {
+    return new Response("Forbidden origin", {
+      status: 403,
+      headers: { "cache-control": "no-store" },
+    });
+  }
+
+  const secret =
+    getEnvVar("ADMIN_SESSION_SECRET")?.trim() || getEnvVar("ADMIN_PASSCODE")?.trim() || "";
   const cookieToken = parseCookieHeader(request.headers.get("cookie"), ADMIN_SESSION_COOKIE);
   if (!secret || !(await verifyAdminSessionToken(cookieToken, secret))) {
     return new Response("Unauthorized", {

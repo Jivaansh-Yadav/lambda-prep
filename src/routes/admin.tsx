@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -15,13 +15,16 @@ import {
 import {
   Activity,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleDashed,
   Clock,
+  Copy,
   Eye,
   EyeOff,
   ExternalLink,
@@ -142,6 +145,7 @@ import {
   AdminPanel,
   type AdminTone,
   ExportCsvButton,
+  Md5CopyCell,
   ResourceDeltaBadge,
   downloadCsv,
 } from '@/components/lambda-prep/admin-analytics/admin-ui';
@@ -1233,6 +1237,7 @@ function AdminPage() {
         }}
         onRefresh={refreshAll}
         onJumpToFolder={(folder) => setInitialManageTab(folder)}
+        onLock={handleLock}
         onOpenSearch={(q) => {
           const searchEl = document.querySelector<HTMLInputElement>('[data-admin-search="true"]:not([disabled])');
           if (searchEl) {
@@ -2760,10 +2765,37 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
   const [folderCreating, setFolderCreating] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
 
-  // Client-side filter over the current folder's entries. Purely a view
-  // convenience — it never re-queries Drive.
+  // Client-side filter, kind filter, sort, drag-drop upload & quick notices.
   const [filter, setFilter] = useState('');
+  const [kindFilter, setKindFilter] = useState<'all' | 'folders' | 'pdf' | 'other'>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'size' | 'modified'>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [dragActive, setDragActive] = useState(false);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const dragCounterRef = useRef(0);
 
+  function showActionNotice(msg: string) {
+    setActionNotice(msg);
+    setTimeout(() => setActionNotice((cur) => (cur === msg ? null : cur)), 3200);
+  }
+
+  function handleSortToggle(col: 'name' | 'size' | 'modified') {
+    if (sortBy === col) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'name' ? 'asc' : 'desc');
+    }
+  }
+
+  function handleCopyDriveLink(f: DriveFileEntry) {
+    if (!f.webViewLink) return;
+    void navigator.clipboard?.writeText(f.webViewLink).then(() => {
+      setCopiedLinkId(f.id);
+      setTimeout(() => setCopiedLinkId((cur) => (cur === f.id ? null : cur)), 1600);
+    });
+  }
 
   // Folder drill-down shows ghost rows until its listing arrives, so the
   // parent folder's rows are never re-rendered under the child breadcrumb.
@@ -2814,10 +2846,8 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
     void load(next.length ? next[next.length - 1]!.id : undefined, { ghost: true });
   }
 
-  async function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = ''; // allow re-selecting the same file names later
-    if (!files.length) return;
+  async function uploadFiles(files: File[]) {
+    if (!files.length || uploading) return;
 
     setUploading(true);
     setUploadError(null);
@@ -2840,7 +2870,16 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
     setUploadProgress(null);
     setUploading(false);
     if (firstFailure) setUploadError(firstFailure);
-    if (uploaded > 0) void load(currentFolderId);
+    if (uploaded > 0) {
+      showActionNotice(`Uploaded ${uploaded} file${uploaded === 1 ? '' : 's'} to ${currentFolderName}.`);
+      void load(currentFolderId);
+    }
+  }
+
+  async function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ''; // allow re-selecting the same file names later
+    await uploadFiles(files);
   }
 
   function openNewFolder() {
@@ -2862,6 +2901,7 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
       if (res.ok) {
         setFolderModalOpen(false);
         setFilter('');
+        showActionNotice(`Created folder “${name}”.`);
         void load(currentFolderId);
       } else {
         setFolderError(res.reason);
@@ -2891,6 +2931,7 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
       const res = await renameResource({ data: { fileId, newName } });
       if (res.ok) {
         setRenamingId(null);
+        showActionNotice(`Renamed to “${newName}”.`);
         void load(currentFolderId);
       } else {
         setRenameError(res.reason);
@@ -2907,9 +2948,11 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
     setDeleting(true);
     setDeleteError(null);
     try {
+      const deletedName = deleteTarget.name;
       const res = await deleteResource({ data: { fileId: deleteTarget.id } });
       if (res.ok) {
         setDeleteTarget(null);
+        showActionNotice(`Moved “${deletedName}” to Drive trash.`);
         void load(currentFolderId);
       } else {
         setDeleteError(res.reason);
@@ -2928,8 +2971,46 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
       : state.rootFolderUrl
     : null;
   const query = filter.trim().toLowerCase();
-  const visibleFiles =
-    state?.configured ? (query ? state.files.filter((f) => f.name.toLowerCase().includes(query)) : state.files) : [];
+  const folderStats = useMemo(() => {
+    if (!state?.configured) return { folders: 0, files: 0, totalBytes: 0 };
+    let folders = 0;
+    let files = 0;
+    let totalBytes = 0;
+    for (const f of state.files) {
+      if (isDriveFolder(f)) folders += 1;
+      else {
+        files += 1;
+        totalBytes += Number(f.size ?? 0) || 0;
+      }
+    }
+    return { folders, files, totalBytes };
+  }, [state]);
+
+  const visibleFiles = useMemo(() => {
+    if (!state?.configured) return [];
+    const filtered = state.files.filter((f) => {
+      if (query && !f.name.toLowerCase().includes(query)) return false;
+      const folder = isDriveFolder(f);
+      if (kindFilter === 'folders') return folder;
+      if (kindFilter === 'pdf') return !folder && f.name.toLowerCase().endsWith('.pdf');
+      if (kindFilter === 'other') return !folder && !f.name.toLowerCase().endsWith('.pdf');
+      return true;
+    });
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const aFolder = isDriveFolder(a);
+      const bFolder = isDriveFolder(b);
+      if (aFolder !== bFolder) return aFolder ? -1 : 1;
+      if (sortBy === 'size') {
+        return ((Number(a.size ?? 0) || 0) - (Number(b.size ?? 0) || 0)) * dir;
+      }
+      if (sortBy === 'modified') {
+        return ((a.modifiedTime ?? '').localeCompare(b.modifiedTime ?? '')) * dir;
+      }
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+  }, [state, query, kindFilter, sortBy, sortDir]);
+
   const uploadLabel = uploading
     ? uploadProgress && uploadProgress.total > 1
       ? `Uploading ${Math.min(uploadProgress.done + 1, uploadProgress.total)}/${uploadProgress.total}…`
@@ -3027,7 +3108,47 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
         />
       </div>
 
-      <div className={manageTab === 'drive' ? 'block' : 'hidden'} role="tabpanel" aria-label="Drive folder resources">
+      <div
+        className={manageTab === 'drive' ? 'block' : 'hidden'}
+        role="tabpanel"
+        aria-label="Drive folder resources"
+        onDragEnter={(e) => {
+          if (!state?.configured || !e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          dragCounterRef.current += 1;
+          setDragActive(true);
+        }}
+        onDragOver={(e) => {
+          if (!state?.configured || !e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+        }}
+        onDragLeave={() => {
+          dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+          if (dragCounterRef.current === 0) setDragActive(false);
+        }}
+        onDrop={(e) => {
+          if (!state?.configured) return;
+          e.preventDefault();
+          dragCounterRef.current = 0;
+          setDragActive(false);
+          const files = Array.from(e.dataTransfer.files ?? []);
+          if (files.length > 0) void uploadFiles(files);
+        }}
+      >
+        {dragActive && (
+          <div className="mb-4 flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-primary/8 px-4 py-5 text-sm font-medium text-primary">
+            <UploadCloud size={18} />
+            Drop files to upload into {currentFolderName}
+          </div>
+        )}
+
+        {actionNotice && (
+          <div className="mb-4 flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-800 dark:text-emerald-200">
+            <CheckCircle2 size={15} />
+            {actionNotice}
+          </div>
+        )}
+
         {uploadError && (
           <div className="mb-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
             {uploadError}
@@ -3062,7 +3183,8 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
                   {state.files.length > 0 && (
                     <>
                       {' '}
-                      · {state.files.length} item{state.files.length === 1 ? '' : 's'}
+                      · {folderStats.folders} folder{folderStats.folders === 1 ? '' : 's'} · {folderStats.files} file{folderStats.files === 1 ? '' : 's'}
+                      {folderStats.totalBytes > 0 && ` · ${formatBytes(folderStats.totalBytes)}`}
                     </>
                   )}
                 </p>
@@ -3148,45 +3270,115 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
             </div>
 
             {path.length > 0 && (
-              <nav className="content-breadcrumb manage-resources-breadcrumb" aria-label="Breadcrumb">
-                <button type="button" onClick={() => goToCrumb(-1)} className={path.length === 0 ? 'crumb-current' : ''}>
-                  Root
-                </button>
-                {path.map((crumb, i) => (
-                  <span key={crumb.id} style={{ display: 'contents' }}>
-                    <ChevronRight size={14} />
-                    <button
-                      type="button"
-                      onClick={() => goToCrumb(i)}
-                      className={i === path.length - 1 ? 'crumb-current' : ''}
-                    >
-                      {crumb.name}
-                    </button>
-                  </span>
-                ))}
-              </nav>
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 rounded-lg px-2 text-xs"
+                  onClick={() => goToCrumb(path.length - 2)}
+                  title="Go up one folder"
+                >
+                  <ArrowLeft size={12} />
+                  Up
+                </Button>
+                <nav className="content-breadcrumb manage-resources-breadcrumb mb-0" aria-label="Breadcrumb">
+                  <button type="button" onClick={() => goToCrumb(-1)} className={path.length === 0 ? 'crumb-current' : ''}>
+                    Root
+                  </button>
+                  {path.map((crumb, i) => (
+                    <span key={crumb.id} style={{ display: 'contents' }}>
+                      <ChevronRight size={14} />
+                      <button
+                        type="button"
+                        onClick={() => goToCrumb(i)}
+                        className={i === path.length - 1 ? 'crumb-current' : ''}
+                      >
+                        {crumb.name}
+                      </button>
+                    </span>
+                  ))}
+                </nav>
+              </div>
             )}
 
             {state.files.length > 0 && (
-              <div className="manage-resources-filter">
-                <Search size={14} className="manage-resources-filter-icon" />
-                <input
-                  type="text"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  placeholder="Filter this folder by name"
-                  aria-label="Filter files in this folder"
-                />
-                {filter && (
-                  <button
-                    type="button"
-                    className="manage-resources-filter-clear"
-                    onClick={() => setFilter('')}
-                    aria-label="Clear filter"
-                  >
-                    <X size={13} />
-                  </button>
-                )}
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <div className="manage-resources-filter mb-0 min-w-[200px] flex-1">
+                  <Search size={14} className="manage-resources-filter-icon" />
+                  <input
+                    type="text"
+                    data-admin-search="true"
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder="Filter this folder by name (/)"
+                    aria-label="Filter files in this folder"
+                  />
+                  {filter && (
+                    <button
+                      type="button"
+                      className="manage-resources-filter-clear"
+                      onClick={() => setFilter('')}
+                      aria-label="Clear filter"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by type">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['folders', 'Folders'],
+                      ['pdf', 'PDFs'],
+                      ['other', 'Other'],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setKindFilter(k)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        kindFilter === k
+                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1" role="group" aria-label="Sort Drive items">
+                  {(
+                    [
+                      ['name', 'Name'],
+                      ['size', 'Size'],
+                      ['modified', 'Date'],
+                    ] as const
+                  ).map(([col, lbl]) => {
+                    const active = sortBy === col;
+                    return (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => handleSortToggle(col)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? 'border-primary/40 bg-primary/10 text-primary'
+                            : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                        }`}
+                        title={`Sort by ${lbl}`}
+                      >
+                        {lbl}
+                        {active ? (
+                          sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />
+                        ) : (
+                          <ArrowUpDown size={11} className="opacity-50" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -3209,6 +3401,10 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
                         style={{ width: `${[62, 44, 71, 38, 55, 48][i]}%` }}
                       />
                     </span>
+                    <span
+                      className="manage-resources-ghost manage-resources-row-meta"
+                      style={{ width: 88, marginLeft: 'auto' }}
+                    />
                     <span
                       className="manage-resources-ghost manage-resources-row-meta"
                       style={{ width: 52, marginLeft: 'auto' }}
@@ -3264,10 +3460,17 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
 
                       {!isRenaming && (
                         <>
-                          <span className="content-row-meta manage-resources-row-meta">
+                          <span className="manage-resources-row-meta flex justify-end">
+                            {folder ? (
+                              <span className="font-mono text-xs text-muted-foreground/60">—</span>
+                            ) : (
+                              <Md5CopyCell md5={f.md5Checksum} />
+                            )}
+                          </span>
+                          <span className="content-row-meta manage-resources-row-meta font-mono tabular-nums">
                             {folder ? '—' : formatBytes(f.size)}
                           </span>
-                          <span className="content-row-meta manage-resources-row-meta">
+                          <span className="content-row-meta manage-resources-row-meta tabular-nums">
                             {f.modifiedTime ? formatDayLabel(f.modifiedTime) : '—'}
                           </span>
                         </>
@@ -3315,6 +3518,21 @@ function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 
                             >
                               <Trash2 size={15} />
                             </button>
+                            {!folder && f.webViewLink && (
+                              <button
+                                type="button"
+                                className="manage-resources-icon-btn"
+                                onClick={() => handleCopyDriveLink(f)}
+                                aria-label={`Copy Drive link for ${f.name}`}
+                                title={copiedLinkId === f.id ? 'Copied Drive link' : 'Copy Drive link'}
+                              >
+                                {copiedLinkId === f.id ? (
+                                  <Check size={15} className="text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Copy size={15} />
+                                )}
+                              </button>
+                            )}
                             {!folder && f.webViewLink && (
                               <a
                                 href={f.webViewLink}
@@ -4039,36 +4257,36 @@ function StatsModal({
     if (tab === 'ratings') {
       downloadCsv(
         'resource-ratings',
-        ['File', 'Class', 'Average', 'Ratings', 'Last rated', 'Drive URL'],
-        ratingRows.map((r) => [r.fileName, r.classLabel, r.average.toFixed(2), r.count, r.lastRatedAt, r.driveUrl]),
+        ['File', 'Class', 'MD5', 'Average', 'Ratings', 'Last rated', 'Drive URL'],
+        ratingRows.map((r) => [r.fileName, r.classLabel, r.md5Checksum ?? '', r.average.toFixed(2), r.count, r.lastRatedAt, r.driveUrl]),
         { rangeLabel },
       );
     } else if (tab === 'comments') {
       downloadCsv(
         'resource-comments',
-        ['File', 'Class', 'Comment', 'Submitted', 'Drive URL'],
-        commentRows.map((c) => [c.fileName, c.classLabel, c.body, c.createdAt, c.driveUrl]),
+        ['File', 'Class', 'MD5', 'Comment', 'Submitted', 'Drive URL'],
+        commentRows.map((c) => [c.fileName, c.classLabel, c.md5Checksum ?? '', c.body, c.createdAt, c.driveUrl]),
         { rangeLabel },
       );
     } else if (tab === 'views') {
       downloadCsv(
         'resource-views',
-        ['File', 'Class', 'Views', 'All time', 'Last viewed', 'Drive URL'],
-        viewRows.map((v) => [v.fileName, v.classLabel, v.viewCount, v.allTimeViewCount, v.lastViewedAt ?? v.lastViewedOn, v.driveUrl]),
+        ['File', 'Class', 'MD5', 'Views', 'All time', 'Last viewed', 'Drive URL'],
+        viewRows.map((v) => [v.fileName, v.classLabel, v.md5Checksum ?? '', v.viewCount, v.allTimeViewCount, v.lastViewedAt ?? v.lastViewedOn, v.driveUrl]),
         { rangeLabel },
       );
     } else if (tab === 'time') {
       downloadCsv(
         'resource-reading-time',
-        ['File', 'Class', 'Total time', 'Total ms', 'Sessions', 'Avg / session', 'Last active', 'Drive URL'],
-        timeRows.map((t) => [t.fileName, t.classLabel, formatDurationMs(t.activeMs), t.activeMs, t.sessions, formatDurationMs(t.avgActiveMs), t.lastActiveAt ?? t.lastActiveOn, t.driveUrl]),
+        ['File', 'Class', 'MD5', 'Total time', 'Total ms', 'Sessions', 'Avg / session', 'Last active', 'Drive URL'],
+        timeRows.map((t) => [t.fileName, t.classLabel, t.md5Checksum ?? '', formatDurationMs(t.activeMs), t.activeMs, t.sessions, formatDurationMs(t.avgActiveMs), t.lastActiveAt ?? t.lastActiveOn, t.driveUrl]),
         { rangeLabel },
       );
     } else {
       downloadCsv(
         'resource-shares',
-        ['File', 'Class', 'Shares (all time)', 'Last shared', 'Drive URL'],
-        shareRows.map((s) => [s.fileName, s.classLabel, s.shareCount, s.lastSharedAt, s.driveUrl]),
+        ['File', 'Class', 'MD5', 'Shares (all time)', 'Last shared', 'Drive URL'],
+        shareRows.map((s) => [s.fileName, s.classLabel, s.md5Checksum ?? '', s.shareCount, s.lastSharedAt, s.driveUrl]),
         { rangeLabel: 'all time' },
       );
     }
@@ -4145,37 +4363,37 @@ function StatsModal({
                 {q ? `No ratings match “${search.trim()}”.` : `No ratings in the ${rangeLabel}.`}
               </p>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-border/80">
+              <div className="overflow-x-auto rounded-2xl border border-border/80">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={ratingSort} onSort={sortRatings} />
-                      <TableHead>Drive link</TableHead>
-                      <SortableHead label="Average" column="average" sort={ratingSort} onSort={sortRatings} />
-                      <SortableHead label="Ratings" column="count" sort={ratingSort} onSort={sortRatings} />
-                      <SortableHead label="Last rated" column="last" sort={ratingSort} onSort={sortRatings} />
+                      <TableHead>MD5</TableHead>
+                      <TableHead>Link</TableHead>
+                      <SortableHead label="Average" column="average" sort={ratingSort} onSort={sortRatings} className="text-right" />
+                      <SortableHead label="Ratings" column="count" sort={ratingSort} onSort={sortRatings} className="text-right" />
+                      <SortableHead label="Last rated" column="last" sort={ratingSort} onSort={sortRatings} className="text-right" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {ratingRows.map((r) => (
-                      <Fragment key={r.fileId}>
-                        <TableRow className="border-b-0 hover:bg-amber-500/[0.04]">
-                          <TableCell className="max-w-xs truncate font-medium" title={r.fileName}>{r.fileName}</TableCell>
-                          <TableCell>
-                            <a href={r.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                              Open <ExternalLink size={12} />
-                            </a>
-                          </TableCell>
-                          <TableCell className="font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                            {r.average.toFixed(1)} / 5
-                          </TableCell>
-                          <TableCell className="font-mono tabular-nums">{r.count}</TableCell>
-                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(r.lastRatedAt)}</TableCell>
-                        </TableRow>
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={5} className="pt-0 pb-2.5 text-xs text-muted-foreground">{r.classLabel}</TableCell>
-                        </TableRow>
-                      </Fragment>
+                      <TableRow key={r.fileId} className="hover:bg-amber-500/[0.04]">
+                        <TableCell className="max-w-xs py-2.5">
+                          <div className="truncate font-medium text-foreground" title={r.fileName}>{r.fileName}</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">{r.classLabel}</div>
+                        </TableCell>
+                        <TableCell className="py-2.5"><Md5CopyCell md5={r.md5Checksum} /></TableCell>
+                        <TableCell className="py-2.5">
+                          <a href={r.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline">
+                            Open <ExternalLink size={12} />
+                          </a>
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono font-semibold tabular-nums text-[var(--amber-ink)]">
+                          {r.average.toFixed(1)} / 5
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono tabular-nums">{r.count}</TableCell>
+                        <TableCell className="whitespace-nowrap py-2.5 text-right text-xs text-muted-foreground">{formatMomentLabel(r.lastRatedAt)}</TableCell>
+                      </TableRow>
                     ))}
                   </TableBody>
                 </Table>
@@ -4189,33 +4407,33 @@ function StatsModal({
                 {q ? `No comments match “${search.trim()}”.` : `No comments in the ${rangeLabel}.`}
               </p>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-border/80">
+              <div className="overflow-x-auto rounded-2xl border border-border/80">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={commentSort} onSort={sortComments} />
-                      <TableHead>Drive link</TableHead>
+                      <TableHead>MD5</TableHead>
+                      <TableHead>Link</TableHead>
                       <TableHead>Comment</TableHead>
-                      <SortableHead label="Submitted" column="submitted" sort={commentSort} onSort={sortComments} />
+                      <SortableHead label="Submitted" column="submitted" sort={commentSort} onSort={sortComments} className="text-right" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {commentRows.map((c) => (
-                      <Fragment key={c.id}>
-                        <TableRow className="border-b-0 hover:bg-sky-500/[0.04]">
-                          <TableCell className="max-w-xs truncate font-medium" title={c.fileName}>{c.fileName}</TableCell>
-                          <TableCell>
-                            <a href={c.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                              Open <ExternalLink size={12} />
-                            </a>
-                          </TableCell>
-                          <TableCell className="max-w-sm whitespace-pre-wrap break-words text-sm">{c.body}</TableCell>
-                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(c.createdAt)}</TableCell>
-                        </TableRow>
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={4} className="pt-0 pb-2.5 text-xs text-muted-foreground">{c.classLabel}</TableCell>
-                        </TableRow>
-                      </Fragment>
+                      <TableRow key={c.id} className="hover:bg-sky-500/[0.04]">
+                        <TableCell className="max-w-xs py-2.5 align-top">
+                          <div className="truncate font-medium text-foreground" title={c.fileName}>{c.fileName}</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">{c.classLabel}</div>
+                        </TableCell>
+                        <TableCell className="py-2.5 align-top"><Md5CopyCell md5={c.md5Checksum} /></TableCell>
+                        <TableCell className="py-2.5 align-top">
+                          <a href={c.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline">
+                            Open <ExternalLink size={12} />
+                          </a>
+                        </TableCell>
+                        <TableCell className="max-w-sm whitespace-pre-wrap break-words py-2.5 text-sm">{c.body}</TableCell>
+                        <TableCell className="whitespace-nowrap py-2.5 text-right align-top text-xs text-muted-foreground">{formatMomentLabel(c.createdAt)}</TableCell>
+                      </TableRow>
                     ))}
                   </TableBody>
                 </Table>
@@ -4229,42 +4447,42 @@ function StatsModal({
                 {q ? `No views match “${search.trim()}”.` : `No views in the ${rangeLabel}.`}
               </p>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-border/80">
+              <div className="overflow-x-auto rounded-2xl border border-border/80">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={viewSort} onSort={sortViews} />
-                      <TableHead>Drive link</TableHead>
-                      <SortableHead label="Views" column="views" sort={viewSort} onSort={sortViews} />
-                      <SortableHead label="All time" column="allTime" sort={viewSort} onSort={sortViews} />
-                      <SortableHead label="Last viewed" column="last" sort={viewSort} onSort={sortViews} />
+                      <TableHead>MD5</TableHead>
+                      <TableHead>Link</TableHead>
+                      <SortableHead label="Views" column="views" sort={viewSort} onSort={sortViews} className="text-right" />
+                      <SortableHead label="All time" column="allTime" sort={viewSort} onSort={sortViews} className="text-right" />
+                      <SortableHead label="Last viewed" column="last" sort={viewSort} onSort={sortViews} className="text-right" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {viewRows.map((v) => (
-                      <Fragment key={v.fileId}>
-                        <TableRow className="border-b-0 hover:bg-indigo-500/[0.04]">
-                          <TableCell className="max-w-xs truncate font-medium" title={v.fileName}>{v.fileName}</TableCell>
-                          <TableCell>
-                            <a href={v.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                              Open <ExternalLink size={12} />
-                            </a>
-                          </TableCell>
-                          <TableCell className="font-mono font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
-                            {v.viewCount.toLocaleString()}
-                          </TableCell>
-                          <TableCell className="font-mono tabular-nums text-muted-foreground">{v.allTimeViewCount.toLocaleString()}</TableCell>
-                          <TableCell
-                            className="whitespace-nowrap text-xs text-muted-foreground"
-                            title={v.lastViewedAt ? `Exact view time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
-                          >
-                            {v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : `${formatDayLabel(v.lastViewedOn)} (day)`}
-                          </TableCell>
-                        </TableRow>
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={5} className="pt-0 pb-2.5 text-xs text-muted-foreground">{v.classLabel}</TableCell>
-                        </TableRow>
-                      </Fragment>
+                      <TableRow key={v.fileId} className="hover:bg-indigo-500/[0.04]">
+                        <TableCell className="max-w-xs py-2.5">
+                          <div className="truncate font-medium text-foreground" title={v.fileName}>{v.fileName}</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">{v.classLabel}</div>
+                        </TableCell>
+                        <TableCell className="py-2.5"><Md5CopyCell md5={v.md5Checksum} /></TableCell>
+                        <TableCell className="py-2.5">
+                          <a href={v.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline">
+                            Open <ExternalLink size={12} />
+                          </a>
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono font-semibold tabular-nums text-primary">
+                          {v.viewCount.toLocaleString()}
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono tabular-nums text-muted-foreground">{v.allTimeViewCount.toLocaleString()}</TableCell>
+                        <TableCell
+                          className="whitespace-nowrap py-2.5 text-right text-xs text-muted-foreground"
+                          title={v.lastViewedAt ? `Exact view time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
+                        >
+                          {v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : `${formatDayLabel(v.lastViewedOn)} (day)`}
+                        </TableCell>
+                      </TableRow>
                     ))}
                   </TableBody>
                 </Table>
@@ -4278,46 +4496,46 @@ function StatsModal({
                 {q ? `No reading time rows match “${search.trim()}”.` : `No reading time recorded in ${rangeLabel}.`}
               </p>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-border/80">
+              <div className="overflow-x-auto rounded-2xl border border-border/80">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={timeSort} onSort={sortTime} />
-                      <TableHead>Drive link</TableHead>
-                      <SortableHead label="Total time" column="total" sort={timeSort} onSort={sortTime} />
-                      <SortableHead label="Sessions" column="sessions" sort={timeSort} onSort={sortTime} />
-                      <SortableHead label="Avg / session" column="avg" sort={timeSort} onSort={sortTime} />
-                      <SortableHead label="Last active" column="last" sort={timeSort} onSort={sortTime} />
+                      <TableHead>MD5</TableHead>
+                      <TableHead>Link</TableHead>
+                      <SortableHead label="Total time" column="total" sort={timeSort} onSort={sortTime} className="text-right" />
+                      <SortableHead label="Sessions" column="sessions" sort={timeSort} onSort={sortTime} className="text-right" />
+                      <SortableHead label="Avg / session" column="avg" sort={timeSort} onSort={sortTime} className="text-right" />
+                      <SortableHead label="Last active" column="last" sort={timeSort} onSort={sortTime} className="text-right" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {timeRows.map((t) => (
-                      <Fragment key={t.fileId}>
-                        <TableRow className="border-b-0 hover:bg-teal-500/[0.04]">
-                          <TableCell className="max-w-xs truncate font-medium" title={t.fileName}>{t.fileName}</TableCell>
-                          <TableCell>
-                            <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                              Open <ExternalLink size={12} />
-                            </a>
-                          </TableCell>
-                          <TableCell className="font-mono font-semibold tabular-nums text-teal-600 dark:text-teal-400">
-                            {formatDurationMs(t.activeMs)}
-                          </TableCell>
-                          <TableCell className="font-mono tabular-nums">{t.sessions.toLocaleString()}</TableCell>
-                          <TableCell className="font-mono tabular-nums text-muted-foreground">
-                            {formatDurationMs(t.avgActiveMs)}
-                          </TableCell>
-                          <TableCell
-                            className="whitespace-nowrap text-xs text-muted-foreground"
-                            title={t.lastActiveAt ? `Exact active time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
-                          >
-                            {t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : `${formatDayLabel(t.lastActiveOn)} (day)`}
-                          </TableCell>
-                        </TableRow>
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={6} className="pt-0 pb-2.5 text-xs text-muted-foreground">{t.classLabel}</TableCell>
-                        </TableRow>
-                      </Fragment>
+                      <TableRow key={t.fileId} className="hover:bg-teal-500/[0.04]">
+                        <TableCell className="max-w-xs py-2.5">
+                          <div className="truncate font-medium text-foreground" title={t.fileName}>{t.fileName}</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">{t.classLabel}</div>
+                        </TableCell>
+                        <TableCell className="py-2.5"><Md5CopyCell md5={t.md5Checksum} /></TableCell>
+                        <TableCell className="py-2.5">
+                          <a href={t.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline">
+                            Open <ExternalLink size={12} />
+                          </a>
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono font-semibold tabular-nums text-[var(--teal-ink)]">
+                          {formatDurationMs(t.activeMs)}
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono tabular-nums">{t.sessions.toLocaleString()}</TableCell>
+                        <TableCell className="py-2.5 text-right font-mono tabular-nums text-muted-foreground">
+                          {formatDurationMs(t.avgActiveMs)}
+                        </TableCell>
+                        <TableCell
+                          className="whitespace-nowrap py-2.5 text-right text-xs text-muted-foreground"
+                          title={t.lastActiveAt ? `Exact active time (${SITE_TIMEZONE_LABEL})` : 'Day only — no timestamp recorded'}
+                        >
+                          {t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : `${formatDayLabel(t.lastActiveOn)} (day)`}
+                        </TableCell>
+                      </TableRow>
                     ))}
                   </TableBody>
                 </Table>
@@ -4331,35 +4549,35 @@ function StatsModal({
                 {q ? `No shares match “${search.trim()}”.` : `No shares in the ${rangeLabel}.`}
               </p>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-border/80">
+              <div className="overflow-x-auto rounded-2xl border border-border/80">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-muted">
                     <TableRow>
                       <SortableHead label="File" column="file" sort={shareSort} onSort={sortShares} />
-                      <TableHead>Drive link</TableHead>
-                      <SortableHead label="Shares (all time)" column="shares" sort={shareSort} onSort={sortShares} />
-                      <SortableHead label="Last shared" column="last" sort={shareSort} onSort={sortShares} />
+                      <TableHead>MD5</TableHead>
+                      <TableHead>Link</TableHead>
+                      <SortableHead label="Shares (all time)" column="shares" sort={shareSort} onSort={sortShares} className="text-right" />
+                      <SortableHead label="Last shared" column="last" sort={shareSort} onSort={sortShares} className="text-right" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {shareRows.map((s) => (
-                      <Fragment key={s.fileId}>
-                        <TableRow className="border-b-0 hover:bg-violet-500/[0.04]">
-                          <TableCell className="max-w-xs truncate font-medium" title={s.fileName}>{s.fileName}</TableCell>
-                          <TableCell>
-                            <a href={s.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
-                              Open <ExternalLink size={12} />
-                            </a>
-                          </TableCell>
-                          <TableCell className="font-mono font-semibold tabular-nums text-violet-600 dark:text-violet-400">
-                            {s.shareCount.toLocaleString()}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatMomentLabel(s.lastSharedAt)}</TableCell>
-                        </TableRow>
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell colSpan={4} className="pt-0 pb-2.5 text-xs text-muted-foreground">{s.classLabel}</TableCell>
-                        </TableRow>
-                      </Fragment>
+                      <TableRow key={s.fileId} className="hover:bg-violet-500/[0.04]">
+                        <TableCell className="max-w-xs py-2.5">
+                          <div className="truncate font-medium text-foreground" title={s.fileName}>{s.fileName}</div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">{s.classLabel}</div>
+                        </TableCell>
+                        <TableCell className="py-2.5"><Md5CopyCell md5={s.md5Checksum} /></TableCell>
+                        <TableCell className="py-2.5">
+                          <a href={s.driveUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline">
+                            Open <ExternalLink size={12} />
+                          </a>
+                        </TableCell>
+                        <TableCell className="py-2.5 text-right font-mono font-semibold tabular-nums text-[var(--purple-ink)]">
+                          {s.shareCount.toLocaleString()}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-2.5 text-right text-xs text-muted-foreground">{formatMomentLabel(s.lastSharedAt)}</TableCell>
+                      </TableRow>
                     ))}
                   </TableBody>
                 </Table>

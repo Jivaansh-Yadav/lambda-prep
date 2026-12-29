@@ -1,12 +1,14 @@
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Minus,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { buildExportFilename } from '@/lib/admin-export';
 import { cn } from '@/lib/utils';
 
@@ -457,4 +459,94 @@ export function AnomalyAlertsStrip({ alerts }: { alerts: AnomalyAlert[] }) {
     </div>
   );
 }
+
+/**
+ * Compact monospace MD5 checksum cell with one-click copy and check feedback.
+ * Shows an em-dash when a file (e.g. a Google Doc or unhashed row) has no MD5.
+ */
+export function Md5CopyCell({
+  md5,
+  className,
+}: {
+  md5: string | null | undefined;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const clean = typeof md5 === 'string' ? md5.trim().toLowerCase() : '';
+  if (!clean) {
+    return (
+      <span
+        className={cn('font-mono text-xs text-muted-foreground/60', className)}
+        title="No MD5 checksum available"
+      >
+        —
+      </span>
+    );
+  }
+
+  const short = clean.length > 10 ? `${clean.slice(0, 8)}…` : clean;
+
+  const handleCopy = async () => {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+        ok = true;
+      }
+    } catch {
+      // fall through
+    }
+    if (!ok) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = clean;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1800);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        void handleCopy();
+      }}
+      className={cn(
+        'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-border/70 bg-muted/60 px-2 font-mono text-[11px] tabular-nums text-muted-foreground transition-colors hover:border-primary/40 hover:bg-[var(--blue-soft)] hover:text-primary',
+        copied && 'border-[var(--green-ink)]/35 bg-[var(--green-soft)] text-[var(--green-ink)]',
+        className,
+      )}
+      title={copied ? 'Copied MD5 checksum' : `Copy MD5: ${clean}`}
+      aria-label={copied ? 'MD5 checksum copied' : `Copy MD5 checksum ${clean}`}
+      data-testid="md5-copy-btn"
+    >
+      <span>{copied ? 'Copied' : short}</span>
+      {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+    </button>
+  );
+}
+
 

@@ -4,8 +4,10 @@ import {
   Clock,
   Flag,
   FolderOpen,
+  HardDrive,
   HeartHandshake,
   LayoutDashboard,
+  Lock,
   Mail,
   RefreshCw,
   Search,
@@ -53,14 +55,16 @@ export function AdminCommandPalette({
   onRefresh,
   onJumpToFolder,
   onOpenSearch,
+  onLock,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
   onNavigate: (section: AdminPaletteSection) => void;
   onSelectRange: (range: AnalyticsRange) => void;
   onRefresh: () => void;
-  onJumpToFolder?: (folder: 'drive' | 'workflow') => void;
+  onJumpToFolder?: (folder: 'drive' | 'workflow' | 'sync') => void;
   onOpenSearch?: (query: string) => void;
+  onLock?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -168,6 +172,17 @@ export function AdminCommandPalette({
               onJumpToFolder('workflow');
             }),
           },
+          {
+            id: 'folder-sync',
+            group: 'Resource folders',
+            label: 'Manage resources · Local Sync & MD5',
+            icon: <HardDrive size={15} />,
+            keywords: 'local folder sync md5 cross-sync manifest download',
+            onSelect: close(() => {
+              onNavigate('manage');
+              onJumpToFolder('sync');
+            }),
+          },
         ]
       : [];
 
@@ -194,6 +209,18 @@ export function AdminCommandPalette({
         keywords: 'reload refresh fetch data',
         onSelect: close(onRefresh),
       },
+      ...(onLock
+        ? [
+            {
+              id: 'act-lock',
+              group: 'Actions',
+              label: 'Lock admin session',
+              icon: <Lock size={15} />,
+              keywords: 'sign out logout lock passcode session',
+              onSelect: close(onLock),
+            },
+          ]
+        : []),
     ];
 
     const all = [...navItems, ...folderItems, ...rangeItems, ...actionItems];
@@ -218,7 +245,7 @@ export function AdminCommandPalette({
       });
     }
     return matched;
-  }, [query, onOpenChange, onNavigate, onSelectRange, onRefresh, onJumpToFolder, onOpenSearch]);
+  }, [query, onOpenChange, onNavigate, onSelectRange, onRefresh, onJumpToFolder, onOpenSearch, onLock]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -257,7 +284,7 @@ export function AdminCommandPalette({
           <DialogDescription>Jump to any tab, timeframe, folder, or action.</DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
+        <div className="flex items-center gap-2.5 border-b border-border py-3 pl-4 pr-11">
           <Search size={16} className="shrink-0 text-muted-foreground" />
           <input
             autoFocus
@@ -317,7 +344,7 @@ export function AdminCommandPalette({
         </div>
 
         <div className="flex items-center justify-between border-t border-border bg-muted/40 px-4 py-2 text-[11px] text-muted-foreground">
-          <span>↑↓ Navigate · ↵ Select · Esc Close</span>
+          <span>↑↓ Navigate · ↵ Select · / Search · 1–7 Tabs</span>
           <span className="font-mono">Ctrl/⌘ + K</span>
         </div>
       </DialogContent>

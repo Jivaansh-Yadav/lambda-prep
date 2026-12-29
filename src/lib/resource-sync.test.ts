@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyLiveChildrenToDriveNode,
   buildFolderTreeFromFiles,
@@ -19,6 +19,7 @@ import {
 import {
   ADMIN_SYNC_DOWNLOAD_ENDPOINT,
   buildSyncFileDownloadUrl,
+  createProgressEmitter,
   getSyncArtifactSubdirSegments,
 } from "./browser-folder-sync";
 import { remapRelativeFolderForBase } from "./cross-sync";
@@ -431,5 +432,59 @@ describe("resource-sync pure helpers", () => {
 
     expect(getSyncArtifactSubdirSegments([])).toEqual(["sync"]);
     expect(getSyncArtifactSubdirSegments(["Lambda Prep"])).toEqual(["Lambda Prep", "sync"]);
+  });
+
+  it("flushes throttled progress updates via trailing timer instead of dropping them", () => {
+    vi.useFakeTimers();
+    try {
+      const emissions: number[] = [];
+      let state = 0;
+      const emitter = createProgressEmitter(() => {
+        emissions.push(state);
+      }, 100);
+
+      // Leading emit fires immediately.
+      state = 1;
+      emitter.emit();
+      expect(emissions).toEqual([1]);
+
+      // Rapid updates inside the 100ms window must NOT be dropped.
+      state = 2;
+      emitter.emit();
+      state = 3;
+      emitter.emit();
+      expect(emissions).toEqual([1]);
+
+      vi.advanceTimersByTime(99);
+      expect(emissions).toEqual([1]);
+
+      vi.advanceTimersByTime(1);
+      expect(emissions).toEqual([1, 3]);
+
+      // Force emit flushes immediately and cancels any pending trailing timer.
+      state = 4;
+      emitter.emit();
+      state = 5;
+      emitter.emit(true);
+      expect(emissions).toEqual([1, 3, 5]);
+
+      vi.advanceTimersByTime(200);
+      expect(emissions).toEqual([1, 3, 5]);
+
+      // Dispose cancels a pending trailing emit inside the window and ignores later emits.
+      state = 6;
+      emitter.emit(true);
+      expect(emissions).toEqual([1, 3, 5, 6]);
+      state = 7;
+      emitter.emit();
+      emitter.dispose();
+      vi.advanceTimersByTime(200);
+      expect(emissions).toEqual([1, 3, 5, 6]);
+      state = 8;
+      emitter.emit(true);
+      expect(emissions).toEqual([1, 3, 5, 6]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

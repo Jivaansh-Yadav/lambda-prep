@@ -57,7 +57,22 @@ export async function exportAnnotatedPdf(
   ]);
 
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const textFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontCache = new Map<string, Awaited<ReturnType<typeof pdfDoc.embedFont>>>();
+  const getExportFont = async (fontFamily?: string) => {
+    const key =
+      fontFamily === "serif" ? "serif" : fontFamily === "mono" ? "mono" : "sans";
+    const cached = fontCache.get(key);
+    if (cached) return cached;
+    const standard =
+      key === "serif"
+        ? StandardFonts.TimesRomanBold
+        : key === "mono"
+          ? StandardFonts.CourierBold
+          : StandardFonts.HelveticaBold;
+    const embedded = await pdfDoc.embedFont(standard);
+    fontCache.set(key, embedded);
+    return embedded;
+  };
   const pages = pdfDoc.getPages();
 
   for (const [pageKey, strokes] of Object.entries(inkDoc)) {
@@ -78,6 +93,7 @@ export async function exportAnnotatedPdf(
         if (!pt || !rawText) continue;
         const fontSize = Math.max(8, (stroke.fontSize ?? 0.022) * height);
         const lineHeight = fontSize * 1.26;
+        const textFont = await getExportFont(stroke.fontFamily);
         const lines = rawText.split("\n");
         lines.forEach((line, idx) => {
           page.drawText(line, {

@@ -66,3 +66,44 @@ export async function verifyAdminSessionToken(
   const expected = await sign(`${version}.${expiresRaw}`, secret);
   return constantTimeEquals(signature, expected);
 }
+
+function normalizeHostValue(raw: string): string | null {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  try {
+    return new URL(`https://${trimmed}`).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies that a browser Origin header matches the request's Host or
+ * X-Forwarded-Host header. Requests without an Origin header (SSR, direct
+ * server calls, unit tests) are allowed.
+ */
+export function isAllowedAdminOrigin(
+  originHeader: string | null | undefined,
+  hostHeader: string | null | undefined,
+  forwardedHostHeader?: string | null | undefined,
+): boolean {
+  if (!originHeader) return true;
+  let originHost: string;
+  try {
+    const parsed = new URL(originHeader);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    originHost = parsed.host.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!originHost) return false;
+
+  const candidates = [hostHeader, forwardedHostHeader]
+    .flatMap((value) => (value ? value.split(",") : []))
+    .map(normalizeHostValue)
+    .filter((value): value is string => Boolean(value));
+
+  if (candidates.length === 0) return false;
+  return candidates.includes(originHost);
+}
+

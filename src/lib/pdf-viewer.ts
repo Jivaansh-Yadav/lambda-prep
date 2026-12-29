@@ -33,6 +33,96 @@ export interface InkPoint {
 
 export type InkStrokeStyle = "uniform" | "relative";
 
+export type InkFontId = "sans" | "monday" | "serif" | "mono";
+
+export interface InkFontOption {
+  id: InkFontId;
+  label: string;
+  cssFamily: string;
+  weight: number;
+}
+
+export const INK_FONTS: readonly InkFontOption[] = [
+  {
+    id: "sans",
+    label: "Sans",
+    cssFamily: '"DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif',
+    weight: 600,
+  },
+  {
+    id: "monday",
+    label: "Monday Feelings",
+    cssFamily: '"Monday Feelings", cursive, sans-serif',
+    weight: 400,
+  },
+  {
+    id: "serif",
+    label: "Serif",
+    cssFamily: 'Georgia, Cambria, "Times New Roman", Times, serif',
+    weight: 600,
+  },
+  {
+    id: "mono",
+    label: "Mono",
+    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    weight: 600,
+  },
+] as const;
+
+export function resolveInkFont(fontId?: InkFontId | null): InkFontOption {
+  return INK_FONTS.find((f) => f.id === fontId) ?? INK_FONTS[0]!;
+}
+
+export function resolveInkFontCss(fontSizePx: number, fontId?: InkFontId | null): string {
+  const opt = resolveInkFont(fontId);
+  return `${opt.weight} ${fontSizePx}px ${opt.cssFamily}`;
+}
+
+export interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function clampByte(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(255, Math.round(value)));
+}
+
+/** Parses `#RGB` or `#RRGGBB` into `{ r, g, b }` bytes (0..255), returning null when invalid. */
+export function hexToRgb(hex: string): RgbColor | null {
+  if (typeof hex !== "string") return null;
+  const trimmed = hex.trim().replace(/^#/, "");
+  if (/^[a-f0-9]{3}$/i.test(trimmed)) {
+    const r = Number.parseInt(trimmed[0]! + trimmed[0]!, 16);
+    const g = Number.parseInt(trimmed[1]! + trimmed[1]!, 16);
+    const b = Number.parseInt(trimmed[2]! + trimmed[2]!, 16);
+    return { r, g, b };
+  }
+  if (/^[a-f0-9]{6}$/i.test(trimmed)) {
+    const n = Number.parseInt(trimmed, 16);
+    return {
+      r: (n >> 16) & 255,
+      g: (n >> 8) & 255,
+      b: n & 255,
+    };
+  }
+  return null;
+}
+
+/** Converts RGB channel values (0..255, clamped) to lowercase `#rrggbb`. */
+export function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (n: number) => clampByte(n).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+/** Normalizes any valid `#RGB`/`#RRGGBB` string to `#rrggbb`, or falls back to `fallback`. */
+export function normalizeHexColor(raw: string, fallback = "#2563eb"): string {
+  const parsed = hexToRgb(raw);
+  if (!parsed) return fallback;
+  return rgbToHex(parsed.r, parsed.g, parsed.b);
+}
+
 export interface InkStroke {
   id: string;
   tool: Exclude<InkTool, "eraser">;
@@ -45,6 +135,8 @@ export interface InkStroke {
   text?: string | undefined;
   /** Normalized font size relative to page height when `tool === "text"` (e.g. 0.022). */
   fontSize?: number | undefined;
+  /** Optional text font family id when `tool === "text"`. */
+  fontFamily?: InkFontId | undefined;
   points: InkPoint[];
 }
 
