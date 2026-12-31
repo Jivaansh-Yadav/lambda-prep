@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 
 /**
@@ -23,21 +23,32 @@ export function ModalSurface({
   describedBy,
   children,
   onPointerDownOutside,
+  onInteractOutside,
 }: {
   overlayClassName: string;
   className: string;
   /** id of the description element rendered inside, for screen readers. */
   describedBy?: string;
   children: ReactNode;
-  onPointerDownOutside?: () => void;
+  onPointerDownOutside?: (event: Event) => void;
+  onInteractOutside?: (event: Event) => void;
 }) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className={overlayClassName}>
         <DialogPrimitive.Content
+          ref={contentRef}
+          tabIndex={-1}
           className={className}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            contentRef.current?.focus({ preventScroll: true });
+          }}
           {...(describedBy ? { 'aria-describedby': describedBy } : {})}
           {...(onPointerDownOutside ? { onPointerDownOutside } : {})}
+          {...(onInteractOutside ? { onInteractOutside } : {})}
         >
           {children}
         </DialogPrimitive.Content>

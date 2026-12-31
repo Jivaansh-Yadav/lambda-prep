@@ -77,19 +77,24 @@ All RPC endpoints use TanStack Start's `createServerFn` and stay strictly server
 | `campaign-server.ts` | Landing UTM / `?ref=` visit attribution |
 | `outbound-server.ts` | Doxxmarks exit logging (`outbound_clicks`) |
 | `resource-lookup-server.ts` | Server-side catalogue lookups by Drive file ID |
+| `ai-chat-server.ts` | Student Flicky-Talkie & Admin Flicky NIM chat gateway (`NVIDIA_FLICKY_API_KEY` / `NVIDIA_ADMIN_API_KEY`), HTTP status propagation, and per-user prompt logging (`flicky_student_prompts`) |
+| `ai-context-server.ts` / `ai-admin-context-server.ts` | Flicky-Talkie system prompt (full 2027 CISCE schedules + Doxxmarks) and Admin Copilot RAG over `README.md`, `AGENTS.md`, full `schema.sql`, `wiki/*`, and live analytics |
+| `student-notifications-server.ts` | Aggregates personal status notifications (`user_id`-scoped contributions, team replies, issue report updates) for Fliky's **New** inbox |
+| `schema-compat-server.ts` | Once-per-isolate `PRAGMA` additive column/table guard (`ensureV6PromptAndInboxSchema`) |
 
 ### Admin, Auth & Integration Modules
 
 | Module | Responsibilities |
 | :--- | :--- |
-| `admin-server.ts` | Passcode login/logout/session check, Overview metrics, Contributions & Messages moderation, Reports triage, live Drive sync root & children (`getAdminDriveSyncRoot`, `listAdminDriveSyncChildren`), Extra Drive link scanning (`scanAdminExtraDriveSource`) |
+| `admin-server.ts` | Passcode login/logout/session check, Overview metrics, Contributions & Messages moderation + direct replies, Reports triage, live Drive sync root & children, Extra Drive link scanning |
 | `admin-engagement-server.ts` | **Isolated pure `createServerFn` module** for `getAdminSiteEngagement` (extracted from `engagement-server.ts` to prevent `node:async_hooks` client-bundle leaks) |
+| `admin-flicky-prompts-server.ts` | Passcode-gated per-user Flicky-Talkie student prompt analytics reader |
 | `admin-session.ts` / `admin-token.ts` | HMAC-SHA256 signed `HttpOnly` session cookie minting and verification (`verifyAdminSessionToken`) |
 | `admin-sync-download-server.ts` | Admin-only Drive binary stream proxy with OAuth preference |
 | `drive-integration-server.ts` | Drive credentials from D1, OAuth refresh-token exchange + keyed cache, WebCrypto service-account JWT auth, folder listing, shortcut resolution, file streaming, resumable uploads, trash/rename/create |
 | `github-integration-server.ts` | GitHub PAT integration from D1, workflow dispatch (`update-resources.yml`), live step polling, commit/run diffs |
 | `cloudflare-integration-server.ts` | Cloudflare Edge GraphQL & Web Analytics (RUM) fetching with D1 range-keyed caching |
-| `schema-version-server.ts` | Live D1 schema version & missing-table health check (`EXPECTED_SCHEMA_VERSION = 3`) |
+| `schema-version-server.ts` | Live D1 schema version & missing-table health check (`EXPECTED_SCHEMA_VERSION = 6`) |
 
 ---
 
@@ -120,10 +125,10 @@ All RPC endpoints use TanStack Start's `createServerFn` and stay strictly server
 
 ## 6. Database Access & Degraded Mode
 
-`src/lib/db.ts` binds Cloudflare D1 (`lambda-prep-db`, **schema v3, 26 tables**) via `AsyncLocalStorage`:
+`src/lib/db.ts` binds Cloudflare D1 (`lambda-prep-db`, **schema v6, 27 tables**) via `AsyncLocalStorage`:
 
 - `getDb()` returns `null` when no `DB` binding is present (e.g., local preview without Wrangler D1).
 - Public catalogue pages, global search, bookmarks, timetables, and offline library **continue operating normally** in degraded mode.
 - Counters, reports, and `/admin` return structured `{ configured: false, reason: ... }` states instead of throwing 500s.
 
-See **[Database](Database)** for the complete 26-table schema breakdown and migration commands.
+See **[Database](Database)** for the complete 27-table schema breakdown and migration commands.

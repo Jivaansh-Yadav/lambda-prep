@@ -35,6 +35,7 @@ interface PdfPageProps {
   inkColor: string;
   penWidth: number;
   highlighterWidth: number;
+  eraserRadius?: number | undefined;
   inkStyle: InkStrokeStyle;
   textFont?: InkFontId | undefined;
   strokes: readonly InkStroke[];
@@ -95,6 +96,7 @@ export const PdfPage = memo(function PdfPage({
   inkColor,
   penWidth,
   highlighterWidth,
+  eraserRadius,
   inkStyle,
   textFont = "sans",
   strokes,
@@ -506,6 +508,7 @@ export const PdfPage = memo(function PdfPage({
           color={inkColor}
           penWidth={penWidth}
           highlighterWidth={highlighterWidth}
+          eraserRadius={eraserRadius}
           inkStyle={inkStyle}
           textFont={textFont}
           inverted={inverted}

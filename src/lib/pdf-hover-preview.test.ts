@@ -7,8 +7,8 @@ import {
 } from './pdf-hover-preview';
 
 describe('pdf-hover-preview helpers', () => {
-  it('uses a 200ms hover delay and 5-minute stats TTL', () => {
-    expect(PDF_HOVER_PREVIEW_DELAY_MS).toBe(200);
+  it('uses a 25ms hover delay and 5-minute stats TTL', () => {
+    expect(PDF_HOVER_PREVIEW_DELAY_MS).toBe(25);
     expect(PDF_HOVER_PREVIEW_STATS_TTL_MS).toBe(5 * 60 * 1000);
   });
 

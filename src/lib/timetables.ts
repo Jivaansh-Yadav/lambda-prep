@@ -22,7 +22,12 @@ export const OFFICIAL_TIMETABLE_PDF_URLS: Record<TimetableSlug, string> = {
     'https://cisce.org/wp-content/uploads/2026/11/ISC-Year-2027-Examination_Timetable-and-Instructions-to-Candidates.pdf',
 };
 
-export const TIMETABLE_ANNOUNCEMENT_STORAGE_KEY = 'lambda-prep-timetables-2027-dismissed';
+/** Legacy key retained in user browsers (not cleared/invalidated). */
+export const TIMETABLE_ANNOUNCEMENT_LEGACY_STORAGE_KEY = 'lambda-prep-timetables-2027-dismissed';
+/** Fresh key so users receive the 2027 timetables announcement popup again. */
+export const TIMETABLE_ANNOUNCEMENT_STORAGE_KEY = 'lambda-prep-timetables-2027-dismissed-v2';
+/** Matching 7-day cookie backup for weekly timetable popup cadence. */
+export const TIMETABLE_ANNOUNCEMENT_COOKIE_NAME = 'lp_tt_2027_dismissed_v2';
 /** Re-show the 2027 timetables announcement popup once per week (7 days) after dismissal. */
 export const TIMETABLE_ANNOUNCEMENT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -1357,6 +1362,42 @@ function isoDateToUtcDayNumber(isoDate: string): number {
   const month = parts[1] ?? 1;
   const day = parts[2] ?? 1;
   return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+/**
+ * Parses a CISCE slot startTime string (e.g. `"10:15 a.m."`, `"9:00 a.m."`, `"2:00 p.m."`,
+ * `"12:30 PM"`) into 24-hour `{ hour, minute }`. Returns `null` if unparseable.
+ */
+export function parseTimetableStartTime(
+  startTime: string,
+): { hour: number; minute: number } | null {
+  const m = startTime.match(/(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)/i);
+  if (!m) return null;
+  let hour = Number(m[1]) % 12;
+  if (/p/i.test(m[3]!)) hour += 12;
+  const minute = Number(m[2]);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return null;
+  }
+  return { hour, minute };
+}
+
+/** Converts an exam date (`YYYY-MM-DD`) and CISCE startTime string into an IST epoch timestamp. */
+export function parseExamStartEpochMs(isoDate: string, startTime: string): number {
+  const parsed = parseTimetableStartTime(startTime);
+  const hour = parsed?.hour ?? 10;
+  const minute = parsed?.minute ?? 0;
+  return Date.parse(
+    `${isoDate}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+05:30`,
+  );
+}
+
+/** Parses CISCE duration strings like `"2 hrs."`, `"3 hrs."`, or `"2 hrs. 30 min."` into minutes. */
+export function parseExamDurationMinutes(duration: string): number {
+  const hrMatch = duration.match(/(\d+)\s*h/i);
+  const minMatch = duration.match(/(\d+)\s*m/i);
+  const total = (hrMatch ? Number(hrMatch[1]) * 60 : 0) + (minMatch ? Number(minMatch[1]) : 0);
+  return total > 0 ? total : 120;
 }
 
 /**

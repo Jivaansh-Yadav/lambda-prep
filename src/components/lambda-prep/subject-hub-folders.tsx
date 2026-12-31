@@ -1,6 +1,9 @@
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Circle,
+  Clock,
   File,
   FileImage,
   FileSpreadsheet,
@@ -8,7 +11,7 @@ import {
   Folder,
   FolderOpen,
 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { FILE_KIND_LABEL, type FileKind } from '@/lib/resources-data';
 import {
@@ -16,6 +19,14 @@ import {
   getFolderPreviewState,
   type HubResourceSection,
 } from '@/lib/subject-hub';
+import {
+  PAPER_CHECKLIST_META,
+  isRecentlyUpdated,
+  loadStudyCompanion,
+  subscribeStudyCompanion,
+  togglePaperChecklist,
+  type PaperChecklistStatus,
+} from '@/lib/study-companion';
 
 const FILE_KIND_META: Record<FileKind, { icon: typeof FileText; tone: string }> = {
   pdf: { icon: FileText, tone: 'rose' },
@@ -35,6 +46,12 @@ export function SubjectHubFolders({ sections }: SubjectHubFoldersProps) {
   const baseId = useId();
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [checklist, setChecklist] = useState<Record<string, PaperChecklistStatus>>({});
+
+  useEffect(() => {
+    setChecklist(loadStudyCompanion().checklist);
+    return subscribeStudyCompanion(() => setChecklist(loadStudyCompanion().checklist));
+  }, []);
 
   if (sections.length === 0) return null;
 
@@ -178,28 +195,60 @@ export function SubjectHubFolders({ sections }: SubjectHubFoldersProps) {
                           ].filter(Boolean);
                           const renderLimit = isCapped ? Math.max(visibleCount, 28) : section.items.length;
                           const isHiddenOverflow = itemIndex >= renderLimit;
+                          const isNew = isRecentlyUpdated(resource.modifiedTime);
+                          const status = checklist[resource.id] ?? null;
+                          const StatusIcon = status === 'done' ? CheckCircle2 : status === 'in_progress' ? Clock : Circle;
                           return (
-                            <a
+                            <div
                               key={resource.id}
-                              href={resource.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={`resource-file-card tone-${kindMeta.tone}${isHiddenOverflow ? ' is-overflow-hidden' : ''}`}
-                              aria-label={`${resource.title} — ${t('subjectHub.openResource')}`}
-                              data-pdf-preview-id={resource.id}
-                              data-pdf-preview-name={resource.title}
-                              data-pdf-preview-kind={resource.kind}
-                              data-pdf-preview-size={resource.sizeLabel ?? ''}
-                              data-pdf-preview-meta={[FILE_KIND_LABEL[resource.kind], provenance].filter(Boolean).join(' · ')}
-                              data-pdf-preview-context={section.group}
-                              data-pdf-preview-tone={kindMeta.tone}
+                              className={`resource-file-card-wrap${isHiddenOverflow ? ' is-overflow-hidden' : ''}`}
                             >
-                              <span className="resource-file-icon" aria-hidden="true">
-                                <Icon size={26} strokeWidth={1.6} />
-                              </span>
-                              <span className="resource-file-name">{resource.title}</span>
-                              <span className="resource-file-type">{metaParts.join(' · ')}</span>
-                            </a>
+                              <a
+                                href={resource.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`resource-file-card tone-${kindMeta.tone}`}
+                                aria-label={`${resource.title} — ${t('subjectHub.openResource')}`}
+                                data-pdf-preview-id={resource.id}
+                                data-pdf-preview-name={resource.title}
+                                data-pdf-preview-kind={resource.kind}
+                                data-pdf-preview-size={resource.sizeLabel ?? ''}
+                                data-pdf-preview-meta={[FILE_KIND_LABEL[resource.kind], provenance].filter(Boolean).join(' · ')}
+                                data-pdf-preview-context={section.group}
+                                data-pdf-preview-tone={kindMeta.tone}
+                              >
+                                {isNew && (
+                                  <span className="lp-card-new-badge" title="Added or updated in the last 7 days">
+                                    New
+                                  </span>
+                                )}
+                                <span className="resource-file-icon" aria-hidden="true">
+                                  <Icon size={26} strokeWidth={1.6} />
+                                </span>
+                                <span className="resource-file-name">{resource.title}</span>
+                                <span className="resource-file-type">{metaParts.join(' · ')}</span>
+                              </a>
+                              <button
+                                type="button"
+                                className={`lp-card-status-btn${status ? ` is-${status}` : ''}`}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const next = togglePaperChecklist(resource.id);
+                                  setChecklist((prev) => {
+                                    const updated = { ...prev };
+                                    if (next) updated[resource.id] = next;
+                                    else delete updated[resource.id];
+                                    return updated;
+                                  });
+                                }}
+                                aria-label={`Status for ${resource.title}: ${status ? PAPER_CHECKLIST_META[status].label : 'Mark Will Do'}`}
+                                title="Click to cycle: Will Do → In Progress → Done → Clear"
+                              >
+                                <StatusIcon size={12} />
+                                <span>{status ? PAPER_CHECKLIST_META[status].shortLabel : 'Mark'}</span>
+                              </button>
+                            </div>
                           );
                         })}
                       </div>

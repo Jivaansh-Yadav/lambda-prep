@@ -64,33 +64,114 @@ function normalizeMd5(raw) {
   return /^[a-f0-9]{32}$/.test(trimmed) ? trimmed : null;
 }
 
+function normalizeName(raw) {
+  return String(raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function buildAltFingerprint(item) {
+  const nameKey = normalizeName(item.name);
+  const classSlug = String(item.classSlug ?? "").trim().toLowerCase();
+  if (!nameKey || !classSlug) return null;
+  const source = String(item.source ?? "").trim().toLowerCase();
+  const mime = String(item.mimeType ?? "").trim().toLowerCase();
+  const size = Number.isFinite(item.size) && item.size > 0 ? String(Math.trunc(item.size)) : "";
+  return `alt:${source}:${classSlug}:${nameKey}:${mime}:${size}`;
+}
+
+function inferMetaFromPath(filePath) {
+  const norm = filePath.replace(/\\/g, "/");
+  const source = norm.includes("/cisce/") ? "cisce" : norm.includes("/community/") ? "community" : "";
+  const match = norm.match(/(?:cisce|community)\/([^/]+)/);
+  const classSlug = match ? match[1] : "";
+  return { source, classSlug };
+}
+
 function loadCatalogItems(dataDir) {
   const byId = new Map();
-  const byMd5 = new Map();
-  const walk = (node) => {
+  const byMd5All = new Map();
+  const byAltAll = new Map();
+
+  const pushMap = (map, key, value) => {
+    if (!key) return;
+    const bucket = map.get(key);
+    if (bucket) bucket.push(value);
+    else map.set(key, [value]);
+  };
+
+  const walk = (node, meta) => {
     if (Array.isArray(node)) {
-      for (const x of node) walk(x);
+      for (const x of node) walk(x, meta);
       return;
     }
     if (!node || typeof node !== "object") return;
     if (node.type === "folder") {
-      walk(node.children || []);
+      walk(node.children || [], meta);
       return;
     }
     if (node.id && node.name) {
+      if (byId.has(node.id)) return;
       const md5 = normalizeMd5(node.md5Checksum);
-      byId.set(node.id, { id: node.id, name: node.name, md5 });
-      if (md5 && !byMd5.has(md5)) byMd5.set(md5, { id: node.id, name: node.name, md5 });
+      const rawSize = node.size == null || node.size === "" ? null : Number(node.size);
+      const size = Number.isFinite(rawSize) && rawSize > 0 ? Math.trunc(rawSize) : null;
+      const item = {
+        id: node.id,
+        name: node.name,
+        md5,
+        source: node.source || meta.source || "",
+        classSlug: node.classSlug || meta.classSlug || "",
+        mimeType: typeof node.mimeType === "string" ? node.mimeType : "",
+        size,
+      };
+      item.altKey = buildAltFingerprint(item);
+      item.keySource = md5 ? "md5" : item.altKey ? "alt_fingerprint" : "file_id";
+      byId.set(node.id, item);
+      if (md5) pushMap(byMd5All, md5, item);
+      if (item.altKey) pushMap(byAltAll, item.altKey, item);
       return;
     }
     for (const v of Object.values(node)) {
-      if (v && typeof v === "object") walk(v);
+      if (v && typeof v === "object") walk(v, meta);
     }
   };
   for (const file of listJsonFiles(dataDir)) {
-    walk(JSON.parse(fs.readFileSync(file, "utf8")));
+    const meta = inferMetaFromPath(file);
+    walk(JSON.parse(fs.readFileSync(file, "utf8")), meta);
   }
-  return { byId, byMd5 };
+  return { byId, byMd5All, byAltAll };
+}
+
+/**
+ * Resolves a duplicate MD5 candidate list using scoped metadata so duplicates
+ * in different classes/subjects are NEVER silently collapsed into the first file.
+ */
+function pickScopedCandidate(candidates, sourceItem) {
+  if (!candidates || candidates.length === 0) return { target: null, ambiguous: false };
+  if (candidates.length === 1) return { target: candidates[0], ambiguous: false };
+
+  const nameKey = normalizeName(sourceItem?.name);
+  const classSlug = String(sourceItem?.classSlug ?? "").trim().toLowerCase();
+  const source = String(sourceItem?.source ?? "").trim().toLowerCase();
+
+  if (source && classSlug && nameKey) {
+    const exact = candidates.filter(
+      (c) =>
+        String(c.source).toLowerCase() === source &&
+        String(c.classSlug).toLowerCase() === classSlug &&
+        normalizeName(c.name) === nameKey,
+    );
+    if (exact.length === 1) return { target: exact[0], ambiguous: false };
+  }
+  if (classSlug && nameKey) {
+    const sameClass = candidates.filter(
+      (c) => String(c.classSlug).toLowerCase() === classSlug && normalizeName(c.name) === nameKey,
+    );
+    if (sameClass.length === 1) return { target: sameClass[0], ambiguous: false };
+  }
+  if (nameKey) {
+    const sameName = candidates.filter((c) => normalizeName(c.name) === nameKey);
+    if (sameName.length === 1) return { target: sameName[0], ambiguous: false };
+  }
+  return { target: null, ambiguous: true };
 }
 
 function sqlStr(value) {
@@ -182,6 +263,7 @@ function main() {
 
   const current = loadCatalogItems(args.dataDir);
   const mappings = new Map(); // oldId -> { newId, reason }
+  const ambiguousNotes = [];
 
   // 1) Exact mapping from the linearizer notebook JSONL report (covers BOTH copied & qpdf-linearized PDFs).
   if (args.report) {
@@ -201,9 +283,36 @@ function main() {
 
       let resolvedNewId = newId && current.byId.has(newId) ? newId : "";
       let reason = `report:${row.status || "mapped"}`;
-      if (!resolvedNewId && md5 && current.byMd5.has(md5)) {
-        resolvedNewId = current.byMd5.get(md5).id;
-        reason = `md5:${md5}`;
+      if (!resolvedNewId && md5 && current.byMd5All.has(md5)) {
+        const picked = pickScopedCandidate(current.byMd5All.get(md5), {
+          name: row.name,
+          source: row.source,
+          classSlug: row.classSlug,
+        });
+        if (picked.target) {
+          resolvedNewId = picked.target.id;
+          reason = `md5:${md5}`;
+        } else if (picked.ambiguous) {
+          ambiguousNotes.push(`-- SKIPPED ambiguous MD5 duplicate: oldId=${oldId} md5=${md5}`);
+        }
+      }
+      if (!resolvedNewId) {
+        const altKey = buildAltFingerprint({
+          name: row.name,
+          source: row.source,
+          classSlug: row.classSlug,
+          mimeType: row.mimeType,
+          size: Number(row.size),
+        });
+        if (altKey && current.byAltAll.has(altKey)) {
+          const alts = current.byAltAll.get(altKey);
+          if (alts.length === 1) {
+            resolvedNewId = alts[0].id;
+            reason = `alt_fingerprint:${altKey}`;
+          } else {
+            ambiguousNotes.push(`-- SKIPPED ambiguous alt fingerprint: oldId=${oldId} altKey=${altKey}`);
+          }
+        }
       }
       if (resolvedNewId && resolvedNewId !== oldId) {
         mappings.set(oldId, { newId: resolvedNewId, reason });
@@ -211,15 +320,24 @@ function main() {
     }
   }
 
-  // 2) Exact MD5 match between an older src/data snapshot and the current catalog.
+  // 2) Scoped MD5 match (and alternate-fingerprint fallback for non-MD5 files) between an older snapshot and current catalog.
   if (args.oldCatalog) {
     const old = loadCatalogItems(args.oldCatalog);
     for (const [oldId, oldItem] of old.byId.entries()) {
       if (current.byId.has(oldId) || mappings.has(oldId)) continue;
-      if (oldItem.md5 && current.byMd5.has(oldItem.md5)) {
-        const target = current.byMd5.get(oldItem.md5);
-        if (target.id !== oldId) {
-          mappings.set(oldId, { newId: target.id, reason: `md5:${oldItem.md5}` });
+      if (oldItem.md5 && current.byMd5All.has(oldItem.md5)) {
+        const picked = pickScopedCandidate(current.byMd5All.get(oldItem.md5), oldItem);
+        if (picked.target && picked.target.id !== oldId) {
+          mappings.set(oldId, { newId: picked.target.id, reason: `md5:${oldItem.md5}` });
+        } else if (picked.ambiguous) {
+          ambiguousNotes.push(`-- SKIPPED ambiguous MD5 duplicate: oldId=${oldId} name=${oldItem.name} md5=${oldItem.md5}`);
+        }
+      } else if (oldItem.altKey && current.byAltAll.has(oldItem.altKey)) {
+        const alts = current.byAltAll.get(oldItem.altKey);
+        if (alts.length === 1 && alts[0].id !== oldId) {
+          mappings.set(oldId, { newId: alts[0].id, reason: `alt_fingerprint:${oldItem.altKey}` });
+        } else if (alts.length > 1) {
+          ambiguousNotes.push(`-- SKIPPED ambiguous alt fingerprint: oldId=${oldId} name=${oldItem.name} altKey=${oldItem.altKey}`);
         }
       }
     }
@@ -228,9 +346,13 @@ function main() {
   const sqlBlocks = [
     `-- Generated by scripts/migrate-analytics-by-md5.mjs`,
     `-- Verified mappings: ${mappings.size}`,
+    `-- Skipped ambiguous matches: ${ambiguousNotes.length}`,
     `-- Review carefully, then apply with: npx wrangler d1 execute lambda-prep-db --remote --file=${args.out || "migrate.sql"}`,
     ``,
   ];
+  if (ambiguousNotes.length > 0) {
+    sqlBlocks.push(...ambiguousNotes, ``);
+  }
   for (const [oldId, { newId, reason }] of mappings.entries()) {
     sqlBlocks.push(buildMergeSqlForPair(oldId, newId, reason));
   }
@@ -238,10 +360,10 @@ function main() {
   const output = sqlBlocks.join("\n");
   if (args.out) {
     fs.writeFileSync(args.out, output, "utf8");
-    console.log(`Wrote ${mappings.size} verified file analytics merge(s) to ${args.out}`);
+    console.log(`Wrote ${mappings.size} verified file analytics merge(s) (${ambiguousNotes.length} ambiguous skipped) to ${args.out}`);
   } else {
     console.log(output);
-    console.error(`Prepared ${mappings.size} verified file analytics merge(s). Pass --out migrate.sql to write to a file.`);
+    console.error(`Prepared ${mappings.size} verified file analytics merge(s) (${ambiguousNotes.length} ambiguous skipped). Pass --out migrate.sql to write to a file.`);
   }
 }
 

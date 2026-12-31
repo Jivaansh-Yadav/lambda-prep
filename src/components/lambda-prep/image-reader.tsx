@@ -34,7 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { PdfInkLayer } from "@/components/lambda-prep/pdf-ink-layer";
-import { InkColorPicker, InkFontSelect } from "@/components/lambda-prep/ink-tool-controls";
+import { InkColorPicker } from "@/components/lambda-prep/ink-tool-controls";
 import { extractEdgeColo } from "@/lib/cf-edge-colo";
 import { buildResourceDownloadUrl } from "@/lib/download-url";
 import { formatDate, formatFileSize } from "@/lib/format";
@@ -172,7 +172,7 @@ export function ImageReader({
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]?.value ?? "#2563eb");
   const [widthPresetId, setWidthPresetId] = useState<"fine" | "medium" | "thick">("medium");
   const [inkStyle, setInkStyle] = useState<InkStrokeStyle>("relative");
-  const [textFont, setTextFont] = useState<InkFontId>("sans");
+  const [textFont] = useState<InkFontId>("monday");
   const [strokes, setStrokes] = useState<InkStroke[]>([]);
   const [undoStack, setUndoStack] = useState<InkStroke[][]>([]);
   const [redoStack, setRedoStack] = useState<InkStroke[][]>([]);
@@ -884,12 +884,7 @@ export function ImageReader({
             }}
           />
 
-          {inkTool === "text" && (
-            <>
-              <span className="pdf-ink-divider" aria-hidden="true" />
-              <InkFontSelect value={textFont} onChange={setTextFont} />
-            </>
-          )}
+
 
           <span className="pdf-ink-divider" aria-hidden="true" />
 

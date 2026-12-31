@@ -43,10 +43,11 @@ Special cases:
 
 `src/routes/sitemap[.]xml.ts` is a real route, not a static file, but its contents are a **hand-maintained table** (`SITEMAP_ENTRIES`) rather than something derived from the datasets:
 
-- the four class pages,
+- the four class pages (`/classes/icse-9` – `isc-12`),
 - `/resources`, `/resources/cisce`, `/resources/community`,
+- `/flicky-talkie`, `/timetables`, `/timetables/icse-2027`, `/timetables/isc-2027`,
 - `/contribute`,
-- plus the landing page.
+- plus the landing page (`/`).
 
 Each entry carries `path`, `priority` and `lastmod`; the `<loc>` is built at request time from `SITE_URL`. Adding a route means adding a row here — nothing generates it for you.
 

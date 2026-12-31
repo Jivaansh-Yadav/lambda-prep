@@ -9,8 +9,15 @@
 export const OFFLINE_PDF_CACHE_NAME = "offline-pdfs-v1";
 export const OFFLINE_PDF_INDEX_KEY = "lambda-prep:offline-pdfs:v1";
 export const OFFLINE_PDF_CHANGE_EVENT = "lambda-prep:offline-pdfs-changed";
-/** Keep offline-cached PDFs for 7 days (1 week) before automatically expiring. */
-export const OFFLINE_PDF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Keep explicitly saved offline PDFs for 30 days (1 month) before automatically expiring. */
+export const OFFLINE_PDF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Separate 7-day cache for full PDFs the student recently studied (never partial chunks). */
+export const RECENT_FULL_PDF_CACHE_NAME = "recent-full-pdfs-v1";
+export const RECENT_FULL_PDF_INDEX_KEY = "lambda-prep:recent-full-pdfs:v1";
+export const RECENT_FULL_PDF_CHANGE_EVENT = "lambda-prep:recent-full-pdfs-changed";
+export const RECENT_FULL_PDF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RECENT_FULL_PDFS = 18;
 
 export interface OfflinePdfMeta {
   fileId: string;
@@ -137,7 +144,7 @@ async function deleteCachedEntries(fileIds: readonly string[]): Promise<void> {
   }
 }
 
-/** Removes any offline PDF entries older than `OFFLINE_PDF_TTL_MS` (7 days). */
+/** Removes any offline PDF entries older than `OFFLINE_PDF_TTL_MS` (30 days / 1 month). */
 export async function pruneExpiredOfflinePdfs(now: number = Date.now()): Promise<number> {
   const all = readRawOfflineIndex();
   const active: OfflinePdfMeta[] = [];
@@ -391,20 +398,63 @@ export async function savePdfOffline(
       "";
     const responseMime =
       response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "";
+    const lowerName = input.name.trim().toLowerCase();
     const expectImage =
       requestedMime.startsWith("image/") ||
-      (responseMime.startsWith("image/") && !/\.pdf$/i.test(input.name.trim()));
-    const resolvedMime = expectImage
-      ? (responseMime.startsWith("image/") ? responseMime : requestedMime || "image/png")
-      : "application/pdf";
+      (responseMime.startsWith("image/") && !/\.pdf$/i.test(lowerName));
+    const expectZipDoc =
+      /\.(docx|pptx|xlsx)$/i.test(lowerName) ||
+      requestedMime.includes("openxmlformats-officedocument") ||
+      responseMime.includes("openxmlformats-officedocument");
+    const expectXls =
+      /\.xls$/i.test(lowerName) || requestedMime === "application/vnd.ms-excel";
+    const expectText =
+      /\.(csv|tsv|txt|md|markdown|log|json)$/i.test(lowerName) ||
+      requestedMime.startsWith("text/") ||
+      requestedMime === "application/json";
 
-    if (fullBytes.byteLength === 0 || (expectImage ? !isImageHeader(fullBytes) : !isPdfHeader(fullBytes))) {
+    const isZipHeader = (b: Uint8Array) =>
+      b.byteLength >= 4 && b[0] === 0x50 && b[1] === 0x4b && (b[2] === 0x03 || b[2] === 0x05);
+    const isOle2 = (b: Uint8Array) =>
+      b.byteLength >= 8 && b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0;
+
+    let resolvedMime = "application/pdf";
+    let headerValid = isPdfHeader(fullBytes);
+    let invalidLabel = "PDF";
+
+    if (expectImage) {
+      resolvedMime = responseMime.startsWith("image/") ? responseMime : requestedMime || "image/png";
+      headerValid = isImageHeader(fullBytes);
+      invalidLabel = "image";
+    } else if (expectZipDoc) {
+      resolvedMime = requestedMime.includes("openxmlformats")
+        ? requestedMime
+        : responseMime.includes("openxmlformats")
+          ? responseMime
+          : lowerName.endsWith(".docx")
+            ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            : lowerName.endsWith(".pptx")
+              ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+              : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      headerValid = isZipHeader(fullBytes);
+      invalidLabel = "document";
+    } else if (expectXls) {
+      resolvedMime = "application/vnd.ms-excel";
+      headerValid = isOle2(fullBytes) || isZipHeader(fullBytes) || fullBytes.byteLength > 0;
+      invalidLabel = "spreadsheet";
+    } else if (expectText) {
+      resolvedMime = responseMime.startsWith("text/") || responseMime === "application/json"
+        ? responseMime
+        : requestedMime || "text/plain; charset=utf-8";
+      headerValid = fullBytes.byteLength > 0;
+      invalidLabel = "text";
+    }
+
+    if (fullBytes.byteLength === 0 || !headerValid) {
       return {
         ok: false,
         reason: "invalid",
-        message: expectImage
-          ? "The server did not return a valid image file."
-          : "The server did not return a valid PDF file.",
+        message: `The server did not return a valid ${invalidLabel} file.`,
       };
     }
     if (
@@ -414,7 +464,7 @@ export async function savePdfOffline(
       return {
         ok: false,
         reason: "invalid",
-        message: `Incomplete ${expectImage ? "image" : "PDF"} download (${fullBytes.byteLength.toLocaleString()} of ${knownSize.toLocaleString()} bytes). Please try again.`,
+        message: `Incomplete ${invalidLabel} download (${fullBytes.byteLength.toLocaleString()} of ${knownSize.toLocaleString()} bytes). Please try again.`,
       };
     }
 
@@ -526,18 +576,27 @@ export async function readOfflinePdfBytes(
         : 0;
     const meta = rawMeta;
     const cachedMime = matched.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+    const cachedName = (meta?.name ?? "").toLowerCase();
+    const isNonPdfDoc =
+      cachedMime.includes("openxmlformats") ||
+      cachedMime === "application/vnd.ms-excel" ||
+      cachedMime.startsWith("text/") ||
+      cachedMime === "application/json" ||
+      /\.(docx|pptx|xlsx|xls|csv|tsv|txt|md|markdown|log|json)$/i.test(cachedName);
     const kind =
       options?.kind ??
       (meta && isOfflineImageMeta(meta)
         ? "image"
         : cachedMime.startsWith("image/")
           ? "image"
-          : "pdf");
+          : isNonPdfDoc
+            ? "any"
+            : "pdf");
     const headerOk =
       kind === "image"
         ? isImageHeader(bytes)
         : kind === "any"
-          ? isPdfHeader(bytes) || isImageHeader(bytes)
+          ? bytes.byteLength > 0
           : isPdfHeader(bytes);
     if (!headerOk || (minExpected > 0 && bytes.byteLength < minExpected)) {
       await cache.delete(buildOfflinePdfCacheKey(id)).catch(() => {});
@@ -590,6 +649,252 @@ export async function triggerOfflineLocalDownload(fileId: string, fallbackName: 
     bytes.byteOffset + bytes.byteLength,
   ) as ArrayBuffer;
   const blob = new Blob([blobBuffer], { type: mimeType });
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = filename;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return true;
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+  }
+}
+
+/* ============================================================================
+   Recently Studied Full PDFs (1-week retention, strictly complete PDFs only)
+   ============================================================================ */
+
+function buildRecentFullPdfCacheKey(fileId: string): string {
+  return `https://recent-full-pdf.local/file?id=${encodeURIComponent(fileId.trim())}`;
+}
+
+function emitRecentFullPdfChange(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent(RECENT_FULL_PDF_CHANGE_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+function readRawRecentFullIndex(): OfflinePdfMeta[] {
+  const storage = getSafeStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(RECENT_FULL_PDF_INDEX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidMeta).sort((a, b) => b.savedAt - a.savedAt);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentFullIndex(items: OfflinePdfMeta[]): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  const sorted = [...items].sort((a, b) => b.savedAt - a.savedAt);
+  try {
+    storage.setItem(RECENT_FULL_PDF_INDEX_KEY, JSON.stringify(sorted));
+  } catch {
+    // ignore quota errors
+  }
+  emitRecentFullPdfChange();
+}
+
+export function isRecentFullPdfExpired(
+  meta: Pick<OfflinePdfMeta, "savedAt" | "expiresAt">,
+  now: number = Date.now(),
+): boolean {
+  const expiresAt =
+    typeof meta.expiresAt === "number" && Number.isFinite(meta.expiresAt)
+      ? meta.expiresAt
+      : meta.savedAt + RECENT_FULL_PDF_TTL_MS;
+  return expiresAt <= now;
+}
+
+export async function pruneExpiredRecentlyStudiedFullPdfs(now: number = Date.now()): Promise<number> {
+  const all = readRawRecentFullIndex();
+  const active: OfflinePdfMeta[] = [];
+  const expiredIds: string[] = [];
+  for (const item of all) {
+    if (isRecentFullPdfExpired(item, now)) expiredIds.push(item.fileId);
+    else active.push(item);
+  }
+  if (expiredIds.length === 0) return 0;
+  writeRecentFullIndex(active);
+  if (hasCacheApi()) {
+    try {
+      const cache = await window.caches.open(RECENT_FULL_PDF_CACHE_NAME);
+      await Promise.all(expiredIds.map((id) => cache.delete(buildRecentFullPdfCacheKey(id)).catch(() => false)));
+    } catch {
+      // ignore
+    }
+  }
+  return expiredIds.length;
+}
+
+/** Lists all non-expired recently studied FULL PDFs (7-day retention), excluding ones already explicitly saved offline. */
+export function listRecentlyStudiedFullPdfs(now: number = Date.now()): OfflinePdfMeta[] {
+  const explicitIds = new Set(listOfflinePdfs().map((item) => item.fileId));
+  return readRawRecentFullIndex().filter(
+    (item) => !isRecentFullPdfExpired(item, now) && !explicitIds.has(item.fileId),
+  );
+}
+
+export function subscribeRecentlyStudiedFullPdfs(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === RECENT_FULL_PDF_INDEX_KEY || e.key === OFFLINE_PDF_INDEX_KEY) callback();
+  };
+  window.addEventListener(RECENT_FULL_PDF_CHANGE_EVENT, callback);
+  window.addEventListener(OFFLINE_PDF_CHANGE_EVENT, callback);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(RECENT_FULL_PDF_CHANGE_EVENT, callback);
+    window.removeEventListener(OFFLINE_PDF_CHANGE_EVENT, callback);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/**
+ * Persists a complete (100% verified, never partial) PDF into the 1-week
+ * Recently Studied Full PDFs cache bucket.
+ */
+export async function recordRecentlyStudiedFullPdf(input: {
+  fileId: string;
+  name: string;
+  bytes: Uint8Array;
+  expectedTotalBytes?: number | null | undefined;
+  mimeType?: string | null | undefined;
+  md5Checksum?: string | null | undefined;
+  classLabel?: string | undefined;
+  href?: string | undefined;
+}): Promise<boolean> {
+  const id = input.fileId.trim();
+  if (!id || !hasCacheApi()) return false;
+  if (!input.bytes || input.bytes.byteLength < 128) return false;
+  if (
+    typeof input.expectedTotalBytes === "number" &&
+    input.expectedTotalBytes > 0 &&
+    input.bytes.byteLength < input.expectedTotalBytes
+  ) {
+    // Strictly reject partial PDFs.
+    return false;
+  }
+  const hasPdfMagic =
+    input.bytes[0] === 0x25 && input.bytes[1] === 0x50 && input.bytes[2] === 0x44 && input.bytes[3] === 0x46;
+  if (!hasPdfMagic) return false;
+
+  try {
+    const cache = await window.caches.open(RECENT_FULL_PDF_CACHE_NAME);
+    const copy = input.bytes.slice();
+    await cache.put(
+      buildRecentFullPdfCacheKey(id),
+      new Response(copy, {
+        status: 200,
+        headers: {
+          "Content-Type": input.mimeType?.trim() || "application/pdf",
+          "Content-Length": String(copy.byteLength),
+          "X-Lambda-Saved-At": String(Date.now()),
+        },
+      }),
+    );
+
+    const savedAt = Date.now();
+    const meta: OfflinePdfMeta = {
+      fileId: id,
+      name: input.name,
+      mimeType: input.mimeType ?? "application/pdf",
+      md5Checksum: input.md5Checksum ?? null,
+      sizeBytes: copy.byteLength,
+      classLabel: input.classLabel,
+      href: input.href,
+      savedAt,
+      expiresAt: savedAt + RECENT_FULL_PDF_TTL_MS,
+    };
+
+    const existing = readRawRecentFullIndex().filter(
+      (item) => item.fileId !== id && !isRecentFullPdfExpired(item, savedAt),
+    );
+    const next = [meta, ...existing];
+    if (next.length > MAX_RECENT_FULL_PDFS) {
+      const dropped = next.splice(MAX_RECENT_FULL_PDFS);
+      await Promise.all(
+        dropped.map((d) => cache.delete(buildRecentFullPdfCacheKey(d.fileId)).catch(() => false)),
+      );
+    }
+    writeRecentFullIndex(next);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function readRecentlyStudiedFullPdfBytes(fileId: string): Promise<Uint8Array | null> {
+  const id = fileId.trim();
+  if (!id || !hasCacheApi()) return null;
+  const meta = readRawRecentFullIndex().find((item) => item.fileId === id);
+  if (meta && isRecentFullPdfExpired(meta)) {
+    await removeRecentlyStudiedFullPdf(id);
+    return null;
+  }
+  try {
+    const cache = await window.caches.open(RECENT_FULL_PDF_CACHE_NAME);
+    const hit = await cache.match(buildRecentFullPdfCacheKey(id));
+    if (!hit) return null;
+    const bytes = new Uint8Array(await hit.arrayBuffer());
+    if (bytes.byteLength < 128) return null;
+    if (
+      !(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)
+    ) {
+      await removeRecentlyStudiedFullPdf(id);
+      return null;
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+export async function removeRecentlyStudiedFullPdf(fileId: string): Promise<boolean> {
+  const id = fileId.trim();
+  if (!id) return false;
+  let deleted = false;
+  if (hasCacheApi()) {
+    try {
+      const cache = await window.caches.open(RECENT_FULL_PDF_CACHE_NAME);
+      deleted = await cache.delete(buildRecentFullPdfCacheKey(id));
+    } catch {
+      deleted = false;
+    }
+  }
+  const existing = readRawRecentFullIndex();
+  const next = existing.filter((item) => item.fileId !== id);
+  if (next.length !== existing.length) {
+    writeRecentFullIndex(next);
+    return true;
+  }
+  return deleted;
+}
+
+export async function triggerRecentFullLocalDownload(fileId: string, fallbackName: string): Promise<boolean> {
+  const meta = readRawRecentFullIndex().find((item) => item.fileId === fileId.trim());
+  const bytes = await readRecentlyStudiedFullPdfBytes(fileId);
+  if (!bytes || typeof document === "undefined" || typeof URL === "undefined") {
+    return false;
+  }
+  const filename = ensureDownloadFilename(meta?.name || fallbackName, "application/pdf");
+  const blobBuffer = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+  const blob = new Blob([blobBuffer], { type: "application/pdf" });
   const blobUrl = URL.createObjectURL(blob);
   try {
     const a = document.createElement("a");

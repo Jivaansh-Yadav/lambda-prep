@@ -410,14 +410,7 @@ export type AnomalyAlert = {
 
 /** Clean highlight strip flagging bounce spikes, traffic drops, broken links, schema drift, or D1 headroom. */
 export function AnomalyAlertsStrip({ alerts }: { alerts: AnomalyAlert[] }) {
-  if (alerts.length === 0) {
-    return (
-      <div className="flex items-center gap-2.5 rounded-xl border border-[var(--green-ink)]/20 bg-[var(--green-soft)]/60 px-4 py-2.5 text-xs text-[var(--green-ink)]">
-        <CheckCircle2 size={15} className="shrink-0" aria-hidden="true" />
-        <span className="font-medium">All health checks look normal for this timeframe.</span>
-      </div>
-    );
-  }
+  if (alerts.length === 0) return null;
 
   return (
     <div className="space-y-2" role="region" aria-label="Anomalies and alerts">

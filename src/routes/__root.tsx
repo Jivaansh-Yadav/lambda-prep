@@ -10,10 +10,16 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
+import { WifiOff, X } from "lucide-react";
 
 import { Header, Footer, ContactMessageDialog } from "@/components/lambda-prep/shell";
 import { TimetableAnnouncementModal } from "@/components/lambda-prep/timetable-announcement-modal";
+import { NewYear2027Popup } from "@/components/lambda-prep/new-year-popup";
 import { PdfCardHoverPreview } from "@/components/lambda-prep/pdf-card-hover-preview";
+import { CardSpotlightLayer } from "@/components/lambda-prep/card-spotlight-layer";
+import { SmartTooltipLayer } from "@/components/lambda-prep/smart-tooltip-layer";
+import { DynamicIsland } from "@/components/lambda-prep/dynamic-island";
+import { EasterEggQuotePopup } from "@/components/lambda-prep/easter-egg-quote";
 import { DoxxmarksLink } from "@/components/lambda-prep/doxxmarks-link";
 import { SITE_URL, OG_IMAGE } from "@/lib/lambda-prep";
 import appCss from "../styles.css?url";
@@ -29,6 +35,7 @@ import {
   getOfflineStorageUsedBytes,
   listOfflinePdfs,
   pruneExpiredOfflinePdfs,
+  pruneExpiredRecentlyStudiedFullPdfs,
 } from "../lib/offline-pdf-store";
 import { PDF_CACHE_NAME, PDF_CHUNK_CACHE_TTL_MS } from "../lib/pdf-cache-api";
 import { formatFileSize } from "../lib/format";
@@ -374,6 +381,7 @@ function RootComponent() {
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [isOnline, setIsOnline] = useState(true);
+  const [offlineToastVisible, setOfflineToastVisible] = useState(false);
 
   // Recover seamlessly once per session if a deploy replaced hashed JS/CSS chunks.
   useEffect(() => {
@@ -420,17 +428,18 @@ function RootComponent() {
         chunkCacheEntries,
       };
     });
-    void pruneExpiredOfflinePdfs().then((pruned) => {
+    void Promise.all([pruneExpiredOfflinePdfs(), pruneExpiredRecentlyStudiedFullPdfs()]).then(([pruned]) => {
       const saved = listOfflinePdfs();
       const used = formatFileSize(getOfflineStorageUsedBytes(saved)) ?? "0 B";
+      const days = Math.round(OFFLINE_PDF_TTL_MS / (24 * 60 * 60 * 1000));
       if (pruned > 0) {
         logDevEvent("offline", `Pruned ${pruned} expired offline PDF${pruned === 1 ? "" : "s"}`, {
-          detail: `${saved.length} active (${used}) · TTL 7d`,
+          detail: `${saved.length} active (${used}) · TTL ${days}d`,
           onceKey: "offline:init",
         });
       } else {
         logDevEvent("offline", "Offline store ready", {
-          detail: `${saved.length} full PDFs (${used}) · TTL 7d`,
+          detail: `${saved.length} full PDFs (${used}) · TTL ${days}d`,
           onceKey: "offline:init",
         });
       }
@@ -455,12 +464,13 @@ function RootComponent() {
       });
   }, []);
 
-  // Always redirect to /offline whenever there is no internet connection.
+  // Always redirect to /offline and show a clear toast whenever there is no internet connection.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const syncConnectivity = () => {
       const online = navigator.onLine;
       setIsOnline(online);
+      setOfflineToastVisible(!online);
       if (!online && pathname !== "/offline") {
         void router.navigate({ to: "/offline", replace: true });
       }
@@ -492,11 +502,11 @@ function RootComponent() {
       <ThemeProvider>
         <I18nProvider>
           <SkipToContent />
+          <Header />
           {/* The page surface. It is opaque and stacked above the docked
               footer, which is what hides the footer until the last screen —
               see .site-content / .site-footer-dock in styles.css. */}
           <div className="site-content">
-            <Header />
             {/* Skipping to #main-content focuses this wrapper and lands the
                 reader on the page's own <main>; tabIndex={-1} makes a non-form
                 element an accepted focus target. */}
@@ -507,7 +517,30 @@ function RootComponent() {
           </div>
           <Footer />
           <PdfCardHoverPreview />
+          <CardSpotlightLayer />
+          <SmartTooltipLayer />
+          <EasterEggQuotePopup />
+          {!pathname.startsWith("/admin") && pathname !== "/offline" && <DynamicIsland />}
           {pathname !== "/offline" && isOnline && <TimetableAnnouncementModal />}
+          {pathname !== "/offline" && isOnline && <NewYear2027Popup />}
+          {offlineToastVisible && (
+            <div className="lp-offline-toast" role="status" aria-live="polite" data-testid="offline-toast">
+              <span className="lp-offline-toast-icon" aria-hidden="true">
+                <WifiOff size={15} />
+              </span>
+              <span className="lp-offline-toast-text">
+                You&apos;re offline — continue studying your saved PDFs.
+              </span>
+              <button
+                type="button"
+                className="lp-offline-toast-close"
+                onClick={() => setOfflineToastVisible(false)}
+                aria-label="Dismiss offline notice"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
         </I18nProvider>
       </ThemeProvider>
     </QueryClientProvider>

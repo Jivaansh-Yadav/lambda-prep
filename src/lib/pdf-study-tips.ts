@@ -23,7 +23,8 @@ export type PdfStudyTip = {
     | "commerce"
     | "hindi"
     | "exams"
-    | "pun";
+    | "pun"
+    | "motivation";
 };
 
 export const PDF_STUDY_TIPS: readonly PdfStudyTip[] = [
@@ -123,6 +124,38 @@ export const PDF_STUDY_TIPS: readonly PdfStudyTip[] = [
   {
     category: "doxxmarks",
     text: "Build confidence step by step: Doxxmarks revision first, practice paper second, review third.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Ready for real exam pressure? Launch Quiz Mode on Doxxmarks to test your speed and accuracy.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Take a timed chapter quiz in Doxxmarks right after reading this PDF to lock it in memory.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Don't just skim answers — switch on Doxxmarks Quiz Mode and score yourself honestly.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Treat Doxxmarks quizzes like mini board exams: timer on, notes closed, zero peeking.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Finished revising a unit? Drill mixed MCQs in Doxxmarks Quiz Mode to catch blind spots fast.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Check your Doxxmarks quiz accuracy after every chapter and retake weak topics until you hit 90%+.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Swap passive re-reading for a 5-minute Doxxmarks Quiz Mode sprint — active recall wins boards.",
+  },
+  {
+    category: "doxxmarks",
+    text: "Warm up with a quick Doxxmarks test before attempting a full 3-hour specimen paper here.",
   },
 
   // Using this PDF viewer & library effectively (12 tips)
@@ -644,6 +677,27 @@ export const PDF_STUDY_TIPS: readonly PdfStudyTip[] = [
   { category: "pun", text: "Brain during exam: 4K playback of a 2019 meme, 144p on Chapter 4." },
   { category: "pun", text: "Group study rule: 10% chapters, 90% debating who is more cooked." },
   { category: "pun", text: "Closing this tab won't delete the chapter — better read it once while it's loaded." },
+  { category: "pun", text: "Stay pawsitive! One solved past paper at a time beats ten panicked re-reads." },
+  { category: "pun", text: "You're doing berry sweet work today — keep those formulas rolling." },
+  { category: "pun", text: "Remember, you're one in a melon. Don't compare your prep clock to anyone else's." },
+  { category: "pun", text: "Lettuce stay in touch with the syllabus — a quick 10-minute skim beats forgetting it." },
+
+  // Motivational board-exam quotes (15) — also used for the 3-click λ easter egg
+  { category: "motivation", text: "Small focused sessions beat marathon panic. Ten honest minutes today compounds into calm on exam day." },
+  { category: "motivation", text: "You don't need to finish the whole syllabus tonight — you just need to understand the next page better than yesterday." },
+  { category: "motivation", text: "Every hard question you stumble on during practice is one fewer surprise waiting in the exam hall." },
+  { category: "motivation", text: "Confidence isn't loud. It's the quiet feeling after you've actually worked through the past paper." },
+  { category: "motivation", text: "Progress looks slow right until the week everything clicks together. Keep showing up." },
+  { category: "motivation", text: "A neat attempt beats a blank page, and a calm mind beats a rushed one every single time." },
+  { category: "motivation", text: "Your effort on ordinary days is what makes your exam day feel ordinary instead of scary." },
+  { category: "motivation", text: "Rest is part of revision too. Tired brains leak marks that fresh brains catch effortlessly." },
+  { category: "motivation", text: "Stop chasing perfection on page one. Momentum turns shaky starts into solid scores." },
+  { category: "motivation", text: "Future you in the exam hall is cheering for the person who didn't close this PDF early." },
+  { category: "motivation", text: "Tough chapters are like stiff jar lids — they feel impossible right before they pop open." },
+  { category: "motivation", text: "One solved numerical teaches more than staring at five solved examples with a highlighter." },
+  { category: "motivation", text: "Consistency is a superpower most people ignore until the final week. You already started." },
+  { category: "motivation", text: "Marks measure a single morning, not your whole potential — so breathe deep and do your cleanest work." },
+  { category: "motivation", text: "You've already survived every tricky test you worried about before. You'll handle this one too." },
 ];
 
 /** Returns a random study tip, avoiding immediate repetition when `excludeText` is passed. */
@@ -666,4 +720,17 @@ export function pickRandomStudyTip(
   const source = pool.length > 0 ? pool : PDF_STUDY_TIPS;
   const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * source.length);
   return source[idx] ?? PDF_STUDY_TIPS[0]!;
+}
+
+/** Returns a random motivational quote (for the 3-click λ easter egg & quiet moments). */
+export function pickRandomMotivationQuote(
+  excludeText?: string | null,
+  rng: () => number = Math.random,
+): PdfStudyTip {
+  const motivational = PDF_STUDY_TIPS.filter((tip) => tip.category === "motivation");
+  const base = motivational.length > 0 ? motivational : PDF_STUDY_TIPS;
+  const pool = excludeText ? base.filter((tip) => tip.text !== excludeText) : base;
+  const source = pool.length > 0 ? pool : base;
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * source.length);
+  return source[idx] ?? base[0]!;
 }

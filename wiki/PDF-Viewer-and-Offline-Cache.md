@@ -18,7 +18,7 @@ The in-app PDF reader (`src/components/lambda-prep/pdf-reader.tsx`) replaces pas
 
 ---
 
-## Offline Cache Badge & 7-Day TTL
+## Offline Cache Badge & 30-Day / 7-Day Retention
 
 ### Why the badge behavior changed (legacy vs. current)
 - **Legacy behavior (removed):** Whenever the initial `512 KiB` byte-range slice hit `pdf-chunks-v1`, `openChunkedPdfSession()` set `cacheSource = "browser"`, which rendered the **Offline Cache** badge even when most of the PDF was still on Google Drive. That misled students into assuming the entire file was available offline.
@@ -27,14 +27,13 @@ The in-app PDF reader (`src/components/lambda-prep/pdf-reader.tsx`) replaces pas
   2. Fully covered by `pdf-chunks-v1` (`progressiveDone === true`, i.e. `data.byteLength >= totalBytes`).
   Partial chunk hits now preserve their speed benefit while reporting their true stored origin (`x-lambda-cache` → `"hit"` or `"miss"`).
 
-### 7-day retention policy
+### 30-day saved offline & 7-day recent retention policy
 - **Legacy behavior (removed):** Neither `offline-pdfs-v1` nor `pdf-chunks-v1` expired entries by age; files persisted indefinitely until manual removal or browser quota eviction.
-- **Current behavior:** Both stores enforce a strict **7-day TTL**:
-  - `OFFLINE_PDF_TTL_MS = 7 * 24 * 60 * 60 * 1000` in `src/lib/offline-pdf-store.ts`.
+- **Current behavior:** Explicitly saved PDFs and recent cache slices use tailored retention windows:
+  - `OFFLINE_PDF_TTL_MS = 30 * 24 * 60 * 60 * 1000` (**30 days**) in `src/lib/offline-pdf-store.ts` for explicitly saved offline PDFs (`offline-pdfs-v1`).
   - Stamps `savedAt`, `expiresAt`, and response headers `X-Lambda-Saved-At` / `X-Lambda-Expires-At`.
-  - Legacy entries saved before `expiresAt` existed fall back cleanly to `savedAt + OFFLINE_PDF_TTL_MS`.
   - `listOfflinePdfs()`, `readOfflinePdfBytes()`, and idle startup `pruneExpiredOfflinePdfs()` automatically purge expired copies.
-  - `PDF_CHUNK_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000` in `src/lib/pdf-cache-api.ts` stamps `X-Lambda-Cached-At` on every chunk and evicts expired chunks on read and during `runPdfCacheHousekeeping()`.
+  - `PDF_CHUNK_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000` (**7 days**) in `src/lib/pdf-cache-api.ts` stamps `X-Lambda-Cached-At` on every chunk, powers the **Recently studied** section on `/offline` (showing fully cached PDFs only), and evicts expired chunks on read and during `runPdfCacheHousekeeping()`.
 
 ---
 
@@ -88,7 +87,7 @@ Google Drive quotas (~1,000 req / 100s) can temporarily return `429` or `503` du
 | --- | --- |
 | `src/components/lambda-prep/pdf-reader.tsx` | PDF.js viewer, 3×3s 429 retry loop, Drive preview fallback |
 | `src/lib/pdf-range-transport.ts` | Adaptive byte-range streaming, full-file-only `browser` badge check, `isRateLimitedPdfError()` |
-| `src/lib/offline-pdf-store.ts` | Dedicated `offline-pdfs-v1` bucket, `OFFLINE_PDF_TTL_MS` (7 days), auto-expiry |
+| `src/lib/offline-pdf-store.ts` | Dedicated `offline-pdfs-v1` bucket, `OFFLINE_PDF_TTL_MS` (30 days), auto-expiry |
 | `src/lib/pdf-cache-api.ts` | `pdf-chunks-v1` byte-range cache, `PDF_CHUNK_CACHE_TTL_MS` (7 days), housekeeping |
 | `src/components/lambda-prep/pdf-ink-layer.tsx` | Pointer drawing layer & fast-stroke flush fix |
 | `src/lib/pdf-viewer.ts` | Taper pen geometry & velocity/pressure width curve |

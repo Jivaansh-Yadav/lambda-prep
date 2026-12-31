@@ -11,7 +11,7 @@
 export const DOXXMARKS_ORIGIN = "https://doxxmarks.pages.dev";
 
 /** Where the link was clicked, recorded as utm_medium and in outbound_clicks. */
-export type DoxxmarksEntry = "lp" | "class-hub";
+export type DoxxmarksEntry = "lp" | "class-hub" | "popup";
 
 export type DoxxmarksLinkOptions = {
   /** Lambda Prep board — ICSE or ISC. */
@@ -20,6 +20,8 @@ export type DoxxmarksLinkOptions = {
   classSlug?: string | null;
   /** Optional subject name, used only where the click was already subject-scoped. */
   subject?: string | null;
+  /** Optional campaign tag recorded as utm_campaign. */
+  campaign?: string | null;
 };
 
 /**
@@ -55,5 +57,6 @@ export function doxxmarksUrl(entry: DoxxmarksEntry, options: DoxxmarksLinkOption
 
   params.set("utm_source", "lambda-prep");
   params.set("utm_medium", entry);
+  if (options.campaign) params.set("utm_campaign", options.campaign);
   return url.toString();
 }

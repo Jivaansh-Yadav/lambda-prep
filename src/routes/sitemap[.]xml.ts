@@ -15,14 +15,15 @@ interface SitemapEntry {
  * canonical tags and OG tags. Dates are each route's last-content-change
  * date; bump them when a page's visible content meaningfully changes. */
 const STATIC_ENTRIES: readonly SitemapEntry[] = [
-  { path: '/', priority: '1.0', lastmod: '2026-10-23' },
-  { path: '/resources', priority: '0.9', lastmod: '2026-10-23' },
+  { path: '/', priority: '1.0', lastmod: '2026-12-31' },
+  { path: '/resources', priority: '0.9', lastmod: '2026-12-31' },
   { path: '/resources/cisce', priority: '0.7', lastmod: '2026-10-22' },
   { path: '/resources/community', priority: '0.7', lastmod: '2026-10-23' },
-  { path: '/timetables', priority: '0.9', lastmod: '2026-12-14' },
-  { path: '/timetables/icse-2027', priority: '0.9', lastmod: '2026-12-14' },
-  { path: '/timetables/isc-2027', priority: '0.9', lastmod: '2026-12-14' },
-  { path: '/contribute', priority: '0.6', lastmod: '2026-10-23' },
+  { path: '/flicky-talkie', priority: '0.8', lastmod: '2026-12-31' },
+  { path: '/timetables', priority: '0.9', lastmod: '2026-12-31' },
+  { path: '/timetables/icse-2027', priority: '0.9', lastmod: '2026-12-31' },
+  { path: '/timetables/isc-2027', priority: '0.9', lastmod: '2026-12-31' },
+  { path: '/contribute', priority: '0.6', lastmod: '2026-12-31' },
   ...classes.map(cls => ({
     path: `/classes/${cls.slug}`,
     priority: '0.8',

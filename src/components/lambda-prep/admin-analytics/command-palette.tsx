@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Lock,
   Mail,
+  MessageSquareText,
   RefreshCw,
   Search,
   Star,
@@ -35,7 +36,8 @@ export type AdminPaletteSection =
   | 'manage'
   | 'contributions'
   | 'messages'
-  | 'issues';
+  | 'issues'
+  | 'ai-chat';
 
 type PaletteItem = {
   id: string;
@@ -145,6 +147,15 @@ export function AdminCommandPalette({
         icon: <Flag size={15} />,
         keywords: 'broken link typo wrong paper reports issues flag files',
         onSelect: close(() => onNavigate('issues')),
+      },
+      {
+        id: 'nav-ai-chat',
+        group: 'Navigate',
+        label: 'AI Chat',
+        hint: '8',
+        icon: <MessageSquareText size={15} />,
+        keywords: 'ai chat assistant copilot wiki readme codebase analytics nemotron',
+        onSelect: close(() => onNavigate('ai-chat')),
       },
     ];
 

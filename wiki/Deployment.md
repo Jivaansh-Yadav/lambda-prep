@@ -45,8 +45,12 @@ Notes that have bitten before:
 - **Node ≥ 22.12.** Vite 8 declares `^20.19.0 || >=22.12.0`; `.nvmrc` pins `22` so the build never depends on whatever the image happens to default to.
 - **`nodejs_compat` is not optional.** Without it the worker fails at import time with a node-builtin error and Pages shows a 500 on every route with no useful log line.
 - **Output directory is `dist`, not `.output`.** The Pages preset writes to `dist`; pointing the project at `.output` produces a “no `_worker.js`” error.
-- **Apply `schema.sql` to D1 after schema bumps.** The Admin Panel checks `schema_version` (`v3` currently) and displays an alert if tables are missing:
+- **Upgrade D1 safely after schema bumps.** The Admin Panel checks `schema_version` (`v6` currently) and displays an alert if tables are missing:
   ```bash
+  # Upgrade existing DB safely (checks PRAGMA table_info before indexing):
+  node scripts/d1-migrate-v6.mjs --remote
+
+  # Fresh database only:
   npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
   ```
 - **`public/_headers` and `public/_redirects` are copied into `dist` by Nitro**, then Pages applies them at the edge. Nitro also appends a fallback rule to `_headers` for unmatched routes.
@@ -59,6 +63,9 @@ Notes that have bitten before:
 | :--- | :--- | :--- | :--- |
 | `DB` | Pages D1 binding (`wrangler.toml`) | for counters/admin/reports | Cloudflare D1 database (`lambda-prep-db`) |
 | `ADMIN_PASSCODE` | Pages env (secret) | for `/admin` | The gate's passcode — unset means every admin server function rejects every attempt |
+| `ADMIN_SESSION_SECRET` | Pages env (secret) | optional | Dedicated HMAC-SHA256 key for admin session cookies (falls back to `ADMIN_PASSCODE`) |
+| `NVIDIA_FLICKY_API_KEY` | Pages env (secret) | optional | Server-side NVIDIA NIM key powering student **Flicky-Talkie** AI chat |
+| `NVIDIA_ADMIN_API_KEY` | Pages env (secret) | optional | Server-side NVIDIA NIM key powering **Admin Flicky** AI copilot & executive summaries |
 | `CLOUDFLARE_ACCOUNT_ID` | GitHub Actions secret | for dataset pipeline | Used by `fetch-credentials.mjs` to read `drive_integration` from D1 |
 | `CLOUDFLARE_D1_API_TOKEN` | GitHub Actions secret | for dataset pipeline | Scoped D1 read token |
 | `CLOUDFLARE_D1_DATABASE_ID` | GitHub Actions secret | optional | Auto-read from `wrangler.toml` if omitted |

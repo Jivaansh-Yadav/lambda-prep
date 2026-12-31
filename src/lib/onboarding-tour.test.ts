@@ -36,6 +36,21 @@ describe('onboarding tour persistence', () => {
     expect(shouldShowOnboardingTour(storage, 'watch')).toBe(true);
   });
 
+  it('clears legacy v1 and v2 completion keys so returning viewers see the updated v3 tour', () => {
+    const storage = createMemoryStorage();
+    storage.setItem('lambda-prep:tour:watch:v1', 'done');
+    storage.setItem('lambda-prep:tour:bookmarks:v1', 'done');
+    storage.setItem('lambda-prep:tour:watch:v2', 'done');
+    storage.setItem('lambda-prep:tour:bookmarks:v2', 'done');
+
+    expect(shouldShowOnboardingTour(storage, 'watch')).toBe(true);
+    expect(storage.getItem('lambda-prep:tour:watch:v1')).toBeNull();
+    expect(storage.getItem('lambda-prep:tour:bookmarks:v1')).toBeNull();
+    expect(storage.getItem('lambda-prep:tour:watch:v2')).toBeNull();
+    expect(storage.getItem('lambda-prep:tour:bookmarks:v2')).toBeNull();
+    expect(ONBOARDING_STORAGE_KEYS.watch).toContain(':v3');
+  });
+
   it('handles missing or throwing storage gracefully', () => {
     expect(shouldShowOnboardingTour(null, 'watch')).toBe(false);
     const broken: StorageLike = {

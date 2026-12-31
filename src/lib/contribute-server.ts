@@ -22,12 +22,16 @@ import {
   isTrustedDriveLink,
   resolveUploadType,
 } from "./upload-policy";
+import { resolveFileByMd5 } from "./resource-lookup-server";
+import { sanitizeFlickyUserId } from "./flicky-prompt-log";
+import { RateLimiter } from "./rate-limit";
+import { ensureV6PromptAndInboxSchema } from "./schema-compat-server";
 
 // ---------------------------------------------------------------------
 // Community "Contribute a resource" flow: lets any visitor submit a
 // study-material file (or a link to one already on Drive) for the admin
 // to review and fold into the real resource datasets. Every submission
-// becomes one row in Neon (table: resource_contributions) — never
+// becomes one row in Cloudflare D1 (table: resource_contributions) — never
 // written straight into the live resource JSON — so nothing public-facing
 // changes until an admin reviews it from the "Manage resources" panel.
 //
@@ -68,9 +72,8 @@ const MAX_LINK_LENGTH = 512;
 // Light per-IP throttle — same shape as the resource-comments limiter:
 // a brake on casual spam/abuse, not a hard security boundary. In-memory
 // only, resets on deploy/restart.
-const MAX_SUBMISSIONS = 5;
-const WINDOW_MS = 30 * 60 * 1000; // 30 minutes
-const submissionsByIp = new Map<string, { count: number; windowStart: number }>();
+const RATE_RULE = { max: 5, windowMs: 30 * 60 * 1000 }; // 5 submissions / 30 min
+const contributionLimiter = new RateLimiter();
 
 function getClientIp(): string {
   try {
@@ -81,14 +84,7 @@ function getClientIp(): string {
 }
 
 function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const rec = submissionsByIp.get(ip);
-  if (!rec || now - rec.windowStart > WINDOW_MS) {
-    submissionsByIp.set(ip, { count: 1, windowStart: now });
-    return false;
-  }
-  rec.count += 1;
-  return rec.count > MAX_SUBMISSIONS;
+  return contributionLimiter.hit(ip, RATE_RULE).limited;
 }
 
 
@@ -122,6 +118,7 @@ export type ContributeDetails = {
   description: string;
   contributorAlias: string;
   contactMethod: string;
+  userId: string | null;
 };
 
 function validateDetails(d: Record<string, unknown>): ContributeDetails {
@@ -132,6 +129,7 @@ function validateDetails(d: Record<string, unknown>): ContributeDetails {
   const description = typeof d["description"] === "string" ? d["description"].trim() : "";
   const contributorAlias = typeof d["contributorAlias"] === "string" ? d["contributorAlias"].trim() : "";
   const contactMethod = typeof d["contactMethod"] === "string" ? d["contactMethod"].trim() : "";
+  const userId = sanitizeFlickyUserId(d["userId"]);
 
   if (!fileName) throw new Error("File name is required.");
   if (!classSlug) throw new Error("Class is required.");
@@ -145,7 +143,7 @@ function validateDetails(d: Record<string, unknown>): ContributeDetails {
   if (contributorAlias.length > MAX_ALIAS_LENGTH) throw new Error("Alias is too long.");
   if (contactMethod.length > MAX_CONTACT_LENGTH) throw new Error("Contact details are too long.");
 
-  return { fileName, classSlug, classLabel, subject, description, contributorAlias, contactMethod };
+  return { fileName, classSlug, classLabel, subject, description, contributorAlias, contactMethod, userId };
 }
 
 export type SubmitContributionResult =
@@ -388,6 +386,7 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
     }
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       // Idempotent: a retried confirm (or a double submit) returns the row
       // that already exists instead of creating a second one.
       const existingRow = await db
@@ -400,8 +399,8 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
         .prepare(
           `INSERT INTO resource_contributions
              (submission_type, file_name, class_slug, subject, description, contributor_alias,
-              drive_file_id, drive_file_link, contact_method, created_at)
-           VALUES ('upload', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              drive_file_id, drive_file_link, contact_method, user_id, created_at)
+           VALUES ('upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            RETURNING id`
         )
         .bind(
@@ -413,6 +412,7 @@ export const submitContributionUploaded = createServerFn({ method: "POST" })
           uploaded.id,
           uploaded.webViewLink,
           data.details.contactMethod,
+          data.details.userId,
           nowIso()
         )
         .first<{ id: number }>();
@@ -450,12 +450,13 @@ export const submitContributionLink = createServerFn({ method: "POST" })
     }
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       const row = await db
         .prepare(
           `INSERT INTO resource_contributions
              (submission_type, file_name, class_slug, subject, description, contributor_alias,
-              shared_drive_link, contact_method, created_at)
-           VALUES ('drive_link', ?, ?, ?, ?, ?, ?, ?, ?)
+              shared_drive_link, contact_method, user_id, created_at)
+           VALUES ('drive_link', ?, ?, ?, ?, ?, ?, ?, ?, ?)
            RETURNING id`
         )
         .bind(
@@ -466,6 +467,7 @@ export const submitContributionLink = createServerFn({ method: "POST" })
           data.details.contributorAlias || null,
           data.driveLink,
           data.details.contactMethod,
+          data.details.userId,
           nowIso()
         )
         .first<{ id: number }>();
@@ -500,6 +502,7 @@ export type AdminContributionRow = {
   sharedDriveLink: string | null;
   contactMethod: string;
   status: ContributionStatus;
+  reviewNote: string | null;
 };
 
 export type AdminContributionsResult =
@@ -508,9 +511,6 @@ export type AdminContributionsResult =
 
 function mapContributionRow(r: Record<string, unknown>): AdminContributionRow {
   return {
-    // Neon returns BIGSERIAL columns as strings (to avoid JS precision loss
-    // on true bigints) — these ids are small enough to round-trip safely
-    // as numbers, so convert explicitly rather than trusting the raw type.
     id: Number(r["id"]),
     createdAt: r["created_at"] as string,
     submissionType: r["submission_type"] as "upload" | "drive_link",
@@ -524,6 +524,7 @@ function mapContributionRow(r: Record<string, unknown>): AdminContributionRow {
     sharedDriveLink: (r["shared_drive_link"] as string | null) ?? null,
     contactMethod: r["contact_method"] as string,
     status: r["status"] as ContributionStatus,
+    reviewNote: typeof r["review_note"] === "string" && r["review_note"].trim() ? r["review_note"] : null,
   };
 }
 
@@ -532,10 +533,11 @@ function mapContributionRow(r: Record<string, unknown>): AdminContributionRow {
  * other admin read. */
 export const getAdminContributions = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
-    const d = data as Record<string, unknown>;
+    const _d = data as Record<string, unknown>;
+    void _d;
     return {};
   })
-  .handler(async ({ data }): Promise<AdminContributionsResult> => {
+  .handler(async (): Promise<AdminContributionsResult> => {
     await requirePasscode();
 
     const db = getDb();
@@ -544,11 +546,12 @@ export const getAdminContributions = createServerFn({ method: "POST" })
     }
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       const result = await db
         .prepare(
           `SELECT id, created_at, submission_type, file_name, class_slug, subject, description,
                   contributor_alias, drive_file_id, drive_file_link, shared_drive_link, contact_method,
-                  status
+                  status, review_note
            FROM resource_contributions
            ORDER BY created_at DESC`
         )
@@ -565,19 +568,19 @@ export const getAdminContributions = createServerFn({ method: "POST" })
 export type UpdateContributionStatusResult = { ok: true } | { ok: false; reason: string };
 
 /** Updates a single contribution's status (approved/rejected/pending) and
- * optional admin note — the admin's review action after checking the
- * uploaded file or shared link themselves. Doesn't touch Drive or the
- * live resource datasets; that's still a manual step via "Manage
- * resources" / "Update resource datasets" once the admin has decided to
- * fold a contribution in. */
+ * optional reviewer note (delivered to the contributor's Fliky notifications). */
 export const updateContributionStatus = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
-    const d = data as { id?: unknown; status?: unknown };
+    const d = data as { id?: unknown; status?: unknown; reviewNote?: unknown };
     if (typeof d?.id !== "number") throw new Error("Missing id");
     if (d.status !== "pending" && d.status !== "approved" && d.status !== "rejected") {
       throw new Error("Invalid status");
     }
-    return { id: d.id, status: d.status };
+    const reviewNote =
+      typeof d.reviewNote === "string" && d.reviewNote.trim()
+        ? d.reviewNote.trim().slice(0, 600)
+        : null;
+    return { id: d.id, status: d.status, reviewNote };
   })
   .handler(async ({ data }): Promise<UpdateContributionStatusResult> => {
     await requirePasscode();
@@ -586,17 +589,60 @@ export const updateContributionStatus = createServerFn({ method: "POST" })
     if (!db) return { ok: false, reason: "Database isn't configured." };
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       await db
         .prepare(
           `UPDATE resource_contributions
-           SET status = ?, reviewed_at = ?
+           SET status = ?, review_note = COALESCE(?, review_note), reviewed_at = ?
            WHERE id = ?`
         )
-        .bind(data.status, nowIso(), data.id)
+        .bind(data.status, data.reviewNote, nowIso(), data.id)
         .run();
       return { ok: true };
     } catch (error) {
       console.error("[contribute] failed to update status", error);
       return { ok: false, reason: "Could not update the status. Try again." };
     }
+  });
+
+export type DuplicateMd5CheckResult =
+  | { found: false }
+  | {
+      found: true;
+      fileName: string;
+      classLabel: string;
+      subject: string | null;
+      url: string;
+      md5: string;
+    };
+
+/**
+ * Checks whether a dropped/selected file's MD5 already exists in the live
+ * Lambda Prep library so contributors can skip duplicate uploads.
+ */
+export const checkDuplicateResourceMd5 = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const raw = (data as { md5?: unknown })?.md5;
+    const md5 = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (!/^[a-f0-9]{32}$/.test(md5)) {
+      throw new Error("Invalid MD5 checksum.");
+    }
+    return { md5 };
+  })
+  .handler(async ({ data }): Promise<DuplicateMd5CheckResult> => {
+    const hit = await resolveFileByMd5(data.md5);
+    if (!hit) return { found: false };
+    const routePath = hit.source === "cisce" ? "/resources/cisce" : "/resources/community";
+    const params = new URLSearchParams();
+    if (hit.classSlug) params.set("class", hit.classSlug);
+    if (hit.subject) params.set("subject", hit.subject);
+    params.set("md5", data.md5);
+    return {
+      found: true,
+      fileName: hit.name,
+      classLabel: hit.classLabel,
+      subject: hit.subject,
+      url: `${routePath}?${params.toString()}`,
+      md5: data.md5,
+    };
   });

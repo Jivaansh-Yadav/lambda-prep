@@ -8,8 +8,8 @@
 | Bundler | Vite 8 | Client + SSR builds, `@lovable.dev/vite-tanstack-config` supplies the plugin stack |
 | Styling | Tailwind CSS 4 (CSS-first config) | No `tailwind.config.js`; tokens live in `src/styles.css` |
 | Server runtime | Nitro (`cloudflare-module` / `cloudflare-pages`) | One build, two deploy shapes (see [Deployment](Deployment)) |
-| Database | Cloudflare D1 (SQLite) via `env.DB` + `AsyncLocalStorage` | Edge-native, zero TCP pool, schema v3 in `schema.sql` |
-| Tests | Vitest (67 suites, 407 tests) | Unit and component tests beside the code |
+| Database | Cloudflare D1 (SQLite) via `env.DB` + `AsyncLocalStorage` | Edge-native, zero TCP pool, schema v6 (27 tables) in `schema.sql` |
+| Tests | Vitest (81 suites, 500 tests) | Unit and component tests beside the code |
 | Pipeline | Node + Python | Node crawls, Python transforms, Node orchestrates |
 
 ## The request path
@@ -59,11 +59,12 @@ File-based, one file per route, `src/routes/__root.tsx` is the only root layout.
 | `classes.$classId.index.tsx` | `/classes/:classId` | Class hub (`icse-9`, `icse-10`, `isc-11`, `isc-12`), stream tabs, exam countdown |
 | `classes.$classId.$subjectSlug.tsx` | `/classes/:classId/:subjectSlug` | Subject hub with folders, trending strip, and deep-linked file preview |
 | `resources.tsx` + `resources.index/cisce/community.tsx` | `/resources[/cisce|/community]` | `/resources` is global Fuse.js search; the other two are source-scoped browsers |
-| `bookmarks.tsx` | `/bookmarks` | Persistent zero-account bookmarks & labels hub (LS + IndexedDB mirror, share links, backup) |
-| `offline.tsx` | `/offline` | Redesigned Offline Library (7-day cached PDFs/images, search, expiry countdowns, hover popout) |
+| `bookmarks.tsx` | `/bookmarks` | Persistent zero-account bookmarks, labels & Progress Collections hub (LS + IndexedDB mirror, share links, backup) |
+| `offline.tsx` | `/offline` | Offline Library (**30-day** saved PDFs + **7-day** recently studied full PDFs, search, expiry countdowns, hover popout) |
 | `timetables.tsx` + `timetables.index/$examSlug.tsx` | `/timetables[/:examSlug]` | Exam timetables & countdown planners (`icse-2027`, `isc-2027`) |
+| `flicky-talkie.tsx` | `/flicky-talkie` | Dedicated Flicky-Talkie AI tutor with multi-file drag/drop, LaTeX, Mermaid/SVG diagrams & Gemini-style drawer |
 | `contribute.tsx` | `/contribute` | Submission form |
-| `admin.tsx` | `/admin` | Passcode gate, Overview + Reports card, Deep Analytics, Manage, Contributions, Messages, Reports |
+| `admin.tsx` | `/admin` | Passcode gate, Overview, Deep Analytics, Flicky Prompts, Admin AI Copilot, Manage, Contributions, Messages, Reports |
 | `sitemap[.]xml.ts` | `/sitemap.xml` | Real handler, generated per request |
 
 Query-parameter conventions matter because share links depend on them:

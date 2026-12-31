@@ -49,7 +49,7 @@ export const Route = createFileRoute('/resources/')({
 
 /** Seed queries for the idle state — a blank search box gives no hint of what
  * the filename index actually rewards (board codes, school names, doc types). */
-const QUICK_SEARCHES = ['Specimen', 'PYQ 2024', 'Revision notes', '-solution', 'Analysis of Pupil Performance'];
+const QUICK_SEARCHES = ['Specimen', 'PYQ 2024', 'Revision notes', 'Solution', 'Analysis of Pupil Performance'];
 
 const FILE_KIND_META: Record<FileKind, { icon: typeof FileText; tone: string; label: string }> = {
   pdf: { icon: FileText, tone: 'rose', label: FILE_KIND_LABEL.pdf },
@@ -240,7 +240,7 @@ function Resources() {
         matchCount={search.results.length}
         loading={loading}
         error={search.error}
-        placeholder="Search every filename — try “DAIS phy 2024”, “specimen”, “-solution”…"
+        placeholder="Search every filename — try “DAIS phy 2024”, “specimen”, “Solution”…"
         ariaLabel="Search all study resource filenames"
         showSourceFilter
         showClassFilter

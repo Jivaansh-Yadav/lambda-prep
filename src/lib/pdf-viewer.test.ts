@@ -257,18 +257,18 @@ describe("pdf-viewer ink helpers", () => {
       expect(normalizeHexColor("invalid", "#18181b")).toBe("#18181b");
     });
 
-    it("resolves font CSS with weight 400 for Monday Feelings and 600 for others", () => {
+    it("resolves Monday Feelings as the default and sole annotation font", () => {
       const monday = resolveInkFontCss(18, "monday");
       expect(monday).toContain("400 18px");
       expect(monday).toContain("Monday Feelings");
 
-      const serif = resolveInkFontCss(20, "serif");
-      expect(serif).toContain("600 20px");
-      expect(serif).toContain("Georgia");
+      const legacy = resolveInkFontCss(20, "serif");
+      expect(legacy).toContain("400 20px");
+      expect(legacy).toContain("Monday Feelings");
 
       const fallback = resolveInkFontCss(16, undefined);
-      expect(fallback).toContain("600 16px");
-      expect(fallback).toContain("DM Sans");
+      expect(fallback).toContain("400 16px");
+      expect(fallback).toContain("Monday Feelings");
     });
   });
 });

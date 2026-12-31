@@ -1,13 +1,14 @@
 # Lambda Prep — The Complete Site Book
 
-Welcome to the complete technical book for **Lambda Prep**, an edge-native study-resource portal serving **ICSE 9, ICSE 10, ISC 11, and ISC 12**. Every class organizes two independent catalogues — **CISCE** (official board papers & circulars) and **Community** (student-contributed notes, worksheets & past papers) — paired with zero-account bookmarks, a 7-day offline library, exam timetables, inline file reporting, live Google Drive cross-sync, and Cloudflare D1 analytics.
+Welcome to the complete technical book for **Lambda Prep**, an edge-native study-resource portal serving **ICSE 9, ICSE 10, ISC 11, and ISC 12**. Every class organizes two independent catalogues — **CISCE** (official board papers & circulars) and **Community** (student-contributed notes, worksheets & past papers) — paired with zero-account bookmarks, a **30-day offline library** (plus 7-day recent reads), **2027 exam timetables & pastel wall posters**, **Fliky** study companion, inline file reporting, live Google Drive cross-sync, and Cloudflare D1 analytics.
 
 - **Live site:** https://lambda-prep.pages.dev
 - **Repository:** https://github.com/Jivaansh-Yadav/lambda-prep
 - **Canonical origin:** `https://lambda-prep.pages.dev` (`SITE_URL` in `src/lib/lambda-prep.ts`)
-- **Database:** Cloudflare D1 (`lambda-prep-db`, schema **v3**, **26 tables**)
+- **Database:** Cloudflare D1 (`lambda-prep-db`, schema **v6**, **27 tables**, **15 lean indexes**)
 - **Catalogue:** **6,897 files** (CISCE: **829** · Community: **6,068**)
-- **Automated tests:** **67 test files, 407 tests passing** (`npm test`)
+- **Automated tests:** **81 test files, 500 tests passing** (`npm test`)
+- **Agent guide:** [`AGENTS.md`](https://github.com/Jivaansh-Yadav/lambda-prep/blob/main/AGENTS.md)
 
 ---
 
@@ -30,8 +31,8 @@ Cloudflare Pages (Nitro + TanStack Start SSR — src/server.ts)
   ├── Raw HTTP APIs: /api/resources/download · /api/files · /api/admin/sync-download
   │                  /api/analytics/beacon · /api/analytics/resource-time
   ├── Static JSON shards (src/data/) — code-split per class, source & subject
-  ├── Cloudflare D1 binding (env.DB via AsyncLocalStorage) — 26 tables, graceful degraded mode
-  └── Browser Storage (localStorage + IndexedDB + Cache API) — bookmarks, 7-day offline library, preferences
+  ├── Cloudflare D1 binding (env.DB via AsyncLocalStorage) — 27 tables, graceful degraded mode
+  └── Browser Storage (localStorage + IndexedDB + Cache API) — bookmarks, Progress Collections, 30-day offline + 7-day recent library, Flicky-Talkie history
 ```
 
 ---
@@ -49,17 +50,19 @@ Cloudflare Pages (Nitro + TanStack Start SSR — src/server.ts)
 | Page | Read this when |
 | :--- | :--- |
 | [Backend](Backend) | You need the full backend reference: `src/server.ts`, CSP & security headers, all 5 raw HTTP APIs, server function modules, dual Drive auth, and rate-limit status handling |
-| [Database](Database) | You are working with Cloudflare D1 (`schema.sql` v3, all 26 tables), hourly/daily rollups, migrations, or degraded mode |
-| [Admin-and-Analytics](Admin-and-Analytics) | You are working on `/admin`: passcode gate, Overview, Reports inbox, Deep Analytics, Class × Subject matrix, PDF/MD/CSV exports, or workflow tracker |
-| [Deployment](Deployment) | You are shipping to Cloudflare Pages, configuring D1 bindings/secrets, or debugging a build |
+| [Database](Database) | You are working with Cloudflare D1 (`schema.sql` v6, all 27 tables, 15 lean indexes), `d1-migrate-v6.mjs`, hourly/daily rollups, migrations, or degraded mode |
+| [D1-Optimization-Report](D1-Optimization-Report) | You want the live 24-hour D1 insights audit: top write/read offenders, legacy index cleanup, Worker caches, DB-first CF token precedence, and projected quota savings |
+| [Admin-and-Analytics](Admin-and-Analytics) | You are working on `/admin`: passcode gate, Overview, Flicky Prompts Analytics, Admin Flicky Copilot, Reports/Messages/Contributions unread badges, Deep Analytics, Class × Subject matrix, PDF/MD/CSV exports, or workflow tracker |
+| [Deployment](Deployment) | You are shipping to Cloudflare Pages, configuring D1 bindings/secrets (`ADMIN_PASSCODE`, `NVIDIA_*`), or debugging a build |
 
 ### 3. Frontend
 
 | Page | Read this when |
 | :--- | :--- |
-| [Frontend](Frontend) | You need the full frontend reference: all routes (including `/offline`), mobile header cleanup, instant class filters, 200ms desktop hover popout portal, Offline Library redesign, and DevTools diagnostics (`__lambdaStatus()`) |
+| [Frontend](Frontend) | You need the full frontend reference: all routes (including `/flicky-talkie`, `/bookmarks`, `/offline`), mobile header cleanup, instant class filters, 25ms hover popout portal, spotlight shine, and DevTools diagnostics (`__lambdaStatus()`) |
+| [Timetables-and-Fliky](Timetables-and-Fliky) | You are working on **ICSE/ISC 2027 timetables**, exact CISCE time parsing, high-contrast gap-day badges, handmade pastel PDF posters, Fliky's locked 3-tab panel + personal inbox notifications, **Flicky-Talkie AI chat**, or the New Year 2027 popup |
 | [Resource-Search](Resource-Search) | You are touching `/resources` filename search: query syntax, synonyms, facets, instant class filters, parallel shard loading, or mobile filter sheet |
-| [PDF-Viewer-and-Offline-Cache](PDF-Viewer-and-Offline-Cache) | You are working on PDF.js byte-range streaming, full-file Offline Cache badge, 7-day TTL, 429 retry + Drive preview fallback, ink layer, or loading-screen study tips |
+| [PDF-Viewer-and-Offline-Cache](PDF-Viewer-and-Offline-Cache) | You are working on PDF.js byte-range streaming, full-file Offline Cache badge, 30-day offline / 7-day recent TTL, 429 retry + Drive preview fallback, ink layer, or loading-screen study tips |
 | [Bookmarks-and-Student-QoL](Bookmarks-and-Student-QoL) | You are working on `/bookmarks`, IndexedDB backup mirror, live storage persistence checks, zero-backend share links, Continue studying, Timetables, or inline Report an issue |
 | [SEO-and-Short-Links](SEO-and-Short-Links) | Canonical tags, `/sitemap.xml`, OG images, `/drive` and `/github` short redirects |
 

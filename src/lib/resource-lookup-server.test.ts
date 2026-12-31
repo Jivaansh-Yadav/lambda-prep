@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { getCatalogMd5Coverage, resolveFileByMd5 } from "./resource-lookup-server";
+import {
+  buildAltFingerprint,
+  getCatalogDuplicateSummary,
+  getCatalogMd5Coverage,
+  resolveDuplicateFiles,
+  resolveFileByMd5,
+} from "./resource-lookup-server";
 import { buildResourceShareUrl, findItemInSubjectByMd5 } from "./resources-data";
 
 describe("getCatalogMd5Coverage", () => {
@@ -16,6 +22,33 @@ describe("getCatalogMd5Coverage", () => {
 
     // Invalid MD5 returns null
     expect(await resolveFileByMd5("not-an-md5")).toBeNull();
+  });
+
+  it("builds deterministic alternate fingerprints for non-MD5 files and summarizes duplicates", async () => {
+    const fp1 = buildAltFingerprint({
+      source: "community",
+      classSlug: "icse-10",
+      name: "  Physics   Notes ",
+      mimeType: "application/vnd.google-apps.document",
+      size: null,
+    });
+    const fp2 = buildAltFingerprint({
+      source: "community",
+      classSlug: "icse-10",
+      name: "physics notes",
+      mimeType: "application/vnd.google-apps.document",
+      size: 0,
+    });
+    expect(fp1).toBe("alt:community:icse-10:physics notes:application/vnd.google-apps.document:");
+    expect(fp1).toBe(fp2);
+
+    const summary = await getCatalogDuplicateSummary();
+    expect(summary.duplicateGroups).toBeGreaterThanOrEqual(0);
+    expect(summary.altKeyCount).toBeLessThanOrEqual(summary.nonMd5Count);
+
+    const unknown = await resolveDuplicateFiles("nonexistent-drive-id-xyz");
+    expect(unknown.keySource).toBe("file_id");
+    expect(unknown.duplicates).toEqual([]);
   });
 
   it("builds canonical ?md5= share URLs and falls back to ?file= when MD5 is absent", () => {

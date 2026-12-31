@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { Menu, X, Home, BookOpen, Bookmark, CalendarDays, ChevronDown, FileStack, MonitorPlay, Search, Sun, Moon, HeartHandshake, Mail, CheckCircle2, Loader2, ArrowUpRight, Clock, CornerDownLeft, ShieldCheck, Sparkles, UsersRound } from 'lucide-react';
+import { Menu, X, Home, BookOpen, Bookmark, CalendarDays, ChevronDown, FileStack, HardDrive, MonitorPlay, Search, Sun, Moon, HeartHandshake, Mail, CheckCircle2, Loader2, ArrowUpRight, Clock, CornerDownLeft, ShieldCheck, Sparkles, UsersRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,9 +15,14 @@ import {
 import { BRAND_MARK } from '@/lib/brand';
 import { classes } from '@/lib/lambda-prep';
 import { DoxxmarksLink } from '@/components/lambda-prep/doxxmarks-link';
+import { StreakBadge } from '@/components/lambda-prep/streak-badge';
+import { triggerMotivationQuotePopup } from '@/components/lambda-prep/easter-egg-quote';
+import { FooterDoodles } from '@/components/lambda-prep/footer-doodles';
+import { HeaderDoodlePeek } from '@/components/lambda-prep/header-doodle-peek';
 import { useI18n } from '@/lib/i18n';
 import { useTheme } from '@/lib/theme';
 import { submitContactMessage } from '@/lib/contact-server';
+import { getOrCreateFlickyUserId, markHasStudentInboxActivity } from '@/lib/flicky-prompt-log';
 import {
   clearRecentSearches,
   loadRecentSearches,
@@ -41,7 +46,25 @@ import {
 } from '@/components/ui/dropdown-menu';
 
 export function Brand() {
-  return <Link to="/" className="brand" aria-label="Lambda Prep home"><img src={BRAND_MARK} alt="" width={50} height={50} /><span>lambda<span className="brand-period">.</span></span></Link>;
+  const clicksRef = useRef<number[]>([]);
+
+  function handleClick(e: React.MouseEvent) {
+    const now = Date.now();
+    const recent = [...clicksRef.current.filter((t) => now - t < 1200), now];
+    clicksRef.current = recent;
+    if (recent.length >= 3) {
+      e.preventDefault();
+      clicksRef.current = [];
+      triggerMotivationQuotePopup();
+    }
+  }
+
+  return (
+    <Link to="/" className="brand" aria-label="Lambda Prep home" onClick={handleClick}>
+      <img src={BRAND_MARK} alt="" width={50} height={50} />
+      <span>lambda<span className="brand-period">.</span></span>
+    </Link>
+  );
 }
 function ThemeToggle() {
   const { theme, toggleTheme } = useTheme();
@@ -60,7 +83,7 @@ function ThemeToggle() {
   );
 }
 
-function HeaderBookmarksButton() {
+function HeaderBookmarksButton({ onClick }: { onClick?: () => void } = {}) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isActive = pathname === '/bookmarks';
   const [count, setCount] = useState(0);
@@ -75,6 +98,7 @@ function HeaderBookmarksButton() {
   return (
     <Link
       to="/bookmarks"
+      onClick={onClick}
       className={`header-bookmarks ${isActive ? 'is-active' : ''}`}
       aria-label={count > 0 ? `My bookmarks (${count})` : 'My bookmarks'}
       title={count > 0 ? `My bookmarks (${count})` : 'My bookmarks'}
@@ -280,6 +304,16 @@ function QuickSearch() {
                 </h3>
               </div>
               <div className="quick-search-links">
+                <Link to="/bookmarks" className="quick-search-link" onClick={() => setOpen(false)}>
+                  <Bookmark size={15} aria-hidden="true" />
+                  <span>My bookmarks</span>
+                  <ArrowUpRight size={12} className="quick-search-link-arrow" aria-hidden="true" />
+                </Link>
+                <Link to="/offline" className="quick-search-link" onClick={() => setOpen(false)}>
+                  <HardDrive size={15} aria-hidden="true" />
+                  <span>Offline library</span>
+                  <ArrowUpRight size={12} className="quick-search-link-arrow" aria-hidden="true" />
+                </Link>
                 <Link to="/resources" className="quick-search-link" onClick={() => setOpen(false)}>
                   <FileStack size={15} aria-hidden="true" />
                   <span>{t('nav.quickLibrary')}</span>
@@ -298,6 +332,11 @@ function QuickSearch() {
                 <Link to="/timetables" className="quick-search-link" onClick={() => setOpen(false)}>
                   <CalendarDays size={15} aria-hidden="true" />
                   <span>{t('nav.quickTimetables')}</span>
+                  <ArrowUpRight size={12} className="quick-search-link-arrow" aria-hidden="true" />
+                </Link>
+                <Link to="/contribute" className="quick-search-link" onClick={() => setOpen(false)}>
+                  <HeartHandshake size={15} aria-hidden="true" />
+                  <span>Contribute a resource</span>
                   <ArrowUpRight size={12} className="quick-search-link-arrow" aria-hidden="true" />
                 </Link>
                 <DoxxmarksLink
@@ -362,7 +401,7 @@ export function Header() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [open]);
 
-  return <header className="site-header"><div className="container header-inner" ref={navRef}><Brand /><Link to="/contribute" onClick={() => setOpen(false)} className="header-contribute-link" aria-label={t('footer.contribute')} title={t('footer.contribute')}><HeartHandshake size={15} /><span className="header-contribute-full">{t('footer.contribute')}</span><span className="header-contribute-compact">{t('header.contributeShort')}</span><span className="header-contribute-sheen" aria-hidden="true" /></Link><nav id="primary-nav" className={`quick-nav ${open ? 'is-open' : ''}`} aria-label="Main navigation">
+  return <header className="site-header"><div className="container header-inner" ref={navRef}><Brand /><Link to="/contribute" onClick={() => setOpen(false)} className="header-contribute-link header-desktop-only" aria-label={t('footer.contribute')} title={t('footer.contribute')}><HeartHandshake size={15} /><span className="header-contribute-full">{t('footer.contribute')}</span><span className="header-contribute-compact">{t('header.contributeShort')}</span><span className="header-contribute-sheen" aria-hidden="true" /></Link><nav id="primary-nav" className={`quick-nav ${open ? 'is-open' : ''}`} aria-label="Main navigation">
     <Link to="/" onClick={() => setOpen(false)} className={`nav-link ${isHome ? 'nav-active' : ''}`}><Home size={16} />{t('nav.home')}</Link>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -400,17 +439,60 @@ export function Header() {
     </DropdownMenu>
     <DoxxmarksLink entry="lp" board="ICSE" onClick={() => setOpen(false)} className="nav-link"><MonitorPlay size={16} />{t('nav.doxxmarks')}</DoxxmarksLink>
     <Link to="/resources" onClick={() => setOpen(false)} className="nav-link" activeProps={{ className: 'nav-link nav-active' }}><FileStack size={16} />{t('nav.resources')}</Link>
-  </nav><div className="header-right-actions"><HeaderBookmarksButton /><QuickSearch /><ThemeToggle /></div><Button ref={menuButtonRef} variant="ghost" size="icon" className="mobile-menu" aria-label={open ? t('nav.close') : t('nav.open')} aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</Button></div></header>;
+    <div className="nav-mobile-extras">
+      <Link to="/contribute" onClick={() => setOpen(false)} className="header-contribute-link nav-mobile-contribute" aria-label={t('footer.contribute')} title={t('footer.contribute')}>
+        <HeartHandshake size={15} />
+        <span>{t('footer.contribute')}</span>
+        <span className="header-contribute-sheen" aria-hidden="true" />
+      </Link>
+      <div className="nav-mobile-icon-row">
+        <HeaderBookmarksButton onClick={() => setOpen(false)} />
+        <ThemeToggle />
+      </div>
+    </div>
+  </nav><div className="header-right-actions"><StreakBadge /><span className="header-desktop-only"><HeaderBookmarksButton /></span><QuickSearch /><span className="header-desktop-only"><ThemeToggle /></span></div><Button ref={menuButtonRef} variant="ghost" size="icon" className="mobile-menu" aria-label={open ? t('nav.close') : t('nav.open')} aria-expanded={open} aria-controls="primary-nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</Button></div>{!pathname.startsWith('/admin') && <HeaderDoodlePeek />}</header>;
 }
 
 export function Footer() {
   const { t } = useI18n();
   const [contactOpen, setContactOpen] = useState(false);
+  const [statementCovered, setStatementCovered] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
+  const statementRef = useRef<HTMLElement>(null);
+  const pullStateRef = useRef<{
+    dragging: boolean;
+    pointerId: number;
+    startY: number;
+    baseOffset: number;
+    lastY: number;
+    lastT: number;
+    velocityY: number;
+    currentOffset: number;
+  }>({
+    dragging: false,
+    pointerId: -1,
+    startY: 0,
+    baseOffset: 0,
+    lastY: 0,
+    lastT: 0,
+    velocityY: 0,
+    currentOffset: 0,
+  });
   // The closing statement is the landing page's sign-off only — every other
   // route gets the plain footer.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const showStatement = pathname === '/';
+  const showStatement =
+    pathname === '/' || pathname === '/flicky-talkie' || pathname.startsWith('/flicky-talkie/');
+
+  // Reset elastic cover whenever leaving or returning to `/`.
+  useEffect(() => {
+    setStatementCovered(false);
+    const contentEl = document.querySelector<HTMLElement>('.site-content');
+    if (contentEl) {
+      contentEl.style.removeProperty('transform');
+      contentEl.classList.remove('is-elastic-dragging', 'is-elastic-snap', 'is-statement-covered');
+    }
+  }, [showStatement]);
 
   // The footer is docked to the viewport bottom instead of sitting in the
   // document flow, so its height never pushes, pads or re-measures the page.
@@ -423,8 +505,11 @@ export function Footer() {
     const dock = dockRef.current;
     if (!dock) return;
     const root = document.documentElement;
-    const publish = () =>
+    const publish = () => {
       root.style.setProperty('--site-footer-h', `${Math.round(dock.getBoundingClientRect().height)}px`);
+      const statementH = statementRef.current ? Math.round(statementRef.current.getBoundingClientRect().height) : 0;
+      root.style.setProperty('--footer-statement-h', `${statementH}px`);
+    };
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(dock);
@@ -433,15 +518,181 @@ export function Footer() {
       observer.disconnect();
       window.removeEventListener('orientationchange', publish);
       root.style.removeProperty('--site-footer-h');
+      root.style.removeProperty('--footer-statement-h');
     };
-  }, []);
+  }, [showStatement]);
+
+  // Apply elastic offset directly on `.site-content` (GPU transform only).
+  useEffect(() => {
+    if (!showStatement) return;
+    const contentEl = document.querySelector<HTMLElement>('.site-content');
+    if (!contentEl) return;
+
+    const getStatementHeight = () => {
+      const h = statementRef.current?.getBoundingClientRect().height ?? 0;
+      return Math.max(120, Math.round(h));
+    };
+
+    // Mount a generous bottom drag grip right on the lower border of `.site-content`.
+    const handle = document.createElement('button');
+    handle.type = 'button';
+    handle.className = 'site-content-elastic-handle';
+    handle.setAttribute('aria-label', 'Pull down to cover or reveal closing statement');
+    handle.setAttribute('aria-pressed', 'false');
+    handle.innerHTML = '<span class="site-content-elastic-grip" aria-hidden="true"></span>';
+    contentEl.appendChild(handle);
+
+    const setCoveredState = (covered: boolean) => {
+      const targetY = covered ? getStatementHeight() : 0;
+      pullStateRef.current.currentOffset = targetY;
+      pullStateRef.current.dragging = false;
+      pullStateRef.current.pointerId = -1;
+      contentEl.classList.remove('is-elastic-dragging');
+      contentEl.classList.add('is-elastic-snap');
+      contentEl.classList.toggle('is-statement-covered', covered);
+      handle.setAttribute('aria-pressed', covered ? 'true' : 'false');
+      contentEl.style.transform = targetY === 0 ? 'translate3d(0, 0, 0)' : `translate3d(0, ${targetY}px, 0)`;
+      setStatementCovered(covered);
+    };
+
+    const rubberBand = (delta: number, maxStretch: number) => {
+      const sign = delta < 0 ? -1 : 1;
+      const abs = Math.abs(delta);
+      return sign * (abs / (1 + abs / maxStretch));
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const st = pullStateRef.current;
+      st.dragging = true;
+      st.pointerId = e.pointerId;
+      st.startY = e.clientY;
+      st.lastY = e.clientY;
+      st.lastT = performance.now();
+      st.velocityY = 0;
+      st.baseOffset = contentEl.classList.contains('is-statement-covered') ? getStatementHeight() : 0;
+      st.currentOffset = st.baseOffset;
+      contentEl.classList.remove('is-elastic-snap');
+      contentEl.classList.add('is-elastic-dragging');
+      e.preventDefault();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const st = pullStateRef.current;
+      if (!st.dragging || e.pointerId !== st.pointerId) return;
+      const now = performance.now();
+      const dt = now - st.lastT;
+      if (dt > 0) {
+        const instantV = (e.clientY - st.lastY) / Math.max(4, dt);
+        if (Math.abs(e.clientY - st.lastY) > 0.4) {
+          st.velocityY = st.velocityY * 0.35 + instantV * 0.65;
+        } else if (dt > 80) {
+          st.velocityY = 0;
+        }
+        st.lastY = e.clientY;
+        st.lastT = now;
+      }
+
+      const rawDelta = e.clientY - st.startY;
+      const maxCover = getStatementHeight();
+      // Crisp 1:1 tracking inside [0, maxCover]; rubber-band only past the bounds.
+      let nextY = st.baseOffset + rawDelta;
+      if (nextY < 0) {
+        nextY = rubberBand(nextY, 44);
+      } else if (nextY > maxCover) {
+        nextY = maxCover + rubberBand(nextY - maxCover, 44);
+      }
+
+      st.currentOffset = nextY;
+      contentEl.style.transform = `translate3d(0, ${nextY.toFixed(1)}px, 0)`;
+    };
+
+    const finishDrag = (e: PointerEvent) => {
+      const st = pullStateRef.current;
+      if (!st.dragging || e.pointerId !== st.pointerId) return;
+      const rawDelta = e.clientY - st.startY;
+      const velocityY = performance.now() - st.lastT > 110 ? 0 : st.velocityY;
+      const maxCover = getStatementHeight();
+      const coverThreshold = Math.min(64, Math.max(36, maxCover * 0.24));
+      const revealThreshold = Math.min(50, Math.max(28, maxCover * 0.2));
+
+      // Click/tap without significant drag toggles covered state directly.
+      if (Math.abs(rawDelta) < 8 && Math.abs(velocityY) < 0.25) {
+        setCoveredState(st.baseOffset === 0);
+        return;
+      }
+
+      if (st.baseOffset === 0) {
+        const pullDownToCover = rawDelta >= coverThreshold || (velocityY > 0.28 && rawDelta > 16);
+        setCoveredState(pullDownToCover);
+      } else {
+        const pullUpToReveal = rawDelta <= -revealThreshold || (velocityY < -0.26 && rawDelta < -14);
+        setCoveredState(!pullUpToReveal);
+      }
+    };
+
+    const cancelActiveDrag = () => {
+      const st = pullStateRef.current;
+      if (!st.dragging) return;
+      setCoveredState(st.baseOffset > 0);
+    };
+
+    const onKeyToggle = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        setCoveredState(!contentEl.classList.contains('is-statement-covered'));
+      }
+    };
+
+    const onScrollReset = () => {
+      if (!contentEl.classList.contains('is-statement-covered') || pullStateRef.current.dragging) return;
+      const docHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+      const distFromBottom = docHeight - (window.scrollY + window.innerHeight);
+      const threshold = Math.max(260, getStatementHeight() + 140);
+      if (distFromBottom > threshold) {
+        setCoveredState(false);
+      }
+    };
+
+    const onResizeSync = () => {
+      if (pullStateRef.current.dragging) return;
+      if (contentEl.classList.contains('is-statement-covered')) {
+        const targetY = getStatementHeight();
+        pullStateRef.current.currentOffset = targetY;
+        contentEl.style.transform = `translate3d(0, ${targetY}px, 0)`;
+      }
+    };
+
+    handle.addEventListener('pointerdown', onPointerDown);
+    handle.addEventListener('keydown', onKeyToggle);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', cancelActiveDrag);
+    window.addEventListener('blur', cancelActiveDrag);
+    window.addEventListener('resize', onResizeSync);
+    window.addEventListener('scroll', onScrollReset, { passive: true });
+
+    return () => {
+      handle.removeEventListener('pointerdown', onPointerDown);
+      handle.removeEventListener('keydown', onKeyToggle);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', cancelActiveDrag);
+      window.removeEventListener('blur', cancelActiveDrag);
+      window.removeEventListener('resize', onResizeSync);
+      window.removeEventListener('scroll', onScrollReset);
+      handle.remove();
+      contentEl.style.removeProperty('transform');
+      contentEl.classList.remove('is-elastic-dragging', 'is-elastic-snap', 'is-statement-covered');
+    };
+  }, [showStatement]);
 
   return <>
     {/* Takes exactly the dock's height at the end of the document, so the
         last screen of every page scrolls the footer into view. */}
-    <div className="site-footer-spacer" aria-hidden="true" />
+    <div className="site-footer-spacer" aria-hidden="true" data-statement-covered={statementCovered ? 'true' : 'false'} />
     <div className="site-footer-dock" ref={dockRef}>
-      {showStatement && <section className="footer-statement" aria-label={t('footer.statementEyebrow')}>
+      {showStatement && <section ref={statementRef} className={`footer-statement${statementCovered ? ' is-covered' : ''}`} aria-label={t('footer.statementEyebrow')}>
         <div className="container footer-statement-inner">
           <span className="footer-statement-eyebrow">{t('footer.statementEyebrow')}</span>
           <p className="footer-statement-line">{t('footer.statementLead')}{' '}
@@ -449,6 +700,11 @@ export function Footer() {
           </p>
         </div>
       </section>}
+      {!pathname.startsWith('/admin') && (
+        <div className={`lp-footer-doodles-anchor${showStatement ? ' has-success-banner' : ''}`}>
+          <FooterDoodles hasSuccessBanner={showStatement} />
+        </div>
+      )}
       <footer className="site-footer"><div className="container"><div className="footer-top"><div><Brand /></div><div className="footer-links"><div><p>{t('footer.tagline')}<br />{t('footer.tagline2')}</p><button type="button" className="footer-contact-link" onClick={() => setContactOpen(true)}><Mail size={14} />{t('footer.sendMessage')}</button></div></div></div><div className="footer-bottom"><span>{t('footer.copyright')}</span><span className="tiny-lambda"> λ</span></div></div></footer>
     </div>
     <ContactMessageDialog open={contactOpen} onOpenChange={setContactOpen} />
@@ -496,8 +752,18 @@ export function ContactMessageDialog({ open, onOpenChange }: ContactMessageDialo
     setStatus('sending');
     setError(null);
     try {
-      const res = await submitContactMessage({ data: { name: name.trim(), email: email.trim(), subject: subject.trim(), message: message.trim(), socialHandle: socialHandle.trim() } });
+      const res = await submitContactMessage({
+        data: {
+          name: name.trim(),
+          email: email.trim(),
+          subject: subject.trim(),
+          message: message.trim(),
+          socialHandle: socialHandle.trim(),
+          userId: getOrCreateFlickyUserId(),
+        },
+      });
       if (res.ok) {
+        markHasStudentInboxActivity();
         setStatus('sent');
       } else {
         setStatus('error');
@@ -518,14 +784,14 @@ export function ContactMessageDialog({ open, onOpenChange }: ContactMessageDialo
           <div className="contact-dialog-success">
             <span className="contact-dialog-success-icon"><CheckCircle2 size={32} strokeWidth={1.6} /></span>
             <DialogTitle>Message sent<span className="text-primary">.</span></DialogTitle>
-            <p>Thanks for reaching out — we'll get back to you soon.</p>
+            <p>Berry sweet! Thanks for reaching out — lettuce stay in touch and we'll get back to you soon.</p>
             <Button type="button" onClick={() => handleOpenChange(false)}>Close</Button>
           </div>
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>Send us a message</DialogTitle>
-              <DialogDescription>Have a question, suggestion or issue? We'd love to hear from you.</DialogDescription>
+              <DialogTitle>Lettuce stay in touch</DialogTitle>
+              <DialogDescription>Have a question, suggestion or issue? We'd be berry glad to hear from you.</DialogDescription>
             </DialogHeader>
             <form className="contact-dialog-form" onSubmit={handleSubmit}>
               <div className="contact-dialog-field">

@@ -265,7 +265,9 @@ export function ShareWidget({
               </div>
 
               <div className="share-link-card">
-                <ShareQr url={url} title={title} />
+                <div className="share-qr-desktop-only">
+                  <ShareQr url={url} title={title} />
+                </div>
 
                 <div className="share-link-row">
                   <input
@@ -297,7 +299,7 @@ export function ShareWidget({
                 </div>
               </div>
 
-              <div className="share-message-card">
+              <div className="share-message-card share-desktop-only-block">
                 <div className="share-message-head">
                   <span className="share-section-label">{t('share.messagePreviewLabel')}</span>
                   <button
@@ -336,10 +338,15 @@ export function ShareWidget({
                 <span className="share-section-label">{t('share.shareVia')}</span>
                 <div className="share-targets-grid">
                   {targets.map(target => (
-                    <ShareTile key={target.key} target={target} onShare={onShare}>
-                      <span className="share-target-icon">{target.icon}</span>
-                      <span className="share-target-label">{target.label}</span>
-                    </ShareTile>
+                    <span
+                      key={target.key}
+                      className={target.key === 'reddit' || target.key === 'message' ? 'share-secondary-desktop-only' : undefined}
+                    >
+                      <ShareTile target={target} onShare={onShare}>
+                        <span className="share-target-icon">{target.icon}</span>
+                        <span className="share-target-label">{target.label}</span>
+                      </ShareTile>
+                    </span>
                   ))}
                   {canNativeShare && (
                     <button type="button" className="share-target-btn share-target-more" onClick={handleNativeShare}>

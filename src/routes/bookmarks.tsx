@@ -1,19 +1,27 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import {
+  ArrowUpRight,
   Bookmark,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
+  Flag,
   FolderPlus,
   Import,
   Link2,
+  ListChecks,
+  MessageSquare,
   Pencil,
   RefreshCw,
   Search,
+  Share2,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Tag,
   Trash2,
   Upload,
@@ -23,6 +31,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BackLink } from '@/components/lambda-prep/back-link';
 import { OnboardingTour, OnboardingTourTrigger } from '@/components/lambda-prep/onboarding-tour';
 import { BOOKMARKS_TOUR_STEPS } from '@/components/lambda-prep/onboarding-steps';
+import { PaperStatusToggle } from '@/components/lambda-prep/paper-status-toggle';
+import {
+  fetchPreviewStats,
+  readCachedStats,
+  type PreviewStats,
+} from '@/components/lambda-prep/pdf-card-hover-preview';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -31,7 +45,23 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { trackBookmarkAnalytics } from '@/lib/bookmarks-server';
-import { pageHead } from '@/lib/lambda-prep';
+import { formatFileSize } from '@/lib/format';
+import { classes, pageHead } from '@/lib/lambda-prep';
+import { formatCompactCount } from '@/lib/pdf-hover-preview';
+import {
+  PROGRESS_SECTION_ORDER,
+  groupProgressCollections,
+  type ProgressCollectionItem,
+} from '@/lib/progress-collections';
+import { loadAllLibraryFiles, type ResourceSearchHit } from '@/lib/resources-data';
+import {
+  EMPTY_STUDY_COMPANION,
+  PAPER_CHECKLIST_META,
+  loadStudyCompanion,
+  subscribeStudyCompanion,
+  type PaperChecklistStatus,
+  type StudyCompanionStore,
+} from '@/lib/study-companion';
 import {
   checkStorageHealth,
   createStudyList,
@@ -66,6 +96,202 @@ export const Route = createFileRoute('/bookmarks')({
 });
 
 const ALL_VIEW = '__all__';
+const PROGRESS_VIEW = '__progress__';
+
+const PROGRESS_SECTION_UI: Record<
+  PaperChecklistStatus,
+  { title: string; subtitle: string; toneClass: string }
+> = {
+  will_do: {
+    title: 'Will Do',
+    subtitle: 'Queued up for your next study session',
+    toneClass: 'is-will_do',
+  },
+  in_progress: {
+    title: 'In Progress',
+    subtitle: 'Currently working through these files',
+    toneClass: 'is-in_progress',
+  },
+  done: {
+    title: 'Done',
+    subtitle: 'Completed papers and notes',
+    toneClass: 'is-done',
+  },
+};
+
+function renderProgressIcon(status: PaperChecklistStatus) {
+  if (status === 'done') return <Check size={14} strokeWidth={3} aria-hidden="true" />;
+  if (status === 'in_progress') return <Clock size={14} strokeWidth={2.6} aria-hidden="true" />;
+  return <Flag size={13} strokeWidth={2.4} fill="currentColor" aria-hidden="true" />;
+}
+
+/**
+ * Bookmark/Progress row using the same inline downward hover expansion style
+ * as the resource reader sidebar (no floating card popout).
+ */
+function BookmarkExpandableRow({
+  fileId,
+  fileName,
+  href,
+  classLabel,
+  sizeLabel,
+  metaLabel,
+  subtitleSlot,
+  actionsSlot,
+  toneClass = '',
+}: {
+  fileId: string;
+  fileName: string;
+  href: string;
+  classLabel?: string | null;
+  sizeLabel?: string;
+  metaLabel?: string;
+  subtitleSlot?: React.ReactNode;
+  actionsSlot: React.ReactNode;
+  toneClass?: string;
+}) {
+  const [stats, setStats] = useState<PreviewStats | null>(() => readCachedStats(fileId));
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const ensureStats = () => {
+    const cached = readCachedStats(fileId);
+    if (cached) {
+      setStats(cached);
+      return;
+    }
+    if (loading) return;
+    setLoading(true);
+    void fetchPreviewStats(fileId)
+      .then((res) => setStats(res))
+      .finally(() => setLoading(false));
+  };
+
+  const handleShare = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const absUrl =
+      typeof window !== 'undefined' ? new URL(href, window.location.origin).toString() : href;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: fileName, url: absUrl });
+        return;
+      } catch {
+        // Fallback to clipboard copy
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(absUrl);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      setCopied(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const viewsText = loading ? '…' : stats?.views != null ? formatCompactCount(stats.views) : '—';
+  const commentsText = loading
+    ? '…'
+    : stats?.comments != null
+      ? formatCompactCount(stats.comments)
+      : '—';
+  const ratingText = loading
+    ? '…'
+    : stats && stats.ratingAvg !== null && stats.ratingCount > 0
+      ? stats.ratingAvg.toFixed(1)
+      : '—';
+
+  return (
+    <li
+      className={`lp-bookmark-card content-side-item is-expandable rounded-2xl border border-border bg-card px-4 py-3 transition-colors hover:border-primary/35${toneClass ? ` ${toneClass}` : ''}`}
+      onPointerEnter={ensureStats}
+      onFocus={ensureStats}
+    >
+      <div className="lp-bookmark-card-main flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <span className="lp-bookmark-file-icon mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">
+            <FileText size={16} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <a
+              href={href}
+              className="block truncate text-sm font-semibold text-foreground transition-colors hover:text-primary"
+              title={fileName}
+            >
+              {fileName}
+            </a>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {classLabel && (
+                <span className="text-[11px] text-muted-foreground">{classLabel}</span>
+              )}
+              {subtitleSlot}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">{actionsSlot}</div>
+      </div>
+
+      {/* Sidebar-style inline downward reveal on hover/focus */}
+      <div className="content-side-expand">
+        <div className="content-side-expand-inner">
+          <div className="content-side-expand-stats lp-bookmark-expand-stats">
+            <span className="content-side-expand-stat" title="Views">
+              <Eye size={11} strokeWidth={2.2} />
+              <span>{viewsText}</span>
+            </span>
+            <span className="content-side-expand-stat" title="Comments">
+              <MessageSquare size={11} strokeWidth={2.2} />
+              <span>{commentsText}</span>
+            </span>
+            <span className="content-side-expand-stat is-rating" title="Rating">
+              <Star size={11} strokeWidth={2.2} />
+              <span>{ratingText}</span>
+            </span>
+            {sizeLabel ? (
+              <span className="content-side-expand-size">{sizeLabel}</span>
+            ) : metaLabel ? (
+              <span className="content-side-expand-size">{metaLabel}</span>
+            ) : null}
+          </div>
+          <span className="content-side-expand-actions">
+            <button
+              type="button"
+              className={`content-side-mini-btn${copied ? ' is-copied' : ''}`}
+              onClick={(e) => void handleShare(e)}
+              title={copied ? 'Copied!' : 'Share'}
+              aria-label={copied ? 'Link copied' : `Share ${fileName}`}
+            >
+              {copied ? <Check size={12} strokeWidth={2.5} /> : <Share2 size={12} strokeWidth={2.2} />}
+            </button>
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="content-side-mini-btn"
+              data-tooltip="Open this file in a new tab"
+              aria-label={`Open ${fileName} in new tab`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <ArrowUpRight size={13} strokeWidth={2.4} />
+            </a>
+          </span>
+        </div>
+      </div>
+    </li>
+  );
+}
 
 function BookmarkLabelEditor({
   entry,
@@ -182,8 +408,20 @@ function BookmarksPage() {
     permissionState: 'unsupported',
   });
   const [syncingStorage, setSyncingStorage] = useState(false);
+  const [companion, setCompanion] = useState<StudyCompanionStore>(EMPTY_STUDY_COMPANION);
+  const [libraryHits, setLibraryHits] = useState<ResourceSearchHit[]>([]);
+  const [loadingLibraryHits, setLoadingLibraryHits] = useState(false);
   const [tourReplay, setTourReplay] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const copiedShareTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+      if (copiedShareTimerRef.current !== null) window.clearTimeout(copiedShareTimerRef.current);
+    };
+  }, []);
 
   const refreshStorageHealth = async () => {
     const health = await checkStorageHealth();
@@ -228,28 +466,96 @@ function BookmarksPage() {
     }
 
     const unsubscribe = subscribeStudyStorage(sync);
+    const syncCompanion = () => setCompanion(loadStudyCompanion());
+    syncCompanion();
+    const unsubCompanion = subscribeStudyCompanion(syncCompanion);
     return () => {
       unsubscribe();
+      unsubCompanion();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
       if (permissionStatus) permissionStatus.onchange = null;
     };
   }, []);
 
+  const uniqueEntries = useMemo(() => getUniqueBookmarkedItems(lists), [lists]);
+
+  // Load library index lazily only when Progress collections actually needs
+  // metadata for non-bookmarked checklist items (avoids fetching all class shards
+  // on mount when viewing regular bookmarks or when every item is bookmarked).
   useEffect(() => {
-    if (selectedId !== ALL_VIEW && lists.length > 0 && !lists.some((l) => l.id === selectedId)) {
+    if (libraryHits.length > 0) return;
+    const checklistIds = Object.keys(companion.checklist);
+    if (checklistIds.length === 0) return;
+    const bookmarkedIds = new Set(uniqueEntries.map((entry) => entry.fileId));
+    const hasUnbookmarkedChecklist = checklistIds.some((id) => !bookmarkedIds.has(id));
+    if (selectedId !== PROGRESS_VIEW && !hasUnbookmarkedChecklist) return;
+    let cancelled = false;
+    setLoadingLibraryHits(true);
+    void loadAllLibraryFiles(classes.map((c) => c.slug))
+      .then((hits) => {
+        if (!cancelled) setLibraryHits(hits);
+      })
+      .catch(() => {
+        // Non-fatal: still show bookmarked progressed files offline
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLibraryHits(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, companion.checklist, uniqueEntries, libraryHits.length]);
+
+  useEffect(() => {
+    if (
+      selectedId !== ALL_VIEW &&
+      selectedId !== PROGRESS_VIEW &&
+      lists.length > 0 &&
+      !lists.some((l) => l.id === selectedId)
+    ) {
       setSelectedId(ALL_VIEW);
     }
   }, [lists, selectedId]);
-
-  const uniqueEntries = useMemo(() => getUniqueBookmarkedItems(lists), [lists]);
   const listNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const l of lists) map.set(l.id, l.name);
     return map;
   }, [lists]);
+  const classLabelBySlug = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of classes) map.set(c.slug, `${c.board} ${c.grade}`);
+    return map;
+  }, []);
 
-  const activeList = selectedId === ALL_VIEW ? null : lists.find((l) => l.id === selectedId) ?? null;
+  const isProgressView = selectedId === PROGRESS_VIEW;
+  const activeList =
+    selectedId === ALL_VIEW || isProgressView
+      ? null
+      : lists.find((l) => l.id === selectedId) ?? null;
+
+  const allProgressCollections = useMemo(
+    () =>
+      groupProgressCollections({
+        checklist: companion.checklist,
+        bookmarks: uniqueEntries,
+        libraryHits,
+        classLabelBySlug,
+      }),
+    [companion.checklist, uniqueEntries, libraryHits, classLabelBySlug],
+  );
+
+  const visibleProgressCollections = useMemo(
+    () =>
+      groupProgressCollections({
+        checklist: companion.checklist,
+        bookmarks: uniqueEntries,
+        libraryHits,
+        classLabelBySlug,
+        query,
+      }),
+    [companion.checklist, uniqueEntries, libraryHits, classLabelBySlug, query],
+  );
 
   const visibleEntries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -265,9 +571,11 @@ function BookmarksPage() {
   }, [uniqueEntries, selectedId, query, listNameById]);
 
   const flashFeedback = (text: string, tone: 'info' | 'error' = 'info') => {
+    if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     setFeedback({ text, tone });
-    window.setTimeout(() => {
+    feedbackTimerRef.current = window.setTimeout(() => {
       setFeedback((prev) => (prev?.text === text ? null : prev));
+      feedbackTimerRef.current = null;
     }, 4000);
   };
 
@@ -310,8 +618,12 @@ function BookmarksPage() {
     trackBookmarkAnalytics('share_export');
     try {
       await navigator.clipboard.writeText(url);
+      if (copiedShareTimerRef.current !== null) window.clearTimeout(copiedShareTimerRef.current);
       setCopiedShare(true);
-      window.setTimeout(() => setCopiedShare(false), 2000);
+      copiedShareTimerRef.current = window.setTimeout(() => {
+        setCopiedShare(false);
+        copiedShareTimerRef.current = null;
+      }, 2000);
       flashFeedback(
         activeList
           ? `Share link copied for “${activeList.name}”.`
@@ -326,8 +638,12 @@ function BookmarksPage() {
     if (!shareUrl) return;
     try {
       await navigator.clipboard.writeText(shareUrl);
+      if (copiedShareTimerRef.current !== null) window.clearTimeout(copiedShareTimerRef.current);
       setCopiedShare(true);
-      window.setTimeout(() => setCopiedShare(false), 2000);
+      copiedShareTimerRef.current = window.setTimeout(() => {
+        setCopiedShare(false);
+        copiedShareTimerRef.current = null;
+      }, 2000);
       flashFeedback('Share link copied.');
     } catch {
       flashFeedback('Could not copy automatically — select the link and press Ctrl/Cmd+C.', 'error');
@@ -675,6 +991,34 @@ function BookmarksPage() {
                 <span className="font-mono text-xs opacity-80">{uniqueEntries.length}</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedId(PROGRESS_VIEW);
+                  setShareUrl(null);
+                }}
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
+                  isProgressView
+                    ? 'bg-[var(--blue-soft)] text-primary'
+                    : 'text-foreground hover:bg-muted/50'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2 truncate">
+                  <ListChecks size={14} className="shrink-0" />
+                  <span className="truncate">Progress collections</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1" aria-hidden="true">
+                    <span className="lp-progress-dot is-will_do" />
+                    <span className="lp-progress-dot is-in_progress" />
+                    <span className="lp-progress-dot is-done" />
+                  </span>
+                  <span className="font-mono text-xs opacity-80">{allProgressCollections.total}</span>
+                </span>
+              </button>
+
+              <div className="my-1.5 border-t border-border/70" aria-hidden="true" />
+
               {lists.map((list) => {
                 const isActive = selectedId === list.id;
                 const isRenaming = renamingId === list.id;
@@ -885,9 +1229,11 @@ function BookmarksPage() {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
-                  activeList
-                    ? `Search in “${activeList.name}”…`
-                    : 'Search saved bookmarks or labels…'
+                  isProgressView
+                    ? 'Search in Progress collections…'
+                    : activeList
+                      ? `Search in “${activeList.name}”…`
+                      : 'Search saved bookmarks or labels…'
                 }
                 className="h-10 rounded-xl pl-9 pr-8 text-sm"
               />
@@ -903,11 +1249,116 @@ function BookmarksPage() {
               )}
             </div>
             <span className="shrink-0 font-mono text-xs text-muted-foreground">
-              {visibleEntries.length} {visibleEntries.length === 1 ? 'item' : 'items'}
+              {isProgressView
+                ? `${visibleProgressCollections.total} ${visibleProgressCollections.total === 1 ? 'item' : 'items'}`
+                : `${visibleEntries.length} ${visibleEntries.length === 1 ? 'item' : 'items'}`}
             </span>
           </div>
 
-          {visibleEntries.length === 0 ? (
+          {isProgressView ? (
+            visibleProgressCollections.total === 0 ? (
+              <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-12 text-center">
+                <ListChecks size={28} className="mx-auto text-muted-foreground/60" />
+                <h2 className="mt-3 text-base font-semibold text-foreground">
+                  {loadingLibraryHits
+                    ? 'Loading progress collections…'
+                    : query.trim()
+                      ? 'No matching progress items'
+                      : 'No papers marked yet'}
+                </h2>
+                <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                  {query.trim()
+                    ? 'Try clearing your search to see all Will Do, In Progress, and Done files.'
+                    : 'Tap the round status circle on any PDF card or reader to track it under Will Do, In Progress, or Done.'}
+                </p>
+                {!query.trim() && !loadingLibraryHits && (
+                  <Button asChild size="sm" className="mt-4 rounded-xl">
+                    <Link to="/resources">Browse resources</Link>
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {PROGRESS_SECTION_ORDER.map((status) => {
+                  const items: ProgressCollectionItem[] = visibleProgressCollections[status];
+                  const meta = PROGRESS_SECTION_UI[status];
+                  return (
+                    <section
+                      key={status}
+                      className={`lp-progress-section ${meta.toneClass}`}
+                      aria-label={meta.title}
+                    >
+                      <header className="lp-progress-section-head">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className={`lp-progress-badge-icon ${meta.toneClass}`}>
+                            {renderProgressIcon(status)}
+                          </span>
+                          <div className="min-w-0">
+                            <h2 className="text-sm font-bold leading-tight text-foreground">
+                              {meta.title}
+                            </h2>
+                            <p className="text-[11px] text-muted-foreground">{meta.subtitle}</p>
+                          </div>
+                        </div>
+                        <span className={`lp-progress-count ${meta.toneClass}`}>
+                          {items.length}
+                        </span>
+                      </header>
+
+                      {items.length === 0 ? (
+                        <p className="lp-progress-empty">
+                          No files in {meta.title} right now.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {items.map((item) => (
+                            <BookmarkExpandableRow
+                              key={`${status}:${item.fileId}`}
+                              fileId={item.fileId}
+                              fileName={item.fileName}
+                              href={item.href}
+                              classLabel={item.classLabel}
+                              sizeLabel={
+                                item.sizeBytes != null
+                                  ? formatFileSize(item.sizeBytes) ?? undefined
+                                  : undefined
+                              }
+                              metaLabel={PAPER_CHECKLIST_META[status].label}
+                              toneClass={`lp-progress-row ${meta.toneClass}`}
+                              subtitleSlot={
+                                item.isBookmarked ? (
+                                  <span className="rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                    Bookmarked
+                                  </span>
+                                ) : null
+                              }
+                              actionsSlot={
+                                <>
+                                  <PaperStatusToggle
+                                    fileId={item.key}
+                                    fileName={item.fileName}
+                                    compact
+                                  />
+                                  <a
+                                    href={item.href}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                                    aria-label={`Open ${item.fileName}`}
+                                    data-tooltip="Open resource"
+                                  >
+                                    <ExternalLink size={14} />
+                                  </a>
+                                </>
+                              }
+                            />
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )
+          ) : visibleEntries.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-12 text-center">
               <Bookmark size={28} className="mx-auto text-muted-foreground/60" />
               <h2 className="mt-3 text-base font-semibold text-foreground">
@@ -931,80 +1382,55 @@ function BookmarksPage() {
           ) : (
             <ul className="space-y-2.5">
               {visibleEntries.map((entry) => (
-                <li
+                <BookmarkExpandableRow
                   key={entry.fileId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 transition-colors hover:border-primary/35"
-                  data-pdf-preview-id={entry.fileId}
-                  data-pdf-preview-name={entry.fileName}
-                  data-pdf-preview-kind="pdf"
-                  data-pdf-preview-meta="Bookmarked resource"
-                  data-pdf-preview-context={[
-                    entry.classLabel,
-                    ...entry.labelIds.map((id) => listNameById.get(id)).filter(Boolean),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                  data-pdf-preview-tone="blue"
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">
-                      <FileText size={16} />
-                    </span>
-                    <div className="min-w-0 flex-1">
+                  fileId={entry.fileId}
+                  fileName={entry.fileName}
+                  href={entry.href}
+                  classLabel={entry.classLabel}
+                  metaLabel="Bookmarked"
+                  subtitleSlot={entry.labelIds.map((labelId) => {
+                    const name = listNameById.get(labelId);
+                    if (!name) return null;
+                    return (
+                      <button
+                        key={labelId}
+                        type="button"
+                        onClick={() => setSelectedId(labelId)}
+                        className="cursor-pointer rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                      >
+                        {name}
+                      </button>
+                    );
+                  })}
+                  actionsSlot={
+                    <>
+                      <PaperStatusToggle fileId={entry.fileId} fileName={entry.fileName} compact />
+                      <BookmarkLabelEditor entry={entry} lists={lists} />
                       <a
                         href={entry.href}
-                        className="block truncate text-sm font-semibold text-foreground transition-colors hover:text-primary"
-                        title={entry.fileName}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                        aria-label={`Open ${entry.fileName}`}
+                        data-tooltip="Open resource"
                       >
-                        {entry.fileName}
+                        <ExternalLink size={14} />
                       </a>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        {entry.classLabel && (
-                          <span className="text-[11px] text-muted-foreground">{entry.classLabel}</span>
-                        )}
-                        {entry.labelIds.map((labelId) => {
-                          const name = listNameById.get(labelId);
-                          if (!name) return null;
-                          return (
-                            <button
-                              key={labelId}
-                              type="button"
-                              onClick={() => setSelectedId(labelId)}
-                              className="cursor-pointer rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
-                            >
-                              {name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <BookmarkLabelEditor entry={entry} lists={lists} />
-                    <a
-                      href={entry.href}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                      aria-label={`Open ${entry.fileName}`}
-                      title="Open resource"
-                    >
-                      <ExternalLink size={14} />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveEntry(entry)}
-                      className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
-                      aria-label={
-                        activeList
-                          ? `Remove ${entry.fileName} from ${activeList.name}`
-                          : `Delete ${entry.fileName}`
-                      }
-                      title={activeList ? `Remove from ${activeList.name}` : 'Remove bookmark'}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </li>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveEntry(entry)}
+                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
+                        aria-label={
+                          activeList
+                            ? `Remove ${entry.fileName} from ${activeList.name}`
+                            : `Delete ${entry.fileName}`
+                        }
+                        data-tooltip={activeList ? `Remove from ${activeList.name}` : 'Remove bookmark'}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  }
+                />
               ))}
             </ul>
           )}

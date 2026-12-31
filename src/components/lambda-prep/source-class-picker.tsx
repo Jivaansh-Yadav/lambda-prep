@@ -53,6 +53,8 @@ import { ClassTrending } from '@/components/lambda-prep/class-trending';
 import { StreamTabs } from '@/components/lambda-prep/stream-tabs';
 import { Button } from '@/components/ui/button';
 import { CommunityLinks } from '@/components/lambda-prep/community-links';
+import { PaperStatusToggle } from '@/components/lambda-prep/paper-status-toggle';
+import { promoteSubjectRootFoldersToEditorChoice, stripSubjectPrefix } from '@/lib/resource-display';
 
 export type SourceId = 'cisce' | 'community';
 
@@ -81,41 +83,70 @@ const FILE_KIND_META: Record<FileKind, { icon: typeof FileText; tone: string; la
   other: { icon: FileText, tone: 'teal', label: FILE_KIND_LABEL.other },
 };
 
-function FileCard({ item, onClick }: { item: ResourceItem; onClick: () => void }) {
+function buildLambdaResourceHref(item: ResourceItem): string {
+  if (typeof window === 'undefined') {
+    return item.md5Checksum
+      ? `?md5=${encodeURIComponent(item.md5Checksum)}`
+      : `?file=${encodeURIComponent(item.id)}`;
+  }
+  const url = new URL(window.location.href);
+  if (item.md5Checksum) {
+    url.searchParams.set('md5', item.md5Checksum);
+    url.searchParams.delete('file');
+  } else {
+    url.searchParams.set('file', item.id);
+    url.searchParams.delete('md5');
+  }
+  return `${url.pathname}${url.search}`;
+}
+
+function FileCard({ item, subject, onClick }: { item: ResourceItem; subject?: string | undefined; onClick: () => void }) {
   const kind = getFileKind(item.name);
   const meta = FILE_KIND_META[kind];
   const Icon = meta.icon;
   const isPdf = kind === 'pdf';
   const sizeBytes = item.size == null ? null : Number(item.size);
   const sizeLabel = formatFileSize(sizeBytes);
+  const resourceHref = buildLambdaResourceHref(item);
+  const displayName = stripSubjectPrefix(item.name, subject);
   return (
-    <button
-      type="button"
-      className={`resource-file-card tone-${meta.tone}`}
-      data-pdf-preview-id={item.id}
-      data-pdf-preview-name={item.name}
-      data-pdf-preview-kind={kind}
-      data-pdf-preview-size={sizeLabel ?? ''}
-      data-pdf-preview-meta={meta.label}
-      data-pdf-preview-tone={meta.tone}
-      onClick={onClick}
-      onMouseEnter={
-        isPdf
-          ? () =>
-              schedulePdfHoverPrefetch({
-                fileId: item.id,
-                md5Checksum: item.md5Checksum,
-                sizeBytes,
-              })
-          : undefined
-      }
-      onMouseLeave={isPdf ? () => cancelPdfHoverPrefetch(item.id) : undefined}
-    >
-      <FileRatingBadge fileId={item.id} />
-      <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
-      <span className="resource-file-name">{item.name}</span>
-      <span className="resource-file-type">{meta.label}</span>
-    </button>
+    <div className="resource-file-card-wrap">
+      <button
+        type="button"
+        className={`resource-file-card tone-${meta.tone}`}
+        data-pdf-preview-id={item.id}
+        data-pdf-preview-name={item.name}
+        data-pdf-preview-kind={kind}
+        data-pdf-preview-size={sizeLabel ?? ''}
+        data-pdf-preview-meta={meta.label}
+        data-pdf-preview-tone={meta.tone}
+        data-pdf-preview-href={resourceHref}
+        data-pdf-preview-share-url={resourceHref}
+        onClick={onClick}
+        onMouseEnter={
+          isPdf
+            ? () =>
+                schedulePdfHoverPrefetch({
+                  fileId: item.id,
+                  md5Checksum: item.md5Checksum,
+                  sizeBytes,
+                })
+            : undefined
+        }
+        onMouseLeave={isPdf ? () => cancelPdfHoverPrefetch(item.id) : undefined}
+      >
+        <FileRatingBadge fileId={item.id} />
+        <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
+        <span className="resource-file-name" title={item.name}>{displayName}</span>
+        <span className="resource-file-type">{meta.label}</span>
+      </button>
+      <PaperStatusToggle
+        fileId={item.id}
+        fileName={item.name}
+        compact
+        className="is-card-corner"
+      />
+    </div>
   );
 }
 
@@ -141,6 +172,7 @@ function SearchFileCard({
   const contextTrail = entry.folderTrail || (entry.displayGroup !== "Editor's Choice" ? entry.displayGroup : "Editor's Choice");
 
   const isPdf = entry.fileKind === 'pdf';
+  const resourceHref = buildLambdaResourceHref(entry.item);
   return (
     <button
       type="button"
@@ -152,6 +184,8 @@ function SearchFileCard({
       data-pdf-preview-meta={[meta.label, entry.primaryYear].filter(Boolean).join(' · ')}
       data-pdf-preview-context={contextTrail}
       data-pdf-preview-tone={meta.tone}
+      data-pdf-preview-href={resourceHref}
+      data-pdf-preview-share-url={resourceHref}
       onClick={onClick}
       onMouseEnter={
         isPdf
@@ -272,9 +306,10 @@ function FolderCard({ folder, onClick }: { folder: ResourceFolderNode; onClick: 
   );
 }
 
-function EditorChoiceNav({ folders, items, onPick }: {
+function EditorChoiceNav({ folders, items, subject, onPick }: {
   folders: ResourceFolderNode[];
   items: ResourceItem[];
+  subject?: string | undefined;
   onPick: (item: ResourceItem, folderScope: ResourceFolderNode | null) => void;
 }) {
   const { t } = useI18n();
@@ -311,16 +346,17 @@ function EditorChoiceNav({ folders, items, onPick }: {
           <FolderCard key={folder.name} folder={folder} onClick={() => openFolder(folder)} />
         ))}
         {currentFiles.map(item => (
-          <FileCard key={item.id} item={item} onClick={() => onPick(item, current ?? null)} />
+          <FileCard key={item.id} item={item} subject={subject} onClick={() => onPick(item, current ?? null)} />
         ))}
       </div>
     </div>
   );
 }
 
-function GroupSection({ group, items, editorFolders, onPick }: {
+function GroupSection({ group, items, subject, editorFolders, onPick }: {
   group: string;
   items: ResourceItem[];
+  subject?: string | undefined;
   editorFolders?: ResourceFolderNode[] | undefined;
   onPick: (item: ResourceItem, folderScope?: ResourceFolderNode | null) => void;
 }) {
@@ -334,7 +370,9 @@ function GroupSection({ group, items, editorFolders, onPick }: {
   const [expanded, setExpanded] = useState(isGeneral || hasEditorFolders);
   const [overflows, setOverflows] = useState(false);
   const gridRef = useRef<HTMLDivElement>(null);
-  const displayCount = hasEditorFolders ? editorFolders!.reduce((n, f) => n + flattenFolderFiles(f).length, 0) : items.length;
+  const displayCount = hasEditorFolders
+    ? editorFolders!.reduce((n, f) => n + flattenFolderFiles(f).length, 0) + items.length
+    : items.length;
 
   useEffect(() => {
     if (isGeneral || hasEditorFolders) return;
@@ -373,18 +411,18 @@ function GroupSection({ group, items, editorFolders, onPick }: {
         </h2>
       </div>
       {hasEditorFolders ? (
-        <EditorChoiceNav folders={editorFolders!} items={items} onPick={onPick} />
+        <EditorChoiceNav folders={editorFolders!} items={items} subject={subject} onPick={onPick} />
       ) : shouldVirtualize ? (
         <VirtualFileGrid
           className="resource-file-grid-virtual"
           items={items}
-          renderItem={item => <FileCard key={item.id} item={item} onClick={() => onPick(item)} />}
+          renderItem={item => <FileCard key={item.id} item={item} subject={subject} onClick={() => onPick(item)} />}
         />
       ) : (
         <div className={`resource-file-grid-wrap${expanded || !showCollapseUi ? ' is-expanded' : ''}`}>
           <div className="resource-file-grid" ref={gridRef}>
             {items.map(item => (
-              <FileCard key={item.id} item={item} onClick={() => onPick(item)} />
+              <FileCard key={item.id} item={item} subject={subject} onClick={() => onPick(item)} />
             ))}
           </div>
           {showCollapseUi && !expanded && (
@@ -610,11 +648,19 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
 
   const groups = groupItems(subjectItems);
   const editorFoldersGroup = subjectEntry?.editorFoldersGroup ?? 'General';
-  const displayGroups = useMemo(() => {
-    if (!editorFolders?.length) return groups;
+  const { displayGroups, editorFolders: resolvedEditorFolders } = useMemo(() => {
+    if (source === 'community' && subject !== MISC_LABEL) {
+      return promoteSubjectRootFoldersToEditorChoice(groups, editorFolders, editorFoldersGroup);
+    }
+    if (!editorFolders?.length) {
+      return { displayGroups: groups, editorFolders };
+    }
     const hasMatch = groups.some(g => g.group.toLowerCase() === editorFoldersGroup.toLowerCase());
-    return hasMatch ? groups : [{ group: editorFoldersGroup, items: [] }, ...groups];
-  }, [groups, editorFolders, editorFoldersGroup]);
+    return {
+      displayGroups: hasMatch ? groups : [{ group: editorFoldersGroup, items: [] }, ...groups],
+      editorFolders,
+    };
+  }, [source, subject, groups, editorFolders, editorFoldersGroup]);
   const subjectDataReady = !!subject && loadedSubjectKey === subjectKey;
 
   const openEntry = useMemo(() => {
@@ -660,7 +706,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
       <p><CommunityLinks variant="disclaimer" /></p>
       {sourceCredit && <p style={{ marginTop: 8 }}>{sourceCredit}</p>}
     </div>
-  ) : <p className="library-note">{t('resources.note')}</p>;
+  ) : null;
 
   // Class picked but no indexed dataset for it yet -> "coming soon" state.
   if (currentClass && !hasDataset) {
@@ -669,7 +715,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
       <h1>{title}<span className="text-primary">.</span></h1>
       <p className="page-intro">{desc}</p>
       <p className="library-note">{currentClass.board} · Class {currentClass.grade}{subject ? ` · ${subject}` : ''}</p>
-      <div className="empty-state"><BookOpen /><h3>{t('resources.classNote.title')}</h3><p>{t('resources.classNote.text')}</p></div>
+      <div className="empty-state"><BookOpen /><h3>{t('resources.classNote.title')}</h3></div>
       {source === 'community' && disclaimer}
     </main>;
   }
@@ -720,7 +766,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
           matchCount={classSearch.results.length}
           loading={classHitsLoading}
           error={classSearch.error}
-          placeholder="Search filenames in this class (e.g. DAIS prelim, phy 2025 -solution)…"
+          placeholder="Search filenames in this class (e.g. DAIS prelim, phy 2025, Solution)…"
           ariaLabel={t('resources.searchClass.label')}
           showSubjectFilter
           onActivateCorpus={() => setClassCorpusRequested(true)}
@@ -782,7 +828,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
           </div>
         )
       ) : manifestIsEmpty ? (
-        <div className="empty-state"><BookOpen /><h3>{t('resources.classNote.title')}</h3><p>{t('resources.classNote.text')}</p></div>
+        <div className="empty-state"><BookOpen /><h3>{t('resources.classNote.title')}</h3></div>
       ) : !subjectCards.length ? (
         <div className="empty-state"><BookOpen /><h3>{t('hub.empty.title')}</h3><p>{t('hub.empty.text')}</p></div>
       ) : (
@@ -845,6 +891,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
         <ResourceWatch
           groups={sidebarGroups}
           active={activeFile}
+          subject={subject}
           onSelect={item => openFile(item, { replace: true })}
           shareUrl={buildResourceShareUrl({
             origin: getSiteOrigin(),
@@ -873,7 +920,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
           totalCount={fileSearch.enrichedItems.length}
           matchCount={fileSearch.results.length}
           error={fileSearch.error}
-          placeholder={`Filter ${rawSubjectFiles.length.toLocaleString()} ${subject} filenames (e.g. prelim 2025, "specimen", -solution)…`}
+          placeholder={`Filter ${rawSubjectFiles.length.toLocaleString()} ${subject} filenames (e.g. prelim 2025, "specimen", Solution)…`}
           ariaLabel={t('resources.searchFiles.label')}
           showGroupFilter
         />
@@ -921,13 +968,14 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
             <Button variant="outline" onClick={() => setFileFilters(createDefaultFilters())}>Reset filters</Button>
           </div>
         )
-      ) : subjectItems.length || editorFolders?.length ? (
+      ) : subjectItems.length || resolvedEditorFolders?.length ? (
         displayGroups.map(section => (
           <GroupSection
             key={section.group}
             group={section.group}
             items={section.items}
-            editorFolders={section.group.toLowerCase() === editorFoldersGroup.toLowerCase() ? editorFolders : undefined}
+            subject={subject}
+            editorFolders={section.group.toLowerCase() === editorFoldersGroup.toLowerCase() ? resolvedEditorFolders : undefined}
             onPick={item => {
               openFile(item);
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -935,7 +983,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
           />
         ))
       ) : (
-        <div className="empty-state"><BookOpen /><h3>{t('resources.classNote.title')}</h3><p>{t('resources.classNote.text')}</p></div>
+        <div className="empty-state"><BookOpen /><h3>{t('resources.classNote.title')}</h3></div>
       )}
       {source === 'community' && disclaimer}
     </main>;
@@ -957,7 +1005,7 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
       matchCount={sourceSearch.results.length}
       loading={sourceHitsLoading}
       error={sourceSearch.error}
-      placeholder={`Search all ${source === 'cisce' ? 'official CISCE' : 'community'} filenames across classes (e.g. physics 2025, sqp, -solution)…`}
+      placeholder={`Search all ${source === 'cisce' ? 'official CISCE' : 'community'} filenames across classes (e.g. physics 2025, sqp, Solution)…`}
       ariaLabel={t('resources.searchSource.label')}
       showClassFilter
       showSubjectFilter

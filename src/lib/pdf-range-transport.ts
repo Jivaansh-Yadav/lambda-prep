@@ -295,6 +295,8 @@ export interface ChunkedPdfFetcherOptions {
   signal?: AbortSignal | undefined;
   onProgress?: ((snapshot: ChunkProgressSnapshot) => void) | undefined;
   onError?: ((error: unknown) => void) | undefined;
+  /** Called exactly once when contiguous cached bytes cover the entire `[0, totalBytes)` PDF (never partial). */
+  onFullFileComplete?: ((fullBytes: Uint8Array) => void) | undefined;
 }
 
 export interface ChunkedPdfSession {
@@ -349,6 +351,7 @@ export async function openChunkedPdfSession({
   signal,
   onProgress,
   onError,
+  onFullFileComplete,
 }: ChunkedPdfFetcherOptions): Promise<ChunkedPdfSession> {
   const initialProfile = computeAdaptiveChunkProfile(knownTotalBytes);
   const initialCoverChunk =
@@ -541,6 +544,34 @@ export async function openChunkedPdfSession({
     end: firstBytes.byteLength,
     data: firstBytes,
   });
+  let fullFileNotified = false;
+  const maybeEmitFullFile = () => {
+    if (fullFileNotified || !onFullFileComplete || totalBytes <= 0) return;
+    const sorted = [...cachedRanges].sort((a, b) => a.start - b.start);
+    let covered = 0;
+    for (const seg of sorted) {
+      if (seg.start > covered) return; // Gap present -> partial only, never emit!
+      if (seg.end > covered) covered = seg.end;
+      if (covered >= totalBytes) break;
+    }
+    if (covered < totalBytes) return;
+    fullFileNotified = true;
+    try {
+      const assembled = new Uint8Array(totalBytes);
+      let cursor = 0;
+      for (const seg of sorted) {
+        if (seg.end <= cursor) continue;
+        const copyStart = Math.max(cursor, seg.start);
+        const copyEnd = Math.min(totalBytes, seg.end);
+        assembled.set(seg.data.subarray(copyStart - seg.start, copyEnd - seg.start), copyStart);
+        cursor = copyEnd;
+        if (cursor >= totalBytes) break;
+      }
+      onFullFileComplete(assembled);
+    } catch {
+      fullFileNotified = false;
+    }
+  };
   chunksLoaded = 1;
   bytesLoaded = firstBytes.byteLength;
   onProgress?.({
@@ -555,6 +586,7 @@ export async function openChunkedPdfSession({
     cacheSource,
     edgeColo,
   });
+  maybeEmitFullFile();
 
   const setNavigationMode = (nextMode: PdfChunkMode, page?: number) => {
     if (nextMode === "jump") {
@@ -632,6 +664,7 @@ export async function openChunkedPdfSession({
           cacheSource,
           edgeColo,
         });
+        maybeEmitFullFile();
 
         // Persist fetched chunks in Browser Cache API so revisits hit local storage instantly.
         // - Linearized PDFs: store the exact demanded page slice (zero 2 MiB amplification).

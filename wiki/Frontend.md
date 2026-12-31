@@ -16,11 +16,12 @@ Lambda Prep's frontend is built with **React 19**, **TanStack Start / Router**, 
 | `resources.index.tsx` | `/resources` | Global Fuse.js filename search with instant class filters, preset category chips, virtualised grid |
 | `resources.cisce.tsx` | `/resources/cisce` | CISCE official board papers & circulars browser |
 | `resources.community.tsx` | `/resources/community` | Community-contributed notes, worksheets & past papers browser |
-| `bookmarks.tsx` | `/bookmarks` | Zero-account bookmarks & custom labels hub (`localStorage` + IndexedDB mirror, share links, backup) |
-| `offline.tsx` | `/offline` | Redesigned **Offline Library** matching the site's visual system — browse, search, open, download, or delete 7-day cached PDFs/images |
+| `bookmarks.tsx` | `/bookmarks` | Zero-account bookmarks, custom labels & **Progress Collections** (`Will do`, `In progress`, `Done`) hub (`localStorage` + IndexedDB mirror, hover stats, share links, backup) |
+| `offline.tsx` | `/offline` | Offline Library — **30-day** saved offline PDFs + **7-day** recently studied full PDFs, search & expiry countdowns |
 | `timetables.index.tsx` / `timetables.$examSlug.tsx` | `/timetables[/:examSlug]` | ICSE 2027 & ISC 2027 exam schedules and live countdown planners |
+| `flicky-talkie.tsx` | `/flicky-talkie` | Dedicated Flicky-Talkie AI tutor with Gemini-style slide-out mobile sidebar, chat history, multi-file drag-and-drop & diagrams |
 | `contribute.tsx` | `/contribute` | Student contribution form (direct browser-to-Drive resumable upload or Drive link) |
-| `admin.tsx` | `/admin` | Passcode-gated workspace (`overview`, `analytics`, `stats`, `manage`, `contributions`, `messages`, `issues` / Reports) |
+| `admin.tsx` | `/admin` | Passcode-gated workspace (`overview`, `analytics`, `ai-chat`, `stats`, `manage`, `contributions`, `messages`, `issues` / Reports) |
 | `sitemap[.]xml.ts` | `/sitemap.xml` | Dynamic XML sitemap generated from `SITE_URL` |
 
 ---
@@ -58,17 +59,17 @@ On `/resources` (`src/routes/resources.index.tsx` & `src/components/lambda-prep/
 
 ---
 
-## 4. Desktop 200ms Resource Card Hover Popout
+## 4. Desktop 25ms Resource Card Hover Popout
 
 `src/components/lambda-prep/pdf-card-hover-preview.tsx` + `src/lib/pdf-hover-preview.ts` power a lag-free desktop card popout preview across **resource lists only** (explicitly **not** popping out the embedded PDF viewer itself):
 
-- **Trigger:** Hovering any element carrying `data-pdf-preview-id` for **`PDF_HOVER_PREVIEW_DELAY_MS = 200` ms** on desktop pointer devices.
+- **Trigger:** Hovering any element carrying `data-pdf-preview-id` for **`PDF_HOVER_PREVIEW_DELAY_MS = 25` ms** on desktop pointer devices.
 - **Where it is wired (`data-pdf-preview-id`):**
   - Search results (`/resources` — `src/routes/resources.index.tsx`)
   - Resource browsers & lists (`/resources/cisce`, `/resources/community` — `source-class-picker.tsx`)
   - Subject hub folders (`subject-hub-folders.tsx`)
   - Continue studying strip (`continue-studying-strip.tsx`)
-  - Bookmarks hub (`/bookmarks` — `src/routes/bookmarks.tsx`)
+  - Bookmarks hub (`/bookmarks` — `src/routes/bookmarks.tsx`, with expandable inline hover stats cards)
   - Offline Library (`/offline` — `src/routes/offline.tsx`)
 - **Viewport-clamped positioning:** `computeHoverPopoutRect()` renders the popout via React `createPortal`, anchored to the hovered card's center while clamping within screen margins so nothing clips off-edge.
 - **Live stats with 5-minute cache:** Fetches views (`getResourceViewCount`), comments (`listResourceComments`), and ratings (`getResourceRating`) in parallel via `Promise.allSettled`, deduplicates in-flight requests (`inFlightStats`), and caches results for `PDF_HOVER_PREVIEW_STATS_TTL_MS = 5 min` so repeated hovers stay instant.
@@ -78,11 +79,11 @@ On `/resources` (`src/routes/resources.index.tsx` & `src/components/lambda-prep/
 
 ## 5. Offline Library Redesign (`/offline`)
 
-`src/routes/offline.tsx` was refined to match the visual language of the rest of Lambda Prep:
-- Consistent surface cards, search bar, subtle border hierarchy, and hover popout support (`data-pdf-preview-id`).
-- Live online/offline indicator (`navigator.onLine` listeners), total storage used (`getOfflineStorageUsedBytes()`), and per-file **7-day expiry countdown** (`Expires in Xd` / `<1h`).
+`src/routes/offline.tsx` matches the visual language of Lambda Prep while keeping explicit saves and recent study caches distinct:
+- **Saved offline (`offline-pdfs-v1`):** **30-day TTL** with expiry countdown (`Expires in Xd` / `<1h`).
+- **Recently studied (`pdf-chunks-v1`):** **7-day TTL**, strictly showing only **fully cached** PDFs (never partial range slices).
+- Consistent surface cards, search bar, subtle border hierarchy, live online/offline indicator, total storage used (`getOfflineStorageUsedBytes()`), and hover popout support (`data-pdf-preview-id`).
 - Supports **both offline PDFs and offline images** (`PdfReader` + `ImageReader`), fullscreen mode, Dark Reading Mode invert toggle, one-click local file download, and instant deletion.
-- Strict accuracy: `Offline Cache` badge inside the reader only appears when the **entire file** is stored locally (`offline-pdfs-v1` or `progressiveDone === true`), never for partial `512 KiB` chunks.
 
 ---
 
@@ -90,11 +91,12 @@ On `/resources` (`src/routes/resources.index.tsx` & `src/components/lambda-prep/
 
 | Group | Key Components |
 | :--- | :--- |
-| **Shell & Navigation** | `shell.tsx`, `back-link.tsx`, `stream-tabs.tsx`, `onboarding-tour.tsx`, `onboarding-steps.tsx`, `timetable-hub-badge.tsx` |
+| **Shell & Navigation** | `shell.tsx`, `back-link.tsx`, `stream-tabs.tsx`, `onboarding-tour.tsx`, `onboarding-steps.tsx`, `timetable-hub-badge.tsx`, `fliky-island.tsx`, `new-year-2027-popup.tsx`, `study-doodles.tsx` |
+| **Flicky AI Chat** | `ai-chat-panel.tsx`, `ai-markdown.tsx` (KaTeX + Mermaid/SVG/ASCII), `FlickyPromptsPanel` |
 | **Catalogue & Search** | `advanced-search-bar.tsx`, `source-class-picker.tsx`, `subject-hub-folders.tsx`, `virtual-file-grid.tsx`, `pdf-card-hover-preview.tsx`, `class-trending.tsx`, `continue-studying-strip.tsx` |
 | **Viewer & Reader** | `resource-watch.tsx`, `pdf-reader.tsx`, `pdf-page.tsx`, `pdf-ink-layer.tsx`, `pdf-thumbnail-sidebar.tsx`, `image-reader.tsx`, `cache-source-badge.tsx`, `frame-status.tsx`, `offline-download-button.tsx` |
 | **Community & Actions** | `bookmarks-panel.tsx`, `resource-rating.tsx`, `file-rating-badge.tsx`, `resource-comments.tsx`, `share-widget.tsx`, `share-qr.tsx`, `report-issue-modal.tsx`, `doxxmarks-link.tsx`, `community-links.tsx` |
-| **Admin (`admin-analytics/`)** | `admin-overview.tsx`, `deep-analytics-view.tsx`, `class-subject-panel.tsx`, `pages-matrix.tsx`, `command-palette.tsx`, `export-menu.tsx`, `sync-resources-panel.tsx`, `md5-coverage-strip.tsx`, `info-popover.tsx`, `admin-ui.tsx`, `admin-skeleton.tsx` |
+| **Admin (`admin-analytics/`)** | `admin-overview.tsx`, `deep-analytics-view.tsx`, `flicky-prompts-panel.tsx`, `admin-ai-chat-panel.tsx`, `class-subject-panel.tsx`, `pages-matrix.tsx`, `command-palette.tsx`, `export-menu.tsx`, `sync-resources-panel.tsx`, `d1-usage-panel.tsx`, `md5-coverage-strip.tsx`, `info-popover.tsx`, `admin-ui.tsx`, `admin-skeleton.tsx` |
 
 ---
 

@@ -26,9 +26,11 @@ import {
 // ---------------------------------------------------------------------
 
 const IDLE_TIMEOUT_MS = 45_000;
-// Backoff checkpoint schedule (ms): fast first checkpoint catches quick/mobile kills,
-// then backs off cleanly so long study sessions stay light inside D1's free tier.
-const CHECKPOINT_BACKOFF_MS = [15_000, 45_000, 60_000, 120_000] as const;
+const RESOURCE_TIME_IDLE_MS = 120_000;
+// Backoff checkpoint schedule (ms): spaced out cleanly so long study sessions
+// stay comfortably inside D1's daily free-tier write limit.
+const CHECKPOINT_BACKOFF_MS = [90_000, 240_000, 300_000] as const;
+const RESOURCE_CHECKPOINT_BACKOFF_MS = [120_000, 300_000] as const;
 const SESSION_PAGE_COUNT_KEY = "lp.eng.pages";
 const SESSION_ENTRY_PATH_KEY = "lp.eng.entry";
 const SESSION_ENTRY_DAY_KEY = "lp.eng.entryDay";
@@ -252,8 +254,7 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
     currentPage.resourceOpens > 0 ||
     currentPage.outboundClicks > 0 ||
     currentPage.searchTerms.length > 0;
-  const isLightweightCheckpoint =
-    reason === "checkpoint" && !shouldSendView && !hasActions;
+  const isLightweightCheckpoint = !shouldSendView && !hasActions;
   const hasDelta =
     shouldSendView ||
     currentPage.activeMs >= (reason === "checkpoint" ? 1000 : 500) ||
@@ -459,16 +460,25 @@ export function startResourceTimeSession(fileId: string): () => void {
   if (typeof window === "undefined" || !fileId.trim()) return () => {};
   const trimmedId = fileId.trim();
   let accumulatedMs = 0;
-  let segmentStartedAt: number | null = document.visibilityState === "visible" ? Date.now() : null;
+  let lastActivityAt = Date.now();
+  let segmentStartedAt: number | null = document.visibilityState === "visible" ? lastActivityAt : null;
   let sessionCounted = false;
   let disposed = false;
   let checkpointStep = 0;
   let timer: number | null = null;
+  let idleTimerId: number | null = null;
 
   const clearTimer = () => {
     if (timer !== null) {
       window.clearTimeout(timer);
       timer = null;
+    }
+  };
+
+  const clearIdleTimer = () => {
+    if (idleTimerId !== null) {
+      window.clearTimeout(idleTimerId);
+      idleTimerId = null;
     }
   };
 
@@ -478,24 +488,57 @@ export function startResourceTimeSession(fileId: string): () => void {
     segmentStartedAt = null;
   };
 
+  const scheduleIdleStop = () => {
+    clearIdleTimer();
+    if (disposed || segmentStartedAt === null) return;
+    idleTimerId = window.setTimeout(() => {
+      idleTimerId = null;
+      if (disposed || segmentStartedAt === null) return;
+      const now = Date.now();
+      if (now - lastActivityAt >= RESOURCE_TIME_IDLE_MS) {
+        pause(lastActivityAt + RESOURCE_TIME_IDLE_MS);
+        clearTimer();
+        flush();
+      } else {
+        scheduleIdleStop();
+      }
+    }, RESOURCE_TIME_IDLE_MS + 150);
+  };
+
   const scheduleNext = () => {
     clearTimer();
     if (disposed || document.visibilityState !== "visible") return;
-    const delayMs = CHECKPOINT_BACKOFF_MS[Math.min(checkpointStep, CHECKPOINT_BACKOFF_MS.length - 1)]!;
+    if (Date.now() - lastActivityAt > RESOURCE_TIME_IDLE_MS) return;
+    const delayMs = RESOURCE_CHECKPOINT_BACKOFF_MS[Math.min(checkpointStep, RESOURCE_CHECKPOINT_BACKOFF_MS.length - 1)]!;
     timer = window.setTimeout(() => {
       timer = null;
       if (disposed || document.visibilityState !== "visible") return;
+      if (Date.now() - lastActivityAt > RESOURCE_TIME_IDLE_MS) {
+        pause(lastActivityAt + RESOURCE_TIME_IDLE_MS);
+        flush();
+        return;
+      }
       flush();
       checkpointStep += 1;
       segmentStartedAt = Date.now();
+      scheduleIdleStop();
       scheduleNext();
     }, delayMs);
   };
 
   const resume = (now = Date.now()) => {
     if (disposed || document.visibilityState !== "visible") return;
+    if (now - lastActivityAt > RESOURCE_TIME_IDLE_MS) return;
     if (segmentStartedAt === null) segmentStartedAt = now;
-    scheduleNext();
+    scheduleIdleStop();
+    if (timer === null) scheduleNext();
+  };
+
+  const onActivity = () => {
+    if (disposed) return;
+    const now = Date.now();
+    lastActivityAt = now;
+    resume(now);
   };
 
   const flush = () => {
@@ -511,25 +554,38 @@ export function startResourceTimeSession(fileId: string): () => void {
   const onVisibility = () => {
     if (document.visibilityState === "hidden") {
       clearTimer();
+      clearIdleTimer();
       flush();
     } else {
-      resume();
+      lastActivityAt = Date.now();
+      resume(lastActivityAt);
     }
   };
 
   const onPageHide = () => {
     clearTimer();
+    clearIdleTimer();
     flush();
   };
 
+  window.addEventListener("pointerdown", onActivity, { passive: true });
+  window.addEventListener("keydown", onActivity, { passive: true });
+  window.addEventListener("touchstart", onActivity, { passive: true });
+  window.addEventListener("scroll", onActivity, { passive: true });
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide);
+  scheduleIdleStop();
   scheduleNext();
 
   return () => {
     if (disposed) return;
     disposed = true;
     clearTimer();
+    clearIdleTimer();
+    window.removeEventListener("pointerdown", onActivity);
+    window.removeEventListener("keydown", onActivity);
+    window.removeEventListener("touchstart", onActivity);
+    window.removeEventListener("scroll", onActivity);
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
     flush();

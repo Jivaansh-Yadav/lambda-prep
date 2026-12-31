@@ -148,7 +148,6 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
           `INSERT INTO page_daily_engagement (day, path, section, active_ms)
            VALUES (?, ?, ?, ?)
            ON CONFLICT (day, path) DO UPDATE SET
-             section = excluded.section,
              active_ms = page_daily_engagement.active_ms + excluded.active_ms`
         )
         .bind(day, payload.path, payload.section, payload.activeMs),
@@ -203,7 +202,6 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
            (day, path, section, page_views, entry_sessions, bounce_sessions, active_ms, scroll_pct_sum, scrolled_50_views, resource_opens, searches, outbound_clicks)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (day, path) DO UPDATE SET
-           section = excluded.section,
            page_views = page_daily_engagement.page_views + excluded.page_views,
            entry_sessions = page_daily_engagement.entry_sessions + excluded.entry_sessions,
            bounce_sessions = page_daily_engagement.bounce_sessions + excluded.bounce_sessions,
@@ -419,11 +417,7 @@ export async function handleResourceTimeBeacon(request: Request, env: unknown): 
        ON CONFLICT (file_id, day) DO UPDATE SET
          active_ms = resource_daily_time.active_ms + excluded.active_ms,
          sessions = resource_daily_time.sessions + excluded.sessions,
-         last_active_at = excluded.last_active_at,
-         class_slug = COALESCE(excluded.class_slug, resource_daily_time.class_slug),
-         subject = COALESCE(excluded.subject, resource_daily_time.subject),
-         source = COALESCE(excluded.source, resource_daily_time.source),
-         file_name = COALESCE(excluded.file_name, resource_daily_time.file_name)`
+         last_active_at = excluded.last_active_at`
     )
     .bind(
       payload.fileId,

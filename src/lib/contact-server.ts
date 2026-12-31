@@ -2,11 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestIP } from "@tanstack/react-start/server";
 import { getDb, nowIso } from "./db";
 import { requirePasscode } from "./admin-server";
+import { sanitizeFlickyUserId } from "./flicky-prompt-log";
+import { RateLimiter } from "./rate-limit";
+import { ensureV6PromptAndInboxSchema } from "./schema-compat-server";
 
 // ---------------------------------------------------------------------
 // Footer "Send us a message" contact form: a lightweight way for any
 // visitor to reach the Lambda Prep team without needing to know a
-// Discord/Reddit handle. Every submission becomes one row in Neon
+// Discord/Reddit handle. Every submission becomes one row in Cloudflare D1
 // (table: contact_messages) for the admin to read later — no email is
 // sent automatically, this is just durable storage + an admin read
 // surface, mirroring resource_contributions in contribute-server.ts.
@@ -21,9 +24,8 @@ const MAX_SOCIAL_HANDLE_LENGTH = 200;
 // Light per-IP throttle — same shape as the contribute-server limiter: a
 // brake on casual spam/abuse, not a hard security boundary. In-memory
 // only, resets on deploy/restart.
-const MAX_SUBMISSIONS = 5;
-const WINDOW_MS = 30 * 60 * 1000; // 30 minutes
-const submissionsByIp = new Map<string, { count: number; windowStart: number }>();
+const RATE_RULE = { max: 5, windowMs: 30 * 60 * 1000 }; // 5 messages / 30 min
+const contactLimiter = new RateLimiter();
 
 function getClientIp(): string {
   try {
@@ -34,14 +36,7 @@ function getClientIp(): string {
 }
 
 function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const rec = submissionsByIp.get(ip);
-  if (!rec || now - rec.windowStart > WINDOW_MS) {
-    submissionsByIp.set(ip, { count: 1, windowStart: now });
-    return false;
-  }
-  rec.count += 1;
-  return rec.count > MAX_SUBMISSIONS;
+  return contactLimiter.hit(ip, RATE_RULE).limited;
 }
 
 // Deliberately permissive (not a strict RFC 5322 implementation) — just
@@ -57,6 +52,7 @@ export type ContactMessageInput = {
   /** Optional Discord/Reddit handle — lets the team reach out on-platform
    * if a reply there is easier than email. Empty string when omitted. */
   socialHandle: string;
+  userId: string | null;
 };
 
 function validateContactMessage(d: Record<string, unknown>): ContactMessageInput {
@@ -65,6 +61,7 @@ function validateContactMessage(d: Record<string, unknown>): ContactMessageInput
   const subject = typeof d["subject"] === "string" ? d["subject"].trim() : "";
   const message = typeof d["message"] === "string" ? d["message"].trim() : "";
   const socialHandle = typeof d["socialHandle"] === "string" ? d["socialHandle"].trim() : "";
+  const userId = sanitizeFlickyUserId(d["userId"]);
 
   if (!name) throw new Error("Name is required.");
   if (name.length > MAX_NAME_LENGTH) throw new Error("Name is too long.");
@@ -80,14 +77,13 @@ function validateContactMessage(d: Record<string, unknown>): ContactMessageInput
   }
   if (socialHandle.length > MAX_SOCIAL_HANDLE_LENGTH) throw new Error("Discord/Reddit handle is too long.");
 
-  return { name, email, subject, message, socialHandle };
+  return { name, email, subject, message, socialHandle, userId };
 }
 
 export type SubmitContactMessageResult = { ok: true; id: number } | { ok: false; reason: string };
 
 /** Saves a footer "Send us a message" submission. Never touches email —
- * the admin reads these from the database (see getAdminContactMessages
- * below) rather than being notified in real time. */
+ * the admin reads these and can reply in-app via Fliky notifications. */
 export const submitContactMessage = createServerFn({ method: "POST" })
   .validator((data: unknown) => validateContactMessage(data as Record<string, unknown>))
   .handler(async ({ data }): Promise<SubmitContactMessageResult> => {
@@ -98,13 +94,14 @@ export const submitContactMessage = createServerFn({ method: "POST" })
     }
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       const row = await db
         .prepare(
-          `INSERT INTO contact_messages (name, email, subject, message, social_handle, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO contact_messages (name, email, subject, message, social_handle, user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            RETURNING id`
         )
-        .bind(data.name, data.email, data.subject, data.message, data.socialHandle || null, nowIso())
+        .bind(data.name, data.email, data.subject, data.message, data.socialHandle || null, data.userId, nowIso())
         .first<{ id: number }>();
       return { ok: true, id: Number(row?.id ?? 0) };
     } catch (error) {
@@ -131,6 +128,8 @@ export type AdminContactMessageRow = {
   message: string;
   status: ContactMessageStatus;
   socialHandle: string | null;
+  adminReply: string | null;
+  repliedAt: string | null;
 };
 
 export type AdminContactMessagesResult =
@@ -147,15 +146,18 @@ function mapContactMessageRow(r: Record<string, unknown>): AdminContactMessageRo
     message: r["message"] as string,
     status: r["status"] as ContactMessageStatus,
     socialHandle: (r["social_handle"] as string | null) ?? null,
+    adminReply: typeof r["admin_reply"] === "string" && r["admin_reply"].trim() ? r["admin_reply"] : null,
+    repliedAt: typeof r["replied_at"] === "string" ? r["replied_at"] : null,
   };
 }
 
 export const getAdminContactMessages = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
-    const d = data as Record<string, unknown>;
+    const _d = data as Record<string, unknown>;
+    void _d;
     return {};
   })
-  .handler(async ({ data }): Promise<AdminContactMessagesResult> => {
+  .handler(async (): Promise<AdminContactMessagesResult> => {
     await requirePasscode();
 
     const db = getDb();
@@ -164,9 +166,10 @@ export const getAdminContactMessages = createServerFn({ method: "POST" })
     }
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       const result = await db
         .prepare(
-          `SELECT id, created_at, name, email, subject, message, status, social_handle
+          `SELECT id, created_at, name, email, subject, message, status, social_handle, admin_reply, replied_at
            FROM contact_messages
            ORDER BY created_at DESC`
         )
@@ -210,5 +213,47 @@ export const updateContactMessageStatus = createServerFn({ method: "POST" })
     } catch (error) {
       console.error("[contact] failed to update status", error);
       return { ok: false, reason: "Could not update the status. Try again." };
+    }
+  });
+
+export type ReplyContactMessageResult =
+  | { ok: true; repliedAt: string }
+  | { ok: false; reason: string };
+
+/** Saves an admin reply to a contact message so the submitting user receives a notification in Fliky. */
+export const replyToContactMessage = createServerFn({ method: "POST" })
+  .validator((data: unknown) => {
+    const d = (data ?? {}) as { id?: unknown; reply?: unknown };
+    if (typeof d.id !== "number" || !Number.isInteger(d.id) || d.id <= 0) {
+      throw new Error("Missing id");
+    }
+    const reply = typeof d.reply === "string" ? d.reply.trim().slice(0, 2000) : "";
+    if (!reply) throw new Error("Reply message cannot be empty.");
+    return { id: d.id, reply };
+  })
+  .handler(async ({ data }): Promise<ReplyContactMessageResult> => {
+    await requirePasscode();
+
+    const db = getDb();
+    if (!db) return { ok: false, reason: "Database isn't configured." };
+
+    const timestamp = nowIso();
+    try {
+      await ensureV6PromptAndInboxSchema(db);
+      await db
+        .prepare(
+          `UPDATE contact_messages
+           SET admin_reply = ?,
+               replied_at = ?,
+               reviewed_at = COALESCE(reviewed_at, ?),
+               status = CASE WHEN status = 'unread' THEN 'read' ELSE status END
+           WHERE id = ?`
+        )
+        .bind(data.reply, timestamp, timestamp, data.id)
+        .run();
+      return { ok: true, repliedAt: timestamp };
+    } catch (error) {
+      console.error("[contact] failed to save reply", error);
+      return { ok: false, reason: "Could not save your reply. Try again." };
     }
   });

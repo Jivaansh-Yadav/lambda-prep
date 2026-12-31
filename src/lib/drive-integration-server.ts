@@ -69,7 +69,7 @@ export type DriveFileEntry = {
   appProperties?: Record<string, string> | null;
 };
 
-const DRIVE_CONFIG_TTL_MS = 30_000;
+const DRIVE_CONFIG_TTL_MS = 5 * 60_000;
 let driveConfigCache: { value: DriveIntegrationConfig | null; expiresAt: number } | null = null;
 
 /**
@@ -977,3 +977,41 @@ export async function streamDriveFileReadOnly(
   });
 }
 
+const ALLOWED_EXPORT_MIMES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+]);
+
+/**
+ * Exports a native Google Workspace file (Docs / Slides / Sheets) via Drive API v3
+ * `files.export` using an allowlisted target MIME type.
+ */
+export async function exportDriveFileReadOnly(
+  config: DriveIntegrationConfig,
+  fileId: string,
+  exportMimeType: string,
+  method: "GET" | "HEAD" = "GET",
+  preferOAuth = false,
+): Promise<Response> {
+  if (!isDriveId(fileId)) {
+    throw new Error("Invalid Drive file ID.");
+  }
+  const normalizedMime = exportMimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!ALLOWED_EXPORT_MIMES.has(normalizedMime)) {
+    throw new Error("Unsupported export MIME type.");
+  }
+  const token =
+    preferOAuth && config.oauth
+      ? await getOAuthAccessToken(config.oauth)
+      : await getReadOnlyDriveAccessToken(config.serviceAccount);
+  const url = new URL(`${DRIVE_FILES_URL}/${fileId}/export`);
+  url.searchParams.set("mimeType", normalizedMime);
+  url.searchParams.set("supportsAllDrives", "true");
+
+  return fetch(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}

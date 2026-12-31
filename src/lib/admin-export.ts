@@ -3,6 +3,7 @@ import type {
   AdminOutboundResult,
   AdminResourceStatsResult,
 } from './admin-server';
+import type { AdminFlickyPromptsResult } from './admin-flicky-prompts-server';
 import type { ClassSubjectAnalytics } from './analytics-breakdown';
 import type { MergedDeepAnalytics } from './analytics-merge';
 import { formatDurationMs } from './engagement-metrics';
@@ -57,6 +58,7 @@ export type ExportAnalyticsExtras = {
   campaign?: AdminCampaignResult | null;
   doxx?: AdminOutboundResult | null;
   resourceStats?: AdminResourceStatsResult | null;
+  flickyPrompts?: AdminFlickyPromptsResult | null;
 };
 
 export type ExportMeta = {
@@ -335,7 +337,7 @@ export function buildAnalyticsExportSections(
   extras: ExportAnalyticsExtras = {},
 ): ExportSectionPayload[] {
   const { summary, deltas } = merged;
-  const { breakdown, campaign, doxx, resourceStats } = extras;
+  const { breakdown, campaign, doxx, resourceStats, flickyPrompts } = extras;
   const isDetailed = mode === 'detailed';
 
   const windowAuditNote =
@@ -957,6 +959,28 @@ export function buildAnalyticsExportSections(
         ]),
       });
     }
+  }
+
+  // 13. Student Flicky-Talkie Prompts
+  if (flickyPrompts?.configured && flickyPrompts.prompts.length > 0) {
+    sections.push({
+      id: 'flicky-prompts',
+      title: `Flicky-Talkie Student Prompts (${flickyPrompts.totalPrompts})`,
+      subtitle: `${flickyPrompts.uniqueUsers} distinct students · ${flickyPrompts.withAttachmentCount} file-attached prompts (attachment signaller only; files are never stored).`,
+      accent: ACCENT_INDIGO,
+      summaryNotes: [
+        { label: 'Total Prompts', value: flickyPrompts.totalPrompts.toLocaleString() },
+        { label: 'Distinct Users', value: flickyPrompts.uniqueUsers.toLocaleString() },
+        { label: 'File-Attached', value: flickyPrompts.withAttachmentCount.toLocaleString() },
+      ],
+      headers: ['User ID', 'Prompt', 'File Signal', `Date & Time (${SITE_TIMEZONE_LABEL})`],
+      rows: flickyPrompts.prompts.map((p) => [
+        p.userId,
+        p.prompt ? p.prompt.replace(/\s+/g, ' ').trim() : '[Attachment only - no text prompt]',
+        p.hasAttachment ? p.attachmentSignal ?? 'File attached' : 'Text only',
+        formatMomentLabel(p.createdAt),
+      ]),
+    });
   }
 
   return sections;

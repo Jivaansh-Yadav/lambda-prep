@@ -32,6 +32,8 @@ import {
   type SyncFileEntry,
 } from "./resource-sync";
 
+export type FileKeySource = "md5" | "alt_fingerprint" | "file_id";
+
 export type FileLocation = {
   name: string;
   classLabel: string;
@@ -52,7 +54,40 @@ export type FileLocation = {
 
 export type IndexedFileLocation = FileLocation & {
   fileId: string;
+  keySource: FileKeySource;
+  altKey: string | null;
 };
+
+export interface DuplicateFileInfo {
+  fileId: string;
+  name: string;
+  classLabel: string;
+  classSlug: string | null;
+  subject: string | null;
+  source: "cisce" | "community" | null;
+  size?: number | null | undefined;
+  md5Checksum?: string | null | undefined;
+  href: string;
+  driveUrl: string;
+}
+
+export interface FileDuplicateReport {
+  fileId: string;
+  md5Checksum: string | null;
+  keySource: FileKeySource;
+  altKey: string | null;
+  /** Total copies in this content group including the file itself (>= 1). */
+  duplicateCount: number;
+  /** Other indexed files sharing the exact same MD5 checksum. */
+  duplicates: DuplicateFileInfo[];
+}
+
+export interface CatalogDuplicateSummary {
+  duplicateGroups: number;
+  duplicateExtraFiles: number;
+  nonMd5Count: number;
+  altKeyCount: number;
+}
 
 function parsePositiveByteSize(raw: string | number | null | undefined): number | null {
   if (raw == null || raw === "") return null;
@@ -74,9 +109,42 @@ function normalizeNameKey(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+/**
+ * Deterministic alternate key for files without a Drive MD5 checksum
+ * (e.g. native Google Docs/Sheets/Slides or missing checksums).
+ */
+export function buildAltFingerprint(loc: {
+  source?: "cisce" | "community" | null | undefined;
+  classSlug?: string | null | undefined;
+  name?: string | null | undefined;
+  mimeType?: string | null | undefined;
+  size?: number | null | undefined;
+}): string | null {
+  const nameKey = normalizeNameKey(loc.name);
+  const classSlug = (loc.classSlug ?? "").trim().toLowerCase();
+  if (!nameKey || !classSlug) return null;
+  const source = (loc.source ?? "").trim().toLowerCase();
+  const mime = (loc.mimeType ?? "").trim().toLowerCase();
+  const size = loc.size && loc.size > 0 ? String(Math.trunc(loc.size)) : "";
+  return `alt:${source}:${classSlug}:${nameKey}:${mime}:${size}`;
+}
+
+/** Builds an exact per-file route href using `?file=` so clicking a duplicate opens THAT copy. */
+function buildExactDuplicateHref(loc: IndexedFileLocation): string {
+  const sourcePath = loc.source === "cisce" ? "/resources/cisce" : "/resources/community";
+  const q = new URLSearchParams();
+  if (loc.classSlug) q.set("class", loc.classSlug);
+  if (loc.subject) q.set("subject", loc.subject);
+  q.set("file", loc.fileId);
+  return `${sourcePath}?${q.toString()}`;
+}
+
 interface CatalogIndices {
   byId: Map<string, FileLocation>;
+  byIdIndexed: Map<string, IndexedFileLocation>;
   byMd5: Map<string, IndexedFileLocation>;
+  byMd5All: Map<string, IndexedFileLocation[]>;
+  byAltAll: Map<string, IndexedFileLocation[]>;
   byClassAndName: Map<string, IndexedFileLocation>;
 }
 
@@ -88,24 +156,43 @@ function classLabel(board: string, grade: string): string {
 
 async function buildIndices(): Promise<CatalogIndices> {
   const byId = new Map<string, FileLocation>();
+  const byIdIndexed = new Map<string, IndexedFileLocation>();
   const byMd5 = new Map<string, IndexedFileLocation>();
+  const byMd5All = new Map<string, IndexedFileLocation[]>();
+  const byAltAll = new Map<string, IndexedFileLocation[]>();
   const byClassAndName = new Map<string, IndexedFileLocation>();
 
   const register = (id: string, loc: FileLocation) => {
+    // Deduplicate identical fileId entries if a shortcut/folder mirrors the same ID.
+    if (byIdIndexed.has(id)) return;
     byId.set(id, loc);
+
     const md5 = normalizeMd5(loc.md5Checksum);
-    if (md5 && !byMd5.has(md5)) {
-      byMd5.set(md5, { ...loc, fileId: id });
+    const altKey = buildAltFingerprint(loc);
+    const keySource: FileKeySource = md5 ? "md5" : altKey ? "alt_fingerprint" : "file_id";
+    const indexed: IndexedFileLocation = { ...loc, fileId: id, keySource, altKey };
+    byIdIndexed.set(id, indexed);
+
+    if (md5) {
+      if (!byMd5.has(md5)) byMd5.set(md5, indexed);
+      const bucket = byMd5All.get(md5);
+      if (bucket) bucket.push(indexed);
+      else byMd5All.set(md5, [indexed]);
+    }
+    if (altKey) {
+      const altBucket = byAltAll.get(altKey);
+      if (altBucket) altBucket.push(indexed);
+      else byAltAll.set(altKey, [indexed]);
     }
     const nameKey = normalizeNameKey(loc.name);
     if (nameKey && loc.classSlug) {
       const composite = `${loc.source ?? ""}|${loc.classSlug}|${nameKey}`;
       if (!byClassAndName.has(composite)) {
-        byClassAndName.set(composite, { ...loc, fileId: id });
+        byClassAndName.set(composite, indexed);
       }
       const loose = `|${loc.classSlug}|${nameKey}`;
       if (!byClassAndName.has(loose)) {
-        byClassAndName.set(loose, { ...loc, fileId: id });
+        byClassAndName.set(loose, indexed);
       }
     }
   };
@@ -160,7 +247,7 @@ async function buildIndices(): Promise<CatalogIndices> {
     }
   }
 
-  return { byId, byMd5, byClassAndName };
+  return { byId, byIdIndexed, byMd5, byMd5All, byAltAll, byClassAndName };
 }
 
 function getIndices(): Promise<CatalogIndices> {
@@ -194,24 +281,144 @@ export async function resolveFileLocation(fileId: string): Promise<FileLocation>
   );
 }
 
-/** Resolves a resource in O(1) from its 32-char hex MD5 checksum. */
-export async function resolveFileByMd5(md5: string): Promise<IndexedFileLocation | null> {
+/** Resolves a resource from its 32-char hex MD5 checksum, disambiguating duplicates
+ * with optional `(source, classSlug, fileName)` hints instead of blindly taking first match. */
+export async function resolveFileByMd5(
+  md5: string,
+  hint?: {
+    fileName?: string | null | undefined;
+    classSlug?: string | null | undefined;
+    source?: string | null | undefined;
+  },
+): Promise<IndexedFileLocation | null> {
   const normalized = normalizeMd5(md5);
   if (!normalized) return null;
-  const { byMd5 } = await getIndices();
-  return byMd5.get(normalized) ?? null;
+  const { byMd5All } = await getIndices();
+  const candidates = byMd5All.get(normalized);
+  if (!candidates || candidates.length === 0) return null;
+  if (candidates.length === 1 || !hint) return candidates[0] ?? null;
+
+  const nameKey = normalizeNameKey(hint.fileName);
+  const classSlug = hint.classSlug?.trim() || "";
+  const source = hint.source?.trim() || "";
+
+  if (source && classSlug && nameKey) {
+    const exact = candidates.find(
+      (c) => c.source === source && c.classSlug === classSlug && normalizeNameKey(c.name) === nameKey,
+    );
+    if (exact) return exact;
+  }
+  if (classSlug && nameKey) {
+    const sameClass = candidates.find(
+      (c) => c.classSlug === classSlug && normalizeNameKey(c.name) === nameKey,
+    );
+    if (sameClass) return sameClass;
+  }
+  if (nameKey) {
+    const sameName = candidates.find((c) => normalizeNameKey(c.name) === nameKey);
+    if (sameName) return sameName;
+  }
+  return candidates[0] ?? null;
 }
 
-/** Resolves a moved/re-uploaded file by saved analytics metadata (source/class/name). */
+/** Resolves duplicate MD5 siblings and key provenance (`md5` | `alt_fingerprint` | `file_id`)
+ * for a given file ID directly from the in-memory catalog index (zero D1 cost). */
+export async function resolveDuplicateFiles(fileId: string): Promise<FileDuplicateReport> {
+  const { byIdIndexed, byMd5All } = await getIndices();
+  const current = byIdIndexed.get(fileId);
+  if (!current) {
+    return {
+      fileId,
+      md5Checksum: null,
+      keySource: "file_id",
+      altKey: null,
+      duplicateCount: 1,
+      duplicates: [],
+    };
+  }
+
+  const md5 = normalizeMd5(current.md5Checksum);
+  const group = md5 ? byMd5All.get(md5) ?? [current] : [current];
+  const others = group
+    .filter((entry) => entry.fileId !== fileId)
+    .map((entry): DuplicateFileInfo => ({
+      fileId: entry.fileId,
+      name: entry.name,
+      classLabel: entry.classLabel,
+      classSlug: entry.classSlug,
+      subject: entry.subject,
+      source: entry.source,
+      size: entry.size ?? null,
+      md5Checksum: entry.md5Checksum ?? null,
+      href: buildExactDuplicateHref(entry),
+      driveUrl: buildDriveFileUrl(entry.fileId),
+    }))
+    .sort((a, b) => a.classLabel.localeCompare(b.classLabel) || a.name.localeCompare(b.name));
+
+  return {
+    fileId,
+    md5Checksum: md5,
+    keySource: current.keySource,
+    altKey: current.altKey,
+    duplicateCount: others.length + 1,
+    duplicates: others,
+  };
+}
+
+/** Read-time metadata enrichment for admin analytics rows (zero D1 schema/write cost). */
+export async function resolveFileKeyMeta(fileId: string): Promise<{
+  keySource: FileKeySource;
+  altKey: string | null;
+  duplicateCount: number;
+}> {
+  const { byIdIndexed, byMd5All } = await getIndices();
+  const current = byIdIndexed.get(fileId);
+  if (!current) return { keySource: "file_id", altKey: null, duplicateCount: 1 };
+  const md5 = normalizeMd5(current.md5Checksum);
+  const count = md5 ? byMd5All.get(md5)?.length ?? 1 : 1;
+  return { keySource: current.keySource, altKey: current.altKey, duplicateCount: count };
+}
+
+/** Summarizes duplicate MD5 groups and non-MD5 alternate-key coverage across the catalog. */
+export async function getCatalogDuplicateSummary(): Promise<CatalogDuplicateSummary> {
+  const { byIdIndexed, byMd5All } = await getIndices();
+  let duplicateGroups = 0;
+  let duplicateExtraFiles = 0;
+  for (const group of byMd5All.values()) {
+    if (group.length > 1) {
+      duplicateGroups += 1;
+      duplicateExtraFiles += group.length - 1;
+    }
+  }
+  let nonMd5Count = 0;
+  let altKeyCount = 0;
+  for (const item of byIdIndexed.values()) {
+    if (item.keySource !== "md5") {
+      nonMd5Count += 1;
+      if (item.keySource === "alt_fingerprint") altKeyCount += 1;
+    }
+  }
+  return { duplicateGroups, duplicateExtraFiles, nonMd5Count, altKeyCount };
+}
+
+/** Resolves a moved/re-uploaded file by saved analytics metadata (source/class/name)
+ * or alternate fingerprint when MD5 is unavailable. */
 export async function resolveFileByMetadataHint(hint: {
   fileName?: string | null | undefined;
   classSlug?: string | null | undefined;
   source?: string | null | undefined;
+  mimeType?: string | null | undefined;
+  size?: number | null | undefined;
 }): Promise<IndexedFileLocation | null> {
+  const altKey = buildAltFingerprint(hint);
+  const { byAltAll, byClassAndName } = await getIndices();
+  if (altKey) {
+    const altMatches = byAltAll.get(altKey);
+    if (altMatches && altMatches.length === 1) return altMatches[0] ?? null;
+  }
   const nameKey = normalizeNameKey(hint.fileName);
   const classSlug = hint.classSlug?.trim() || "";
   if (!nameKey || !classSlug) return null;
-  const { byClassAndName } = await getIndices();
   const source = hint.source?.trim() || "";
   if (source) {
     const exact = byClassAndName.get(`${source}|${classSlug}|${nameKey}`);

@@ -7,11 +7,11 @@ git clone https://github.com/Jivaansh-Yadav/lambda-prep.git
 cd lambda-prep
 bun install
 bun run dev        # http://localhost:3000
-bun run test       # vitest, 259 tests / 38 files
+bun run test       # vitest, 500 tests / 81 files
 bunx tsc --noEmit  # type check (the real gate)
 ```
 
-Optional: a local/remote Cloudflare D1 binding (`DB` → `lambda-prep-db` in `wrangler.toml`, initialized with `schema.sql`) enables counters, ratings, bookmark analytics, and `/admin`. Python 3.11 + Node 20 are needed only for the pipeline scripts.
+Optional: a local/remote Cloudflare D1 binding (`DB` → `lambda-prep-db` in `wrangler.toml`, initialized with `schema.sql` or upgraded via `node scripts/d1-migrate-v6.mjs`) enables counters, ratings, bookmark analytics, prompt telemetry, Fliky inbox notifications, and `/admin`. Python 3.11 + Node 20 are needed only for the pipeline scripts.
 
 Pipeline, if you have Drive credentials at `scripts/drive-crawl/service-account.json`:
 

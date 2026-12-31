@@ -1,9 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
+import { getRequestHeader } from "@tanstack/react-start/server";
 import { chunkArray, daysAgoIST, getDb, hourBucketIso, nowIso, placeholders, todayIST } from "./db";
 import { parseFileIdBatch } from "./file-id-batch";
 import { resolveFileMetadata } from "./resource-lookup-server";
 import { RateLimiter } from "./rate-limit";
 import { rateLimitKey } from "./client-ip";
+import { isBotUserAgent } from "./engagement-metrics";
 
 // ---------------------------------------------------------------------
 // Resource file views: a lean aggregate counter per file (table:
@@ -74,6 +76,18 @@ export const recordResourceView = createServerFn({ method: "POST" })
     const metadata = await resolveFileMetadata(data.fileId);
     if (!metadata) return { count: 0 };
 
+    // Ignore automated crawlers/previews so bots never consume D1 write quota
+    // or skew Trending counts; return the real stored count read-only.
+    let userAgent: string | undefined;
+    try {
+      userAgent = getRequestHeader("user-agent") ?? undefined;
+    } catch {
+      userAgent = undefined;
+    }
+    if (isBotUserAgent(userAgent)) {
+      return { count: await readViewCount(data.fileId) };
+    }
+
     const perFile = viewLimiter.hit(rateLimitKey("view", data.fileId), {
       max: MAX_VIEWS_PER_FILE,
       windowMs: VIEW_WINDOW_MS,
@@ -105,11 +119,7 @@ export const recordResourceView = createServerFn({ method: "POST" })
         `INSERT INTO resource_daily_views (file_id, day, view_count, class_slug, subject, source, file_name)
          VALUES (?, ?, 1, ?, ?, ?, ?)
          ON CONFLICT (file_id, day) DO UPDATE SET
-           view_count = resource_daily_views.view_count + 1,
-           class_slug = COALESCE(excluded.class_slug, resource_daily_views.class_slug),
-           subject = COALESCE(excluded.subject, resource_daily_views.subject),
-           source = COALESCE(excluded.source, resource_daily_views.source),
-           file_name = COALESCE(excluded.file_name, resource_daily_views.file_name)`
+           view_count = resource_daily_views.view_count + 1`
       )
       .bind(data.fileId, day, metadata.classSlug, metadata.subject, metadata.source, metadata.name);
     const upsertHourly = db
@@ -154,6 +164,9 @@ export const recordResourceView = createServerFn({ method: "POST" })
  * can never claim more than "the last 7 days". */
 const TRENDING_MAX_DAYS = 7;
 const TRENDING_DEFAULT_LIMIT = 5;
+const TRENDING_CACHE_TTL_MS = 120_000;
+const TRENDING_CACHE_MAX = 100;
+const trendingCache = new Map<string, { value: TrendingResult; expiresAt: number }>();
 
 export type TrendingResult = {
   files: TrendingFile[];
@@ -185,8 +198,13 @@ export const getTrendingFiles = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<TrendingResult> => {
     const db = getDb();
     if (!db) return { files: [], days: 1 };
+    const today = todayIST();
+    const cacheKey = `${today}|${data.classSlug}|${data.subject ?? ""}|${data.limit}`;
+    const cached = trendingCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
     try {
-      const today = todayIST();
       const cutoffDay = daysAgoIST(TRENDING_MAX_DAYS);
       const hasSubject = data.subject !== null;
       const subjectClause = hasSubject ? "AND subject = ?" : "";
@@ -247,7 +265,13 @@ export const getTrendingFiles = createServerFn({ method: "POST" })
         days = window;
         if (files.length >= data.limit) break;
       }
-      return { files, days };
+      const value: TrendingResult = { files, days };
+      if (trendingCache.size >= TRENDING_CACHE_MAX) {
+        const oldestKey = trendingCache.keys().next().value;
+        if (oldestKey !== undefined) trendingCache.delete(oldestKey);
+      }
+      trendingCache.set(cacheKey, { value, expiresAt: Date.now() + TRENDING_CACHE_TTL_MS });
+      return value;
     } catch (error) {
       console.error("[resource-views] failed to load trending files", error);
       return { files: [], days: 1 };

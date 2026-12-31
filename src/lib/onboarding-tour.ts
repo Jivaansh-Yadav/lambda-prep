@@ -46,11 +46,43 @@ export interface StorageLike {
 }
 
 export const ONBOARDING_STORAGE_KEYS: Record<OnboardingTourId, string> = {
-  watch: 'lambda-prep:tour:watch:v1',
-  bookmarks: 'lambda-prep:tour:bookmarks:v1',
+  watch: 'lambda-prep:tour:watch:v3',
+  bookmarks: 'lambda-prep:tour:bookmarks:v3',
 };
 
+export const LEGACY_ONBOARDING_STORAGE_KEYS: readonly string[] = [
+  'lambda-prep:tour:watch:v1',
+  'lambda-prep:tour:bookmarks:v1',
+  'lambda-prep:tour:watch:v2',
+  'lambda-prep:tour:bookmarks:v2',
+];
+
 export const TIMETABLE_POPUP_EVENT = 'lambda-prep:timetable-popup-change';
+
+function clearLegacyTourState(storage: StorageLike | null): void {
+  if (storage) {
+    for (const oldKey of LEGACY_ONBOARDING_STORAGE_KEYS) {
+      try {
+        storage.removeItem(oldKey);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.cookie === 'string' && document.cookie) {
+    try {
+      const cookies = document.cookie.split(';');
+      for (const part of cookies) {
+        const name = part.split('=')[0]?.trim();
+        if (name && /^lambda[-_]prep[-_]?tour/i.test(name)) {
+          document.cookie = `${name}=; path=/; max-age=0; SameSite=Lax`;
+        }
+      }
+    } catch {
+      // Ignore cookie errors.
+    }
+  }
+}
 
 export function getSafeLocalStorage(): StorageLike | null {
   if (typeof window === 'undefined') return null;
@@ -66,6 +98,7 @@ export function shouldShowOnboardingTour(
   tourId: OnboardingTourId,
 ): boolean {
   if (!storage) return false;
+  clearLegacyTourState(storage);
   try {
     return storage.getItem(ONBOARDING_STORAGE_KEYS[tourId]) !== 'done';
   } catch {
@@ -90,6 +123,7 @@ export function resetOnboardingTour(
   tourId: OnboardingTourId,
 ): void {
   if (!storage) return;
+  clearLegacyTourState(storage);
   try {
     storage.removeItem(ONBOARDING_STORAGE_KEYS[tourId]);
   } catch {

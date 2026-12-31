@@ -1,25 +1,48 @@
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import {
+  AlertTriangle,
   ArrowUpRight,
   CalendarDays,
+  CalendarPlus,
+  Check,
   ChevronDown,
   Clock,
+  Download,
+  Edit3,
   ExternalLink,
   FileText,
   Search,
+  Sparkles,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { BackLink } from '@/components/lambda-prep/back-link';
 import { SubjectQuickLinksModal } from '@/components/lambda-prep/subject-quick-links-modal';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
 import { pageHead } from '@/lib/lambda-prep';
+import { downloadTimetablePdf } from '@/lib/timetable-pdf-export';
+import {
+  buildTimetableIcs,
+  computeExamGapPlan,
+  loadSelectedTimetableSubjects,
+  saveSelectedTimetableSubjects,
+} from '@/lib/study-companion';
 import {
   TIMETABLES,
-  countLinkedCatalogueSubjects,
   filterTimetableEntries,
   getTimetableBySlug,
-  getUpcomingExam,
+  parseExamDurationMinutes,
+  parseExamStartEpochMs,
+  parseTimetableStartTime,
   type ExamTimetable,
   type InstructionSection,
   type TimetableSubjectItem,
@@ -138,23 +161,127 @@ function InstructionAccordionSection({
 function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
   const { t } = useI18n();
   const [search, setSearch] = useState('');
-  const [onlyCatalogue, setOnlyCatalogue] = useState(false);
+  const [tableScope, setTableScope] = useState<'yours' | 'all'>('yours');
   const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
   const [now, setNow] = useState<Date | null>(null);
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(timetable.instructionSections.map((s) => [s.id, Boolean(s.defaultOpen)])),
   );
+  const [mySubjects, setMySubjects] = useState<string[] | null>(null);
+  const [editingSubjects, setEditingSubjects] = useState(false);
+  const [subjectQuery, setSubjectQuery] = useState('');
+  const [draftSubjects, setDraftSubjects] = useState<Set<string>>(() => new Set());
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  const allSubjectLabels = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of timetable.entries) {
+      for (const slot of entry.slots) {
+        for (const sub of slot.subjects) {
+          if (!seen.has(sub.label)) {
+            seen.add(sub.label);
+            out.push(sub.label);
+          }
+        }
+      }
+    }
+    return out.sort((a, b) => a.localeCompare(b));
+  }, [timetable.entries]);
+
+  const filteredSubjectLabels = useMemo(() => {
+    const q = subjectQuery.trim().toLowerCase();
+    if (!q) return allSubjectLabels;
+    return allSubjectLabels.filter((label) => label.toLowerCase().includes(q));
+  }, [allSubjectLabels, subjectQuery]);
 
   useEffect(() => {
     setNow(new Date());
-  }, []);
+    const saved = loadSelectedTimetableSubjects(timetable.slug);
+    setMySubjects(saved ?? []);
+    if (saved && saved.length > 0) {
+      setDraftSubjects(new Set(saved));
+      setTableScope('yours');
+      setEditingSubjects(false);
+    } else {
+      setDraftSubjects(new Set());
+      setTableScope('all');
+      setEditingSubjects(true);
+    }
+  }, [timetable.slug]);
 
-  const upcoming = useMemo(() => (now ? getUpcomingExam(timetable, now) : null), [timetable, now]);
-  const filteredEntries = useMemo(
-    () => filterTimetableEntries(timetable.entries, search, onlyCatalogue),
-    [timetable.entries, search, onlyCatalogue],
+  const activeSubjectSet = useMemo(
+    () => (mySubjects && mySubjects.length > 0 ? new Set(mySubjects) : null),
+    [mySubjects],
   );
-  const linkedSubjectCount = useMemo(() => countLinkedCatalogueSubjects(timetable), [timetable]);
+  const mustSelectSubjects = mySubjects !== null && mySubjects.length === 0;
+
+  const personalizedEntries = useMemo(() => {
+    if (!activeSubjectSet) return timetable.entries;
+    return timetable.entries.filter((entry) =>
+      entry.slots.some((slot) => slot.subjects.some((s) => activeSubjectSet.has(s.label))),
+    );
+  }, [timetable.entries, activeSubjectSet]);
+
+  const gapPlan = useMemo(() => {
+    const items = personalizedEntries.map((entry) => {
+      const slotSubjects = entry.slots.flatMap((s) => s.subjects);
+      const matched = activeSubjectSet
+        ? slotSubjects.filter((s) => activeSubjectSet.has(s.label))
+        : slotSubjects;
+      const primary = matched.find((s) => s.catalogueSubject) ?? matched[0] ?? slotSubjects[0];
+      return {
+        id: entry.id,
+        isoDate: entry.isoDate,
+        dateLabel: entry.dateLabel,
+        dayLabel: entry.dayLabel,
+        subjectLabel: matched.length > 0 ? matched.map((m) => m.label).join(', ') : (primary?.label ?? 'Exam'),
+        catalogueSubject: primary?.catalogueSubject ?? null,
+      };
+    });
+    return computeExamGapPlan(items);
+  }, [personalizedEntries, activeSubjectSet]);
+
+  const upcoming = useMemo<UpcomingExamInfo | null>(() => {
+    if (!now) return null;
+    const nowMs = now.getTime();
+    const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    for (const entry of personalizedEntries) {
+      const allSlotSubjects = entry.slots.flatMap((s) => s.subjects);
+      const matched = activeSubjectSet
+        ? allSlotSubjects.filter((s) => activeSubjectSet.has(s.label))
+        : allSlotSubjects;
+      if (matched.length === 0) continue;
+      const firstSlot =
+        entry.slots.find((slot) =>
+          activeSubjectSet ? slot.subjects.some((s) => activeSubjectSet.has(s.label)) : true,
+        ) ?? entry.slots[0]!;
+      const examStartMs = parseExamStartEpochMs(entry.isoDate, firstSlot.startTime);
+      if (examStartMs < nowMs) continue;
+      const examDayMs = Date.parse(`${entry.isoDate}T00:00:00+05:30`);
+      const daysUntil = Math.max(0, Math.ceil((examDayMs - todayMs) / 86_400_000));
+      return {
+        entry,
+        daysUntil,
+        isToday: daysUntil === 0,
+        startTime: firstSlot.startTime,
+        readingTime: firstSlot.readingTime,
+        reportingTime: firstSlot.reportingTime,
+        duration: firstSlot.duration,
+        subjectSummary: matched.map((s) => s.label).join(', '),
+        primarySubjects: matched.slice(0, 3),
+        catalogueSubjects: matched.filter((s) => Boolean(s.catalogueSubject)),
+        totalSubjectsCount: matched.length,
+      };
+    }
+    return null;
+  }, [personalizedEntries, activeSubjectSet, now]);
+
+  const tableBaseEntries = tableScope === 'yours' && activeSubjectSet ? personalizedEntries : timetable.entries;
+  const filteredEntries = useMemo(
+    () => filterTimetableEntries(tableBaseEntries, search, false),
+    [tableBaseEntries, search],
+  );
 
   const allInstructionsOpen = timetable.instructionSections.every((s) => Boolean(openSections[s.id]));
 
@@ -164,6 +291,69 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
 
   function setAllSections(next: boolean) {
     setOpenSections(Object.fromEntries(timetable.instructionSections.map((s) => [s.id, next])));
+  }
+
+  function toggleDraftSubject(label: string) {
+    setDraftSubjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  }
+
+  function saveSubjects() {
+    const chosen = [...draftSubjects];
+    if (chosen.length === 0) return;
+    setMySubjects(chosen);
+    saveSelectedTimetableSubjects(timetable.slug, chosen);
+    setTableScope('yours');
+    setEditingSubjects(false);
+  }
+
+  async function handleDownloadPdf() {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      await downloadTimetablePdf({
+        timetable,
+        gapPlan,
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
+  function handleExportIcs() {
+    const events = personalizedEntries.flatMap((entry) =>
+      entry.slots.map((slot, idx) => {
+        const matched = activeSubjectSet
+          ? slot.subjects.filter((s) => activeSubjectSet.has(s.label))
+          : slot.subjects;
+        if (matched.length === 0) return null;
+        const parsedTime = parseTimetableStartTime(slot.startTime);
+        const startHour = parsedTime?.hour ?? 10;
+        const startMinute = parsedTime?.minute ?? 0;
+        const durationMinutes = parseExamDurationMinutes(slot.duration);
+        return {
+          uid: `${timetable.slug}-${entry.id}-${idx}`,
+          summary: `${timetable.board}: ${matched.map((s) => s.label).join(', ')}`,
+          description: `Starts: ${slot.startTime}. Reading time: ${slot.readingTime}. Duration: ${slot.duration}. Powered by Lambda Prep.`,
+          isoDate: entry.isoDate,
+          startHour,
+          startMinute,
+          durationMinutes: Math.max(60, durationMinutes),
+        };
+      }).filter((x): x is NonNullable<typeof x> => x !== null),
+    );
+    const ics = buildTimetableIcs(`${timetable.shortTitle} Exam Timetable`, events);
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${timetable.board} Boards 2027 - Personalized Timetable.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   return (
@@ -202,18 +392,269 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
             })}
           </nav>
 
-          <a
-            href={timetable.officialPdfUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="timetable-pdf-btn"
-          >
-            <FileText size={16} aria-hidden="true" />
-            <span>{t('timetable.page.viewPdf')}</span>
-            <ExternalLink size={14} aria-hidden="true" />
-          </a>
+          <div className="timetable-expand-actions lp-no-print" role="group" aria-label="Timetable actions">
+            <button
+              type="button"
+              className="tt-expand-btn is-primary"
+              aria-label={mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
+              onClick={() => {
+                setSubjectQuery('');
+                setDraftSubjects(new Set(mySubjects ?? []));
+                setEditingSubjects(true);
+              }}
+            >
+              <Edit3 size={16} aria-hidden="true" />
+              <span className="tt-expand-label">
+                {mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="tt-expand-btn"
+              aria-label="Export .ics"
+              onClick={handleExportIcs}
+            >
+              <CalendarPlus size={16} aria-hidden="true" />
+              <span className="tt-expand-label">Export .ics</span>
+            </button>
+            <button
+              type="button"
+              disabled={downloadingPdf}
+              className="tt-expand-btn is-accent"
+              aria-label={downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
+              onClick={handleDownloadPdf}
+            >
+              <Download size={16} aria-hidden="true" />
+              <span className="tt-expand-label">
+                {downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
+              </span>
+            </button>
+            <a
+              href={timetable.officialPdfUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tt-expand-btn"
+              aria-label={t('timetable.page.viewPdf')}
+            >
+              <FileText size={16} aria-hidden="true" />
+              <span className="tt-expand-label">
+                {t('timetable.page.viewPdf')}
+                <ExternalLink size={13} className="ml-1 inline align-[-1px]" aria-hidden="true" />
+              </span>
+            </a>
+          </div>
         </div>
       </header>
+
+      {/* Subject Selector Popup Modal — always opens and stays open until subjects are chosen */}
+      <Dialog
+        open={editingSubjects || mustSelectSubjects}
+        onOpenChange={(next) => {
+          if (!next && mustSelectSubjects) return;
+          setEditingSubjects(next);
+        }}
+      >
+        <DialogContent
+          className={`max-h-[88vh] max-w-2xl overflow-hidden rounded-3xl p-0${mustSelectSubjects ? ' [&>button]:hidden' : ''}`}
+          onEscapeKeyDown={(e) => {
+            if (mustSelectSubjects) e.preventDefault();
+          }}
+          onPointerDownOutside={(e) => {
+            if (mustSelectSubjects) e.preventDefault();
+          }}
+          onInteractOutside={(e) => {
+            if (mustSelectSubjects) e.preventDefault();
+          }}
+        >
+          <DialogHeader className="border-b border-border px-6 pt-6 pb-4">
+            <DialogTitle className="flex items-center gap-2 text-xl font-extrabold">
+              <Sparkles size={20} className="text-primary" />
+              Select your {timetable.board} subjects
+            </DialogTitle>
+            <DialogDescription className="text-sm leading-relaxed text-muted-foreground">
+              {mustSelectSubjects
+                ? 'Choose the papers you are writing to unlock your personalized countdown, gap-day planner, calendar export, and downloadable PDF.'
+                : 'Check the papers you’re writing so we can personalize your countdown, gap-day planner, calendar export, and downloadable PDF.'}
+            </DialogDescription>
+            <div className="mt-3 flex flex-wrap items-center gap-2.5">
+              <div className="relative min-w-[200px] flex-1">
+                <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  type="search"
+                  placeholder="Search subjects…"
+                  value={subjectQuery}
+                  onChange={(e) => setSubjectQuery(e.target.value)}
+                  className="h-10 rounded-full pl-9 text-sm"
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 rounded-full px-3.5 text-sm font-semibold"
+                onClick={() => setDraftSubjects(new Set(allSubjectLabels))}
+              >
+                Select all
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9 rounded-full px-3.5 text-sm font-semibold"
+                onClick={() => setDraftSubjects(new Set())}
+              >
+                Clear
+              </Button>
+            </div>
+          </DialogHeader>
+
+          <div className="grid max-h-[48vh] grid-cols-1 gap-2 overflow-y-auto px-6 py-4 sm:grid-cols-2">
+            {filteredSubjectLabels.map((label) => {
+              const checked = draftSubjects.has(label);
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  onClick={() => toggleDraftSubject(label)}
+                  className={`flex items-center gap-3 rounded-2xl border-2 px-3.5 py-3 text-left text-sm font-semibold transition-all ${
+                    checked
+                      ? 'border-primary bg-[var(--blue-soft)] text-foreground shadow-sm'
+                      : 'border-border bg-card text-foreground hover:border-primary/45 hover:bg-muted/60'
+                  }`}
+                >
+                  <span
+                    className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition-colors ${
+                      checked
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-muted-foreground/45 bg-background'
+                    }`}
+                  >
+                    {checked && <Check size={13} strokeWidth={3} />}
+                  </span>
+                  <span className="leading-snug">{label}</span>
+                </button>
+              );
+            })}
+            {filteredSubjectLabels.length === 0 && (
+              <p className="col-span-full py-8 text-center text-sm text-muted-foreground">
+                No subjects matched &ldquo;{subjectQuery}&rdquo;.
+              </p>
+            )}
+          </div>
+
+          <DialogFooter className="flex-row items-center justify-between border-t border-border bg-muted/40 px-6 py-4 sm:justify-between">
+            <span className="text-sm font-semibold text-muted-foreground">
+              {draftSubjects.size === 0 && mustSelectSubjects
+                ? 'Pick at least 1 subject to continue'
+                : `${draftSubjects.size} selected`}
+            </span>
+            <div className="flex items-center gap-2">
+              {!mustSelectSubjects && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-full px-4 font-semibold"
+                  onClick={() => setEditingSubjects(false)}
+                >
+                  Cancel
+                </Button>
+              )}
+              <Button
+                type="button"
+                className="rounded-full px-5 font-semibold"
+                disabled={draftSubjects.size === 0}
+                onClick={saveSubjects}
+              >
+                <Check size={15} />
+                {mustSelectSubjects ? 'Save & continue' : 'Save subjects'}
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+
+
+      {/* Gap-Day Planner (Vivid Color-Coded Cards) */}
+      {gapPlan.length > 0 && (
+        <section className="my-6 rounded-3xl border border-border bg-card p-6 lp-no-print" aria-label="Gap-day planner">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-extrabold text-foreground">Gap-day planner</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                Calendar days between each exam — tight gaps (2 days or less) are flagged loudly so you can prep early.
+              </p>
+            </div>
+            {gapPlan.some((item) => item.isTight) && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[var(--rose-ink)]/45 bg-[var(--rose-soft)] px-3 py-1 text-xs font-bold text-[var(--rose-ink)]">
+                <AlertTriangle size={14} />
+                {gapPlan.filter((item) => item.isTight).length} tight turnaround{gapPlan.filter((item) => item.isTight).length === 1 ? '' : 's'}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {gapPlan.slice(0, 12).map((item) => {
+              const isCaution = !item.isTight && item.gapDaysFromPrev !== null && item.gapDaysFromPrev <= 3;
+              const cardStyle = item.isTight
+                ? 'border-2 border-[var(--rose-ink)]/55 bg-[var(--rose-soft)]/80'
+                : isCaution
+                  ? 'border-2 border-[var(--amber-ink)]/50 bg-[var(--amber-soft)]/75'
+                  : 'border border-primary/25 bg-[var(--blue-soft)]/45';
+              const badgeStyle = item.isTight
+                ? 'timetable-gap-badge is-tight'
+                : isCaution
+                  ? 'timetable-gap-badge is-caution'
+                  : item.gapDaysFromPrev === null
+                    ? 'timetable-gap-badge is-first'
+                    : 'timetable-gap-badge is-normal';
+              return (
+                <div
+                  key={item.id}
+                  className={`flex items-start justify-between gap-3 rounded-2xl px-4 py-3.5 transition-transform hover:-translate-y-0.5 ${cardStyle}`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className={`flex items-center gap-1.5 text-xs font-bold ${
+                      item.isTight
+                        ? 'text-[var(--rose-ink)]'
+                        : isCaution
+                          ? 'text-[var(--amber-ink)]'
+                          : 'text-primary'
+                    }`}>
+                      {item.isTight && <AlertTriangle size={13} className="shrink-0" />}
+                      <span>{item.dayLabel}, {item.dateLabel}</span>
+                    </p>
+                    {item.catalogueSubject ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSubject(item.catalogueSubject!)}
+                        className="mt-1 inline-flex max-w-full items-start gap-1 text-left text-sm font-bold leading-snug text-foreground hover:text-primary"
+                      >
+                        <span className="break-words">{item.subjectLabel}</span>
+                        <ArrowUpRight size={14} className="mt-0.5 shrink-0 text-primary" />
+                      </button>
+                    ) : (
+                      <p className="mt-1 break-words text-sm font-bold leading-snug text-foreground">
+                        {item.subjectLabel}
+                      </p>
+                    )}
+                  </div>
+                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold whitespace-nowrap ${badgeStyle}`}>
+                    {item.gapDaysFromPrev === null
+                      ? 'First'
+                      : item.gapDaysFromPrev === 0
+                        ? 'Same day!'
+                        : item.gapDaysFromPrev === 1
+                          ? '1 day gap'
+                          : `${item.gapDaysFromPrev} days gap`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {upcoming && (
         <section className="timetable-upcoming-strip" aria-label={t('timetable.page.nextUp')}>
@@ -255,60 +696,79 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
       )}
 
       {now && (
-        <section className="my-5 rounded-2xl border border-border bg-card p-5" aria-label="Exam countdown and study planner">
-          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+        <section className="my-6 rounded-3xl border border-border bg-card p-6" aria-label="Exam countdown and study planner">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-foreground">Exam countdown &amp; study planner</h2>
-              <p className="text-xs text-muted-foreground">
-                Days remaining per upcoming subject — tap any linked subject to open top-rated past papers &amp; notes.
+              <h2 className="text-lg font-extrabold text-foreground">Exam countdown &amp; study planner</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                Days remaining per upcoming subject — tap any linked subject for top-rated past papers &amp; notes.
               </p>
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {timetable.entries
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {personalizedEntries
               .map((entry) => {
-                const examMs = Date.parse(`${entry.isoDate}T00:00:00+05:30`);
+                const slot =
+                  entry.slots.find((s) =>
+                    activeSubjectSet ? s.subjects.some((sub) => activeSubjectSet.has(sub.label)) : true,
+                  ) ?? entry.slots[0];
+                const examStartMs = slot
+                  ? parseExamStartEpochMs(entry.isoDate, slot.startTime)
+                  : Date.parse(`${entry.isoDate}T10:00:00+05:30`);
+                const examDayMs = Date.parse(`${entry.isoDate}T00:00:00+05:30`);
                 const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-                const daysLeft = Math.ceil((examMs - todayMs) / 86_400_000);
-                return { entry, daysLeft };
+                const daysLeft = Math.ceil((examDayMs - todayMs) / 86_400_000);
+                return { entry, slot, examStartMs, daysLeft };
               })
-              .filter((x) => x.daysLeft >= 0)
+              .filter((x) => x.examStartMs >= now.getTime())
               .slice(0, 6)
               .map(({ entry, daysLeft }) => {
                 const allSubjects = entry.slots.flatMap((slot) => slot.subjects);
-                const primaryLinked = allSubjects.find((s) => Boolean(s.catalogueSubject)) ?? allSubjects[0];
-                const urgency =
-                  daysLeft <= 3
-                    ? 'border-[var(--rose-ink)]/35 bg-[var(--rose-soft)] text-[var(--rose-ink)]'
-                    : daysLeft <= 14
-                      ? 'border-[var(--amber-ink)]/35 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
-                      : 'border-primary/25 bg-[var(--blue-soft)] text-primary';
+                const matched = activeSubjectSet
+                  ? allSubjects.filter((s) => activeSubjectSet.has(s.label))
+                  : allSubjects;
+                const primaryLinked = matched.find((s) => Boolean(s.catalogueSubject)) ?? matched[0] ?? allSubjects[0];
+                const isUrgent = daysLeft <= 3;
+                const isSoon = daysLeft > 3 && daysLeft <= 14;
+                const cardClass = isUrgent
+                  ? 'border-2 border-[var(--rose-ink)]/55 bg-[var(--rose-soft)]/80'
+                  : isSoon
+                    ? 'border-2 border-[var(--amber-ink)]/50 bg-[var(--amber-soft)]/75'
+                    : 'border border-primary/25 bg-[var(--blue-soft)]/50';
+                const badgeClass = isUrgent
+                  ? 'bg-[var(--rose-ink)] text-white dark:text-[var(--background)]'
+                  : isSoon
+                    ? 'bg-[var(--amber-ink)] text-white dark:text-[var(--background)]'
+                    : 'bg-primary text-primary-foreground';
                 return (
                   <div
                     key={entry.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-3.5 py-3"
+                    className={`flex items-center justify-between gap-3 rounded-2xl px-4 py-3.5 ${cardClass}`}
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="text-[11px] font-medium text-muted-foreground">
-                        {entry.dayLabel}, {entry.dateLabel}
+                      <p className={`flex items-center gap-1.5 text-xs font-bold ${
+                        isUrgent ? 'text-[var(--rose-ink)]' : isSoon ? 'text-[var(--amber-ink)]' : 'text-primary'
+                      }`}>
+                        {isUrgent && <AlertTriangle size={13} className="shrink-0" />}
+                        <span>{entry.dayLabel}, {entry.dateLabel}</span>
                       </p>
                       {primaryLinked?.catalogueSubject ? (
                         <button
                           type="button"
                           onClick={() => setSelectedSubject(primaryLinked.catalogueSubject!)}
-                          className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-left text-sm font-semibold text-foreground hover:text-primary"
+                          className="mt-1 inline-flex max-w-full items-center gap-1 truncate text-left text-sm font-bold text-foreground hover:text-primary"
                         >
                           <span className="truncate">{primaryLinked.label}</span>
-                          <ArrowUpRight size={13} className="shrink-0 text-primary" />
+                          <ArrowUpRight size={14} className="shrink-0 text-primary" />
                         </button>
                       ) : (
-                        <p className="mt-0.5 truncate text-sm font-semibold text-foreground">
+                        <p className="mt-1 truncate text-sm font-bold text-foreground">
                           {primaryLinked?.label ?? 'Exam'}
                         </p>
                       )}
                     </div>
-                    <span className={`shrink-0 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${urgency}`}>
-                      {daysLeft === 0 ? 'Today' : daysLeft === 1 ? '1 day' : `${daysLeft}d`}
+                    <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold tabular-nums ${badgeClass}`}>
+                      {daysLeft === 0 ? 'Today!' : daysLeft === 1 ? '1 day' : `${daysLeft}d`}
                     </span>
                   </div>
                 );
@@ -322,19 +782,19 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
           <div className="timetable-filter-tabs" role="group" aria-label="Filter schedule">
             <button
               type="button"
-              className={`timetable-filter-btn ${!onlyCatalogue ? 'is-active' : ''}`}
-              aria-pressed={!onlyCatalogue}
-              onClick={() => setOnlyCatalogue(false)}
+              className={`timetable-filter-btn ${tableScope === 'yours' ? 'is-active' : ''}`}
+              aria-pressed={tableScope === 'yours'}
+              onClick={() => setTableScope('yours')}
             >
-              {t('timetable.page.filterAll')} ({timetable.entries.length})
+              Your Subjects ({activeSubjectSet ? personalizedEntries.length : 0})
             </button>
             <button
               type="button"
-              className={`timetable-filter-btn ${onlyCatalogue ? 'is-active' : ''}`}
-              aria-pressed={onlyCatalogue}
-              onClick={() => setOnlyCatalogue(true)}
+              className={`timetable-filter-btn ${tableScope === 'all' ? 'is-active' : ''}`}
+              aria-pressed={tableScope === 'all'}
+              onClick={() => setTableScope('all')}
             >
-              {t('timetable.page.filterCatalogue')} ({linkedSubjectCount})
+              All Subjects ({timetable.entries.length})
             </button>
           </div>
 
@@ -460,7 +920,7 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
               variant="outline"
               onClick={() => {
                 setSearch('');
-                setOnlyCatalogue(false);
+                setTableScope('all');
               }}
             >
               {t('timetable.page.clearFilters')}
@@ -469,12 +929,17 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
         )}
       </section>
 
-      <section className="timetable-important-notes" aria-labelledby="timetable-important-heading">
-        <h2 id="timetable-important-heading">{t('timetable.page.importantTitle')}</h2>
-        <ol className="timetable-important-list">
+      <section className="my-6 rounded-3xl border-2 border-[var(--amber-ink)]/50 bg-[var(--amber-soft)]/70 p-6" aria-labelledby="timetable-important-heading">
+        <h2 id="timetable-important-heading" className="flex items-center gap-2 text-lg font-extrabold text-[var(--amber-ink)]">
+          <AlertTriangle size={20} className="shrink-0" aria-hidden="true" />
+          <span>{t('timetable.page.importantTitle')}</span>
+        </h2>
+        <ol className="mt-3 space-y-2.5 text-sm leading-relaxed text-foreground">
           {timetable.importantTimetableNotes.map((note, idx) => (
-            <li key={idx}>
-              <span className="timetable-instruction-num">{idx + 1}.</span>
+            <li key={idx} className="flex items-start gap-2.5">
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--amber-ink)] text-xs font-bold text-white dark:text-[var(--background)]">
+                {idx + 1}
+              </span>
               <span>{note}</span>
             </li>
           ))}

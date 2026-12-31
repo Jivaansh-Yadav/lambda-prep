@@ -266,8 +266,8 @@ describe("offline-pdf-store", () => {
     vi.unstubAllGlobals();
   });
 
-  it("retains offline PDFs for 7 days and expires stale entries on list, read, and prune", async () => {
-    expect(OFFLINE_PDF_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  it("retains offline PDFs for 30 days (1 month) and expires stale entries on list, read, and prune", async () => {
+    expect(OFFLINE_PDF_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>

@@ -288,6 +288,14 @@ def build_cisce(class_slug: str, canonical: set):
 # renders them as folder-navigable cards instead of flat files (matching
 # the legacy dataset's Julius Caesar / Treasure Chest / Macbeth / Prism /
 # Rhapsody treatment). Keyed by subject name.
+COMMON_EDITOR_FOLDER_NAMES = {
+    'prelim papers',
+    'prelims',
+    'sample papers',
+    'sample paper',
+    'sample & specimen papers',
+}
+
 EDITOR_FOLDER_NAMES_BY_SUBJECT = {
     'Literature in English': {'Julius Caesar', 'Treasure Chest', 'Macbeth', 'Prism', 'Rhapsody'},
 }
@@ -371,11 +379,18 @@ def build_community(class_slug: str, canonical: set):
 
         editor_names = EDITOR_FOLDER_NAMES_BY_SUBJECT.get(subject, set())
         top_for_walk = top
-        if editor_names:
+        matched_children = [
+            c for c in top.get('children', [])
+            if c.get('type') == 'folder' and (
+                c.get('name') in editor_names
+                or c.get('name', '').strip().lower() in COMMON_EDITOR_FOLDER_NAMES
+            )
+        ]
+        if matched_children:
             editor_folders_by_subject.setdefault(subject, [])
             kept_children = []
             for c in top.get('children', []):
-                if c.get('type') == 'folder' and c.get('name') in editor_names:
+                if c in matched_children:
                     editor_folders_by_subject[subject].append(build_folder_node(c, 'General'))
                 else:
                     kept_children.append(c)

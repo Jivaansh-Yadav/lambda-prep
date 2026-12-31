@@ -44,28 +44,10 @@ export interface InkFontOption {
 
 export const INK_FONTS: readonly InkFontOption[] = [
   {
-    id: "sans",
-    label: "Sans",
-    cssFamily: '"DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif',
-    weight: 600,
-  },
-  {
     id: "monday",
     label: "Monday Feelings",
     cssFamily: '"Monday Feelings", cursive, sans-serif',
     weight: 400,
-  },
-  {
-    id: "serif",
-    label: "Serif",
-    cssFamily: 'Georgia, Cambria, "Times New Roman", Times, serif',
-    weight: 600,
-  },
-  {
-    id: "mono",
-    label: "Mono",
-    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    weight: 600,
   },
 ] as const;
 
@@ -162,12 +144,13 @@ export interface InkWidthPreset {
   label: string;
   penWidth: number;
   highlighterWidth: number;
+  eraserRadius: number;
 }
 
 export const INK_WIDTH_PRESETS: readonly InkWidthPreset[] = [
-  { id: "fine", label: "Fine", penWidth: 0.0026, highlighterWidth: 0.018 },
-  { id: "medium", label: "Medium", penWidth: 0.0046, highlighterWidth: 0.028 },
-  { id: "thick", label: "Thick", penWidth: 0.0082, highlighterWidth: 0.042 },
+  { id: "fine", label: "Fine", penWidth: 0.0018, highlighterWidth: 0.018, eraserRadius: 0.022 },
+  { id: "medium", label: "Medium", penWidth: 0.0044, highlighterWidth: 0.032, eraserRadius: 0.042 },
+  { id: "thick", label: "Thick", penWidth: 0.0095, highlighterWidth: 0.052, eraserRadius: 0.070 },
 ] as const;
 
 /** Clamps a zoom factor to `[PDF_MIN_ZOOM, PDF_MAX_ZOOM]` with safe fallback. */

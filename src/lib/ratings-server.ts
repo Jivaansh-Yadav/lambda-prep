@@ -112,6 +112,8 @@ export type FileRatingIndex = Record<string, FileRatingEntry>;
 // so in practice this stays in the hundreds; the cap is just a guard
 // against an unbounded payload if the table ever grows unexpectedly.
 const MAX_INDEX_FILES = 5000;
+const RATINGS_INDEX_CACHE_TTL_MS = 60_000;
+let ratingsIndexCache: { value: FileRatingIndex; expiresAt: number } | null = null;
 
 /** Every file that has at least one rating, keyed by Google Drive file id,
  * in a single round trip. This is what puts the rating badge on the file
@@ -119,9 +121,14 @@ const MAX_INDEX_FILES = 5000;
  * mean re-querying on every scroll/expand of a virtualized grid, whereas the
  * whole rated set is tiny (only rated files appear in it) and can be fetched
  * once per page load. Shaped like getResourceRatingsBatch's result so the
- * two are interchangeable on the client. */
+ * two are interchangeable on the client. Cached 60s per isolate to slash
+ * repeated D1 full-table aggregation scans. */
 export const getResourceRatingsIndex = createServerFn({ method: "POST" })
   .handler(async (): Promise<FileRatingIndex> => {
+    const now = Date.now();
+    if (ratingsIndexCache && ratingsIndexCache.expiresAt > now) {
+      return ratingsIndexCache.value;
+    }
     const db = getDb();
     if (!db) return {};
     const result = await db
@@ -135,6 +142,7 @@ export const getResourceRatingsIndex = createServerFn({ method: "POST" })
     for (const row of result.results) {
       out[row.file_id] = { average: Number(row.average), count: Number(row.count) };
     }
+    ratingsIndexCache = { value: out, expiresAt: now + RATINGS_INDEX_CACHE_TTL_MS };
     return out;
   });
 
@@ -207,5 +215,6 @@ export const submitResourceRating = createServerFn({ method: "POST" })
       .bind(data.fileId, data.voterId, data.rating, now, now)
       .run();
 
+    ratingsIndexCache = null;
     return fetchSummary(data.fileId, data.voterId);
   });

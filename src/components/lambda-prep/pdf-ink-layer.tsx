@@ -32,6 +32,7 @@ interface PdfInkLayerProps {
   color: string;
   penWidth: number;
   highlighterWidth: number;
+  eraserRadius?: number | undefined;
   inkStyle: InkStrokeStyle;
   textFont?: InkFontId | undefined;
   inverted: boolean;
@@ -139,6 +140,7 @@ export function PdfInkLayer({
   color,
   penWidth,
   highlighterWidth,
+  eraserRadius = 0.024,
   inkStyle,
   textFont = "sans",
   inverted,
@@ -149,15 +151,48 @@ export function PdfInkLayer({
   onStrokesReplace,
 }: PdfInkLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const eraserCursorRef = useRef<HTMLDivElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const livePointsRef = useRef<InkPoint[] | null>(null);
   const pendingStrokesRef = useRef<InkStroke[]>([]);
   const lastSampleTimeRef = useRef<number>(0);
   const activePointerIdRef = useRef<number | null>(null);
+  const touchPointersRef = useRef<Set<number>>(new Set());
+  const middlePanRef = useRef<{
+    pointerId: number;
+    scrollEl: HTMLElement;
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null>(null);
   const workingStrokesRef = useRef<InkStroke[] | null>(null);
   const eraseDirtyRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   const [textDraft, setTextDraft] = useState<TextDraftState | null>(null);
+
+  const eraserDiameterPx = Math.max(16, Math.round(eraserRadius * Math.max(1, width) * 2));
+
+  const moveEraserCursor = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = eraserCursorRef.current;
+      const canvas = canvasRef.current;
+      if (!el || !canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 ? canvas.clientWidth / rect.width : 1;
+      const scaleY = rect.height > 0 ? canvas.clientHeight / rect.height : 1;
+      const lx = (clientX - rect.left) * scaleX;
+      const ly = (clientY - rect.top) * scaleY;
+      el.style.transform = `translate3d(${lx.toFixed(1)}px, ${ly.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      el.style.opacity = "1";
+    },
+    [],
+  );
+
+  const hideEraserCursor = useCallback(() => {
+    const el = eraserCursorRef.current;
+    if (el) el.style.opacity = "0";
+  }, []);
 
   // Drop optimistically rendered strokes as soon as the parent prop reflects them.
   useEffect(() => {
@@ -333,7 +368,7 @@ export function PdfInkLayer({
       let anyChanged = false;
       const nextList: InkStroke[] = [];
       for (const stroke of currentList) {
-        const res = eraseStrokeAtPoint(stroke, pt, 0.018);
+        const res = eraseStrokeAtPoint(stroke, pt, eraserRadius);
         if (res.changed) {
           anyChanged = true;
           nextList.push(...res.remaining);
@@ -347,13 +382,47 @@ export function PdfInkLayer({
         scheduleRedraw();
       }
     },
-    [scheduleRedraw, strokes],
+    [eraserRadius, scheduleRedraw, strokes],
   );
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!active || e.button > 0) return;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!active || !canvas) return;
+
+    // Middle mouse button temporarily disables drawing to pan the PDF viewport until released.
+    if (e.button === 1) {
+      const scrollEl = canvas.closest<HTMLElement>(".pdf-reader-viewport");
+      if (scrollEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        canvas.setPointerCapture(e.pointerId);
+        middlePanRef.current = {
+          pointerId: e.pointerId,
+          scrollEl,
+          startX: e.clientX,
+          startY: e.clientY,
+          origLeft: scrollEl.scrollLeft,
+          origTop: scrollEl.scrollTop,
+        };
+        scrollEl.classList.add("is-hand-dragging");
+      }
+      return;
+    }
+
+    // Two-finger touch gesture temporarily disables pen so users can scroll instantly.
+    if (e.pointerType === "touch") {
+      touchPointersRef.current.add(e.pointerId);
+      if (touchPointersRef.current.size >= 2) {
+        activePointerIdRef.current = null;
+        livePointsRef.current = null;
+        workingStrokesRef.current = null;
+        eraseDirtyRef.current = false;
+        redraw(null);
+        return;
+      }
+    }
+
+    if (e.button > 0) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -395,6 +464,7 @@ export function PdfInkLayer({
     activePointerIdRef.current = e.pointerId;
 
     if (tool === "eraser") {
+      moveEraserCursor(e.clientX, e.clientY);
       workingStrokesRef.current = [...strokes];
       eraseDirtyRef.current = false;
       eraseAtPoint(pt);
@@ -413,7 +483,20 @@ export function PdfInkLayer({
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const midPan = middlePanRef.current;
+    if (midPan && midPan.pointerId === e.pointerId) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideEraserCursor();
+      midPan.scrollEl.scrollLeft = midPan.origLeft - (e.clientX - midPan.startX);
+      midPan.scrollEl.scrollTop = midPan.origTop - (e.clientY - midPan.startY);
+      return;
+    }
+    if (active && tool === "eraser") {
+      moveEraserCursor(e.clientX, e.clientY);
+    }
     if (!active || activePointerIdRef.current !== e.pointerId) return;
+    if (e.pointerType === "touch" && touchPointersRef.current.size >= 2) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     e.preventDefault();
@@ -461,6 +544,19 @@ export function PdfInkLayer({
   };
 
   const finishPointer = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === "touch") {
+      touchPointersRef.current.delete(e.pointerId);
+    }
+    const midPan = middlePanRef.current;
+    if (midPan && midPan.pointerId === e.pointerId) {
+      middlePanRef.current = null;
+      midPan.scrollEl.classList.remove("is-hand-dragging");
+      const canvas = canvasRef.current;
+      if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
     if (activePointerIdRef.current !== e.pointerId) return;
     const canvas = canvasRef.current;
     if (canvas && canvas.hasPointerCapture(e.pointerId)) {
@@ -556,11 +652,31 @@ export function PdfInkLayer({
         ref={canvasRef}
         className={`pdf-ink-layer${active ? " is-active" : ""}${cursorClass ? ` ${cursorClass}` : ""}`}
         aria-hidden={!active}
+        onPointerEnter={(e) => {
+          if (active && tool === "eraser" && !middlePanRef.current) {
+            moveEraserCursor(e.clientX, e.clientY);
+          }
+        }}
+        onPointerLeave={hideEraserCursor}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishPointer}
-        onPointerCancel={finishPointer}
+        onPointerCancel={(e) => {
+          hideEraserCursor();
+          finishPointer(e);
+        }}
       />
+      {active && tool === "eraser" && (
+        <div
+          ref={eraserCursorRef}
+          className="lp-eraser-cursor"
+          aria-hidden="true"
+          style={{
+            width: `${eraserDiameterPx}px`,
+            height: `${eraserDiameterPx}px`,
+          }}
+        />
+      )}
       {active && textDraft && (
         <textarea
           ref={textInputRef}

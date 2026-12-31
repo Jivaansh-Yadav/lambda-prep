@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Check,
   HelpCircle,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -14,7 +15,8 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Button } from '@/components/ui/button';
+import { LambdaMascot, type LambdaMascotMood } from '@/components/lambda-prep/lambda-mascot';
+import { playPopSound } from '@/lib/ui-sounds';
 import {
   TIMETABLE_POPUP_EVENT,
   computeAutoScrollTop,
@@ -37,6 +39,13 @@ export interface OnboardingHighlight {
   detail: string;
 }
 
+export interface OnboardingInteractiveAction {
+  label: string;
+  /** Selector of the real button to click when user hits "Try it". */
+  selector?: string | undefined;
+  feedback: string;
+}
+
 export interface OnboardingStep {
   id: string;
   eyebrow: string;
@@ -47,9 +56,32 @@ export interface OnboardingStep {
   target?: string | undefined;
   placement?: TourPlacement | undefined;
   padding?: number | undefined;
-  /** Optional shortcut hint rendered inline in the footer note (e.g. "Press / or Ctrl+K"). */
+  /** Optional shortcut hint rendered inline in the footer note. */
   tip?: string | undefined;
+  /** Animated Fliky mascot mood & speech cloud line for this step. */
+  mascotMood?: LambdaMascotMood | undefined;
+  mascotLine?: string | undefined;
+  /** If true, asks the user to click the spotlighted button to open the next panel/modal. */
+  requireClick?: boolean | undefined;
+  /** Specific clickable selector if different from `target`. */
+  clickTargetSelector?: string | undefined;
+  /** Line Fliky yells when the user clicks the wrong spot or tries to skip ahead on a click step. */
+  angryLine?: string | undefined;
+  /** Line Fliky grumbles when the user sits idle too long (~6s) on a click step. */
+  idleAngryLine?: string | undefined;
+  /** Line Fliky cheers right after the user clicks the requested button. */
+  doneLine?: string | undefined;
+  /** Optional interactive "Try it" button that exercises the real spotlighted control. */
+  interactiveAction?: OnboardingInteractiveAction | undefined;
 }
+
+const MASCOT_PUNS = [
+  'Berry sweet progress — keep going!',
+  'Pawsitive energy unlocks bonus focus!',
+  'You are one in a melon, seriously.',
+  'Lettuce crush this syllabus together!',
+  'Everything saves automagically in your browser!',
+] as const;
 
 interface OnboardingTourProps {
   tourId: OnboardingTourId;
@@ -88,7 +120,6 @@ function resolveTargetElement(selector: string | undefined): HTMLElement | null 
   const el = document.querySelector<HTMLElement>(selector);
   if (!el) return null;
   const rect = el.getBoundingClientRect();
-  // Skip hidden / zero-size elements cleanly (e.g. responsive-only controls).
   if (rect.width === 0 && rect.height === 0) return null;
   return el;
 }
@@ -120,14 +151,11 @@ export function OnboardingTourTrigger({
 }
 
 /**
- * Zero-dependency animated spotlight tour designed for smooth frame pacing on
- * low-end devices:
- * - Uses 4 plain fixed edge panels around the cutout so the background dims
- *   and blurs while the focused control remains crisp (no SVG masks or canvas).
- * - Positions the ring and card exclusively with `transform: translate3d(...)`.
- * - Coalesces DOM measurements through `requestAnimationFrame` + `ResizeObserver`.
- * - Automatically disables backdrop blur on low-core, low-memory, Data-Saver,
- *   or reduced-motion devices.
+ * Interactive spotlight tour featuring a larger animated Fliky (`<LambdaMascot>`)
+ * with a reactive speech cloud. On `requireClick` steps, Fliky guides the learner
+ * to actually click key controls (Pen, Scratchpad, PiP, Grayscale, More tools),
+ * celebrates & advances inside the newly opened panel/modal, and gets visibly
+ * grumpy (furrowed brows + shake) when ignored or clicked in the wrong place!
  */
 export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTourProps) {
   const [open, setOpen] = useState(false);
@@ -136,23 +164,64 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
   const [blurEnabled, setBlurEnabled] = useState(false);
   const [viewport, setViewport] = useState<TourSize>({ width: 1280, height: 800 });
   const [targetRect, setTargetRect] = useState<TourRect | null>(null);
-  const [cardSize, setCardSize] = useState<TourSize>({ width: 392, height: 280 });
+  const [cardSize, setCardSize] = useState<TourSize>({ width: 426, height: 340 });
   const [stepAnimKey, setStepAnimKey] = useState(0);
+  const [mascotBounceKey, setMascotBounceKey] = useState(0);
+  const [punIndex, setPunIndex] = useState<number | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [reaction, setReaction] = useState<{ mood: 'angry' | 'excited'; line: string } | null>(null);
+  const [stepClickDone, setStepClickDone] = useState(false);
+
   const cardRef = useRef<HTMLDivElement>(null);
-  const cardSizeRef = useRef<TourSize>({ width: 392, height: 280 });
+  const cardSizeRef = useRef<TourSize>({ width: 426, height: 340 });
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const pendingAutoStartRef = useRef(false);
   const lastReplayRef = useRef(replaySignal);
+  const advanceTimerRef = useRef<number | null>(null);
+  const idleAngryTimerRef = useRef<number | null>(null);
 
   const currentStep = steps[stepIndex] ?? steps[0];
+
+  const clearTimers = useCallback(() => {
+    if (advanceTimerRef.current !== null) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    if (idleAngryTimerRef.current !== null) {
+      window.clearTimeout(idleAngryTimerRef.current);
+      idleAngryTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     setMounted(true);
     setBlurEnabled(detectTourBlurSupport());
     setViewport(getViewportSize());
-  }, []);
+    return clearTimers;
+  }, [clearTimers]);
+
+  // Reset per-step interactive feedback & idle angry timer when changing step.
+  useEffect(() => {
+    setPunIndex(null);
+    setActionFeedback(null);
+    setReaction(null);
+    setStepClickDone(false);
+    clearTimers();
+
+    if (!open || !currentStep?.requireClick) return;
+    idleAngryTimerRef.current = window.setTimeout(() => {
+      setReaction({
+        mood: 'angry',
+        line: currentStep.idleAngryLine ?? 'Hey! Still waiting — tap the glowing button right there!',
+      });
+      setMascotBounceKey(k => k + 1);
+    }, 6000);
+
+    return clearTimers;
+  }, [open, stepIndex, currentStep?.requireClick, currentStep?.idleAngryLine, clearTimers]);
 
   const closeTour = useCallback(() => {
+    clearTimers();
     setOpen(false);
     pendingAutoStartRef.current = false;
     markOnboardingTourCompleted(getSafeLocalStorage(), tourId);
@@ -161,28 +230,35 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     if (restoreEl && typeof restoreEl.focus === 'function' && document.contains(restoreEl)) {
       window.requestAnimationFrame(() => restoreEl.focus({ preventScroll: true }));
     }
-  }, [tourId]);
+  }, [tourId, clearTimers]);
 
   const startTour = useCallback(() => {
     if (!steps.length) return;
+    clearTimers();
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setStepIndex(0);
     setStepAnimKey(k => k + 1);
+    setReaction(null);
+    setStepClickDone(false);
     setViewport(getViewportSize());
     setBlurEnabled(detectTourBlurSupport());
     setOpen(true);
-  }, [steps.length]);
+  }, [steps.length, clearTimers]);
 
-  // Auto-open on first visit ONLY after the page settles and never over the weekly timetable popup.
+  // Auto-open on first visit (or after v2 -> v3 tour reset) once the page settles.
   useEffect(() => {
     if (!mounted || !steps.length) return;
     if (!shouldShowOnboardingTour(getSafeLocalStorage(), tourId)) return;
 
     let timerId: number | undefined;
     const scheduleOpen = (delayMs: number) => {
+      const isBlockingPopupOpen = () =>
+        isTimetablePopupOpen() ||
+        (typeof document !== 'undefined' && document.documentElement.dataset['newYearPopupOpen'] === 'true');
+
       if (timerId !== undefined) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
-        if (isTimetablePopupOpen()) {
+        if (isBlockingPopupOpen()) {
           pendingAutoStartRef.current = true;
           return;
         }
@@ -191,15 +267,27 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
       }, delayMs);
     };
 
-    if (isTimetablePopupOpen()) {
+    const isAnyBlockingPopupOpen = () =>
+      isTimetablePopupOpen() ||
+      (typeof document !== 'undefined' && document.documentElement.dataset['newYearPopupOpen'] === 'true');
+
+    if (isAnyBlockingPopupOpen()) {
       pendingAutoStartRef.current = true;
     } else {
-      scheduleOpen(420);
+      scheduleOpen(520);
     }
 
     const onPopupChange = (event: Event) => {
       const detail = (event as CustomEvent<{ open?: boolean }>).detail;
-      if (detail?.open === false && pendingAutoStartRef.current) {
+      if (detail?.open === true) {
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+          timerId = undefined;
+        }
+        pendingAutoStartRef.current = true;
+        return;
+      }
+      if (detail?.open === false && pendingAutoStartRef.current && !isAnyBlockingPopupOpen()) {
         if (shouldShowOnboardingTour(getSafeLocalStorage(), tourId)) {
           scheduleOpen(340);
         } else {
@@ -209,20 +297,20 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     };
 
     window.addEventListener(TIMETABLE_POPUP_EVENT, onPopupChange);
+    window.addEventListener('lambda-prep:new-year-popup-change', onPopupChange);
     return () => {
       if (timerId !== undefined) window.clearTimeout(timerId);
       window.removeEventListener(TIMETABLE_POPUP_EVENT, onPopupChange);
+      window.removeEventListener('lambda-prep:new-year-popup-change', onPopupChange);
     };
   }, [mounted, steps.length, tourId, startTour]);
 
-  // Explicit user-triggered replay bypasses the weekly timetable auto-wait and resets to step 1.
   useEffect(() => {
     if (replaySignal === lastReplayRef.current) return;
     lastReplayRef.current = replaySignal;
     if (replaySignal > 0) startTour();
   }, [replaySignal, startTour]);
 
-  // Focus the dialog card when the tour opens so keyboard users land inside immediately.
   useEffect(() => {
     if (!open) return;
     const id = window.requestAnimationFrame(() => {
@@ -231,20 +319,71 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     return () => window.cancelAnimationFrame(id);
   }, [open]);
 
-  // Measure target element cleanly with rAF coalescing and ResizeObserver.
+  const goToStep = useCallback((nextIndex: number) => {
+    clearTimers();
+    const bounded = Math.max(0, Math.min(nextIndex, steps.length - 1));
+    setStepIndex(bounded);
+    setStepAnimKey(k => k + 1);
+  }, [steps.length, clearTimers]);
+
+  // Listen for the user clicking the real requested button on `requireClick` steps.
+  useEffect(() => {
+    if (!open || !currentStep?.requireClick || stepClickDone) return;
+    const clickSel = currentStep.clickTargetSelector ?? currentStep.target;
+    if (!clickSel) return;
+
+    const onDocumentClick = (e: MouseEvent) => {
+      const targetNode = e.target as Element | null;
+      if (!targetNode) return;
+      // Ignore clicks inside our own tour dialog (handled separately by buttons).
+      if (cardRef.current?.contains(targetNode)) return;
+      const matched = targetNode.closest(clickSel);
+      if (matched) {
+        clearTimers();
+        setStepClickDone(true);
+        setReaction({
+          mood: 'excited',
+          line: currentStep.doneLine ?? 'Nice click! Look what just opened!',
+        });
+        setMascotBounceKey(k => k + 1);
+        playPopSound('bright');
+        advanceTimerRef.current = window.setTimeout(() => {
+          goToStep(stepIndex + 1);
+        }, 460);
+      } else {
+        // User clicked somewhere else on the page!
+        setReaction({
+          mood: 'angry',
+          line: currentStep.angryLine ?? 'Nope, not there! Click the glowing button I pointed at!',
+        });
+        setMascotBounceKey(k => k + 1);
+      }
+    };
+
+    document.addEventListener('click', onDocumentClick, true);
+    return () => document.removeEventListener('click', onDocumentClick, true);
+  }, [open, currentStep, stepClickDone, stepIndex, goToStep, clearTimers]);
+
+  // Measure target element cleanly with rAF coalescing and ResizeObserver + MutationObserver
+  // (needed for newly opened modals/toolbars like Pen bar, Scratchpad, PiP, and More tools).
   useEffect(() => {
     if (!open || !currentStep) return;
 
     let rafId: number | null = null;
     let scrollTimer: number | undefined;
     let settleTimer: number | undefined;
+    let lateTimer: number | undefined;
     let activeEl: HTMLElement | null = null;
 
     const measureNow = () => {
       const vp = getViewportSize();
       setViewport(prev => (prev.width === vp.width && prev.height === vp.height ? prev : vp));
       const el = resolveTargetElement(currentStep.target);
-      activeEl = el;
+      if (activeEl !== el) {
+        activeEl?.removeAttribute('data-tour-active-target');
+        activeEl = el;
+        el?.setAttribute('data-tour-active-target', 'true');
+      }
       if (!el) {
         setTargetRect(null);
         return;
@@ -311,6 +450,10 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
         scrollTimer = window.setTimeout(scheduleMeasure, reduced ? 40 : 280);
         settleTimer = window.setTimeout(scheduleMeasure, reduced ? 80 : 620);
       }
+    } else if (currentStep.target) {
+      // Retry shortly after modal/toolbar mounts
+      scrollTimer = window.setTimeout(scheduleMeasure, 120);
+      lateTimer = window.setTimeout(scheduleMeasure, 400);
     }
 
     measureNow();
@@ -329,6 +472,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (scrollTimer !== undefined) window.clearTimeout(scrollTimer);
       if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      if (lateTimer !== undefined) window.clearTimeout(lateTimer);
       if (activeEl) activeEl.removeAttribute('data-tour-active-target');
       observer?.disconnect();
       window.removeEventListener('resize', scheduleMeasure);
@@ -336,7 +480,6 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     };
   }, [open, currentStep]);
 
-  // Measure the rendered tooltip card height so placement clamping is exact.
   useLayoutEffect(() => {
     if (!open || !cardRef.current) return;
     const rect = cardRef.current.getBoundingClientRect();
@@ -346,27 +489,33 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
       cardSizeRef.current = { width, height };
       setCardSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
     }
-  }, [open, stepIndex, viewport.width]);
+  }, [open, stepIndex, actionFeedback, punIndex, reaction, viewport.width]);
 
-  const goToStep = useCallback((nextIndex: number) => {
-    const bounded = Math.max(0, Math.min(nextIndex, steps.length - 1));
-    setStepIndex(bounded);
-    setStepAnimKey(k => k + 1);
-  }, [steps.length]);
+  const triggerAngry = useCallback((custom?: string) => {
+    setMascotBounceKey(k => k + 1);
+    setReaction({
+      mood: 'angry',
+      line: custom ?? currentStep?.angryLine ?? 'Click the glowing button first before moving on!',
+    });
+  }, [currentStep?.angryLine]);
 
   const handleNext = useCallback(() => {
     if (stepIndex >= steps.length - 1) {
       closeTour();
-    } else {
-      goToStep(stepIndex + 1);
+      return;
     }
-  }, [stepIndex, steps.length, closeTour, goToStep]);
+    // If this step requires a real click and the target is visible & not yet clicked, make Fliky angry!
+    if (currentStep?.requireClick && !stepClickDone && targetRect) {
+      triggerAngry();
+      return;
+    }
+    goToStep(stepIndex + 1);
+  }, [stepIndex, steps.length, currentStep?.requireClick, stepClickDone, targetRect, triggerAngry, closeTour, goToStep]);
 
   const handleBack = useCallback(() => {
     if (stepIndex > 0) goToStep(stepIndex - 1);
   }, [stepIndex, goToStep]);
 
-  // Keyboard navigation: Escape exits, Left/Right moves between steps.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -400,7 +549,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
       computeTooltipPlacement({
         spotlight,
         viewport,
-        cardSize: { width: Math.min(404, viewport.width - (viewport.width <= 640 ? 24 : 36)), height: cardSize.height },
+        cardSize: { width: Math.min(432, viewport.width - (viewport.width <= 640 ? 24 : 36)), height: cardSize.height },
         preferredPlacement: currentStep?.placement ?? (currentStep?.target ? 'bottom' : 'center'),
       }),
     [spotlight, viewport, cardSize.height, currentStep?.placement, currentStep?.target],
@@ -414,6 +563,45 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
   const titleId = `tour-title-${tourId}`;
   const descId = `tour-desc-${tourId}`;
   const backdropClass = `tour-backdrop-panel${blurEnabled ? ' is-blurred' : ''}`;
+  const activeMood: LambdaMascotMood =
+    reaction?.mood ?? (punIndex !== null ? 'happy' : (currentStep.mascotMood ?? 'idle'));
+  const activeSpeech =
+    reaction?.line ??
+    (punIndex !== null
+      ? MASCOT_PUNS[punIndex]
+      : (currentStep.mascotLine ?? 'Tap me anytime for a study tip!'));
+
+  const handleMascotPoke = () => {
+    setMascotBounceKey(k => k + 1);
+    setReaction(null);
+    playPopSound('soft');
+    setPunIndex(prev => (prev === null ? Math.floor(Math.random() * MASCOT_PUNS.length) : (prev + 1) % MASCOT_PUNS.length));
+  };
+
+  const handleInteractiveAction = () => {
+    const action = currentStep.interactiveAction;
+    if (!action) return;
+    setMascotBounceKey(k => k + 1);
+    if (action.selector) {
+      const target = document.querySelector<HTMLElement>(action.selector);
+      if (target && !target.hasAttribute('disabled')) {
+        target.click();
+        setActionFeedback(action.feedback);
+      } else {
+        triggerAngry('Wait for the PDF to finish loading before trying this!');
+      }
+    } else {
+      setActionFeedback(action.feedback);
+    }
+  };
+
+  const handleBackdropClick = () => {
+    if (currentStep.requireClick && !stepClickDone && targetRect) {
+      triggerAngry('Hey! Click the glowing button, not outside! (Or press Skip to exit.)');
+      return;
+    }
+    closeTour();
+  };
 
   const renderPanel = (name: keyof typeof panels) => {
     const p = panels[name];
@@ -423,7 +611,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
         key={name}
         className={backdropClass}
         aria-hidden="true"
-        onClick={closeTour}
+        onClick={handleBackdropClick}
         style={{
           width: `${p.width}px`,
           height: `${p.height}px`,
@@ -435,16 +623,14 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
 
   return createPortal(
     <div className="tour-layer" role="presentation">
-      {/* 4 non-overlapping edge panels keep the spotlight cutout crystal sharp */}
       {renderPanel('top')}
       {renderPanel('right')}
       {renderPanel('bottom')}
       {renderPanel('left')}
 
-      {/* GPU-composited spotlight ring */}
       {spotlight && spotlight.width > 0 && spotlight.height > 0 && (
         <div
-          className="tour-spotlight-ring"
+          className={`tour-spotlight-ring${currentStep.requireClick && !stepClickDone ? ' is-require-click' : ''}`}
           aria-hidden="true"
           style={{
             width: `${spotlight.width}px`,
@@ -454,7 +640,6 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
         />
       )}
 
-      {/* Floating accessible tour card */}
       <div
         ref={cardRef}
         role="dialog"
@@ -463,6 +648,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
         aria-describedby={descId}
         tabIndex={-1}
         className={`tour-card${placement.mode === 'centered' ? ' is-centered' : ''}`}
+        data-mood={activeMood}
         style={{
           width: `${placement.width}px`,
           transform: `translate3d(${placement.x}px, ${placement.y}px, 0)`,
@@ -505,6 +691,25 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
             </button>
           </div>
 
+          {/* Larger animated Fliky + pointed speech cloud */}
+          <div className="tour-mascot-row" data-mood={activeMood}>
+            <button
+              key={mascotBounceKey}
+              type="button"
+              className={`tour-mascot-btn${activeMood === 'angry' ? ' is-angry' : activeMood === 'excited' ? ' is-excited' : ''}`}
+              onClick={handleMascotPoke}
+              aria-label="Tap Fliky for a study tip"
+              data-tooltip="Tap Fliky for a quick study tip"
+            >
+              <LambdaMascot size={64} mood={activeMood} trackPointer />
+            </button>
+            <div className="tour-mascot-bubble" data-mood={activeMood} aria-live="polite">
+              <span className="tour-mascot-bubble-arrow" aria-hidden="true" />
+              <span className="tour-mascot-name">Fliky</span>
+              <p className="tour-mascot-line">{activeSpeech}</p>
+            </div>
+          </div>
+
           <div key={stepAnimKey} className="tour-step-body">
             <h2 id={titleId} className="tour-title">
               {currentStep.title}
@@ -512,6 +717,20 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
             <p id={descId} className="tour-description">
               {currentStep.description}
             </p>
+
+            {currentStep.requireClick && targetRect && !stepClickDone && (
+              <p className="tour-action-prompt">
+                Click the glowing control on the screen to continue →
+              </p>
+            )}
+
+            {currentStep.target && !targetRect && (
+              <p className="tour-hidden-note">
+                {currentStep.requireClick
+                  ? 'This control appears once the PDF loads — tap Next to continue.'
+                  : 'Open the matching toolbar button or wait for the PDF to load to see this panel.'}
+              </p>
+            )}
 
             {currentStep.highlights && currentStep.highlights.length > 0 && (
               <ul className="tour-highlights">
@@ -522,6 +741,22 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
                   </li>
                 ))}
               </ul>
+            )}
+
+            {currentStep.interactiveAction && (
+              <div className="tour-try-wrap">
+                <button
+                  type="button"
+                  className="tour-try-btn"
+                  onClick={handleInteractiveAction}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{currentStep.interactiveAction.label}</span>
+                </button>
+                {actionFeedback && (
+                  <p className="tour-try-feedback">{actionFeedback}</p>
+                )}
+              </div>
             )}
 
             {currentStep.tip && (
@@ -555,35 +790,29 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
                 </button>
               )}
               {!isFirst && (
-                <Button
+                <button
                   type="button"
-                  variant="outline"
-                  size="sm"
-                  className="tour-nav-btn"
+                  className="tour-nav-circle is-secondary"
                   onClick={handleBack}
+                  aria-label="Previous step"
+                  title="Previous"
                 >
-                  <ArrowLeft size={14} aria-hidden="true" />
-                  Back
-                </Button>
+                  <ArrowLeft size={16} aria-hidden="true" />
+                </button>
               )}
-              <Button
+              <button
                 type="button"
-                size="sm"
-                className="tour-nav-btn tour-nav-btn-primary"
+                className={`tour-nav-circle is-next${isLast ? ' is-done' : ''}`}
                 onClick={handleNext}
+                aria-label={isLast ? 'Finish guide' : 'Next step'}
+                title={isLast ? 'Done' : 'Next'}
               >
                 {isLast ? (
-                  <>
-                    Done
-                    <Check size={14} aria-hidden="true" />
-                  </>
+                  <Check size={17} strokeWidth={2.2} aria-hidden="true" />
                 ) : (
-                  <>
-                    Next
-                    <ArrowRight size={14} aria-hidden="true" />
-                  </>
+                  <ArrowRight size={17} strokeWidth={2.1} aria-hidden="true" />
                 )}
-              </Button>
+              </button>
             </div>
           </div>
         </div>

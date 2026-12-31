@@ -3,16 +3,18 @@
 - [Home](Home)
 - [Architecture](Architecture)
 
-**Backend**
+**Backend & D1**
 
 - [Backend Handbook](Backend)
-- [Database (D1 v3)](Database)
+- [Database (D1 v6)](Database)
+- [D1 Optimization Report](D1-Optimization-Report)
 - [Admin & Analytics](Admin-and-Analytics)
 - [Deployment](Deployment)
 
-**Frontend**
+**Frontend & Experience**
 
 - [Frontend Handbook](Frontend)
+- [Timetables & Fliky](Timetables-and-Fliky)
 - [Resource Search](Resource-Search)
 - [PDF Viewer & Offline Cache](PDF-Viewer-and-Offline-Cache)
 - [Bookmarks & Student QoL](Bookmarks-and-Student-QoL)

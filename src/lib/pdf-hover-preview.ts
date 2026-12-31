@@ -1,4 +1,4 @@
-export const PDF_HOVER_PREVIEW_DELAY_MS = 200;
+export const PDF_HOVER_PREVIEW_DELAY_MS = 25;
 export const PDF_HOVER_PREVIEW_STATS_TTL_MS = 5 * 60 * 1000;
 
 export interface HoverCardRect {

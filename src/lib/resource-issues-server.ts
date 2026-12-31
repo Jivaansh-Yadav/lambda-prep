@@ -3,6 +3,8 @@ import { getDb, nowIso } from './db';
 import { requirePasscode } from './admin-server';
 import { RateLimiter } from './rate-limit';
 import { clientIp } from './client-ip';
+import { sanitizeFlickyUserId } from './flicky-prompt-log';
+import { ensureV6PromptAndInboxSchema } from './schema-compat-server';
 
 export const RESOURCE_ISSUE_TYPES = [
   'broken_link',
@@ -34,6 +36,7 @@ export type ResourceIssueRow = {
   details: string;
   reporterEmail: string | null;
   status: ResourceIssueStatus;
+  adminReply: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -87,6 +90,7 @@ export const submitResourceIssue = createServerFn({ method: 'POST' })
       typeof d['reporterEmail'] === 'string' && d['reporterEmail'].trim()
         ? d['reporterEmail'].trim().slice(0, 160)
         : null;
+    const userId = sanitizeFlickyUserId(d['userId']);
 
     if (!fileId || !fileName) throw new Error('File details are missing.');
     if (details.length < 5) throw new Error('Please describe the issue in at least a few words.');
@@ -94,7 +98,7 @@ export const submitResourceIssue = createServerFn({ method: 'POST' })
       throw new Error('Please enter a valid email address or leave it blank.');
     }
 
-    return { fileId, fileName, classLabel, pageUrl, issueType, details, reporterEmail };
+    return { fileId, fileName, classLabel, pageUrl, issueType, details, reporterEmail, userId };
   })
   .handler(async ({ data }): Promise<{ ok: true } | { ok: false; error: string }> => {
     const ip = clientIp();
@@ -113,11 +117,12 @@ export const submitResourceIssue = createServerFn({ method: 'POST' })
 
     const now = nowIso();
     try {
+      await ensureV6PromptAndInboxSchema(db);
       await db
         .prepare(
           `INSERT INTO resource_issues
-             (file_id, file_name, class_label, page_url, issue_type, details, reporter_email, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
+             (file_id, file_name, class_label, page_url, issue_type, details, reporter_email, user_id, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
         )
         .bind(
           data.fileId,
@@ -127,6 +132,7 @@ export const submitResourceIssue = createServerFn({ method: 'POST' })
           data.issueType,
           data.details,
           data.reporterEmail,
+          data.userId,
           now,
           now,
         )
@@ -165,11 +171,12 @@ export const listAdminResourceIssues = createServerFn({ method: 'POST' })
     }
 
     try {
+      await ensureV6PromptAndInboxSchema(db);
       const [rowsRes, openRes] = await Promise.all([
         data.status === 'all'
           ? db
               .prepare(
-                `SELECT id, file_id, file_name, class_label, page_url, issue_type, details, reporter_email, status, created_at, updated_at
+                `SELECT id, file_id, file_name, class_label, page_url, issue_type, details, reporter_email, status, admin_reply, created_at, updated_at
                  FROM resource_issues
                  ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'reviewing' THEN 1 WHEN 'resolved' THEN 2 ELSE 3 END, created_at DESC
                  LIMIT 200`,
@@ -177,7 +184,7 @@ export const listAdminResourceIssues = createServerFn({ method: 'POST' })
               .all<Record<string, unknown>>()
           : db
               .prepare(
-                `SELECT id, file_id, file_name, class_label, page_url, issue_type, details, reporter_email, status, created_at, updated_at
+                `SELECT id, file_id, file_name, class_label, page_url, issue_type, details, reporter_email, status, admin_reply, created_at, updated_at
                  FROM resource_issues
                  WHERE status = ?
                  ORDER BY created_at DESC
@@ -200,6 +207,10 @@ export const listAdminResourceIssues = createServerFn({ method: 'POST' })
         details: String(r['details'] ?? ''),
         reporterEmail: typeof r['reporter_email'] === 'string' ? r['reporter_email'] : null,
         status: isIssueStatus(r['status']) ? r['status'] : 'open',
+        adminReply:
+          typeof r['admin_reply'] === 'string' && r['admin_reply'].trim()
+            ? r['admin_reply']
+            : null,
         createdAt: String(r['created_at'] ?? ''),
         updatedAt: String(r['updated_at'] ?? ''),
       }));
@@ -222,22 +233,31 @@ export const listAdminResourceIssues = createServerFn({ method: 'POST' })
     }
   });
 
-/** Updates the triage status of a student-reported resource issue. */
+/** Updates the triage status and optional note of a student-reported resource issue. */
 export const updateAdminResourceIssueStatus = createServerFn({ method: 'POST' })
   .validator((data: unknown) => {
-    const d = (data ?? {}) as { id?: unknown; status?: unknown };
+    const d = (data ?? {}) as { id?: unknown; status?: unknown; adminReply?: unknown };
     const id = typeof d.id === 'number' && Number.isInteger(d.id) && d.id > 0 ? d.id : 0;
     if (!id) throw new Error('Invalid issue id');
     if (!isIssueStatus(d.status)) throw new Error('Invalid issue status');
-    return { id, status: d.status };
+    const adminReply =
+      typeof d.adminReply === 'string' && d.adminReply.trim()
+        ? d.adminReply.trim().slice(0, 600)
+        : null;
+    return { id, status: d.status, adminReply };
   })
   .handler(async ({ data }): Promise<{ ok: boolean }> => {
     await requirePasscode();
     const db = getDb();
     if (!db) throw new Error("Database isn't configured.");
+    await ensureV6PromptAndInboxSchema(db);
     await db
-      .prepare(`UPDATE resource_issues SET status = ?, updated_at = ? WHERE id = ?`)
-      .bind(data.status, nowIso(), data.id)
+      .prepare(
+        `UPDATE resource_issues
+         SET status = ?, admin_reply = COALESCE(?, admin_reply), updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(data.status, data.adminReply, nowIso(), data.id)
       .run();
     return { ok: true };
   });

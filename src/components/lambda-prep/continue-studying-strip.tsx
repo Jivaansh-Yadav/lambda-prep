@@ -157,7 +157,7 @@ export function ContinueStudyingStrip({ classFilter }: { classFilter?: string })
                   </span>
                   <ArrowUpRight
                     size={16}
-                    className="shrink-0 text-muted-foreground/50 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary"
+                    className="shrink-0 text-primary opacity-0 transition-all duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-within:opacity-100"
                     aria-hidden="true"
                   />
                 </a>

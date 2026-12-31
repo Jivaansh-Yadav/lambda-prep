@@ -11,6 +11,9 @@ import {
   getTimetableBySlug,
   getTimetableForBoard,
   getUpcomingExam,
+  parseExamDurationMinutes,
+  parseExamStartEpochMs,
+  parseTimetableStartTime,
   shouldShowTimetableAnnouncement,
   toIstIsoDate,
 } from './timetables';
@@ -213,6 +216,36 @@ describe('shouldShowTimetableAnnouncement (weekly cooldown)', () => {
     expect(shouldShowTimetableAnnouncement(futureTs, baseNow)).toBe(true);
     const minorJitter = String(baseNow + 10_000);
     expect(shouldShowTimetableAnnouncement(minorJitter, baseNow)).toBe(false);
+  });
+});
+
+describe('exact CISCE exam time and duration parsing', () => {
+  it('parses dotted a.m./p.m. times and standard AM/PM times accurately', () => {
+    expect(parseTimetableStartTime('10:15 a.m.')).toEqual({ hour: 10, minute: 15 });
+    expect(parseTimetableStartTime('9:00 a.m.')).toEqual({ hour: 9, minute: 0 });
+    expect(parseTimetableStartTime('2:00 p.m.')).toEqual({ hour: 14, minute: 0 });
+    expect(parseTimetableStartTime('12:30 PM')).toEqual({ hour: 12, minute: 30 });
+    expect(parseTimetableStartTime('12:00 AM')).toEqual({ hour: 0, minute: 0 });
+    expect(parseTimetableStartTime('invalid')).toBeNull();
+  });
+
+  it('builds exact IST epoch timestamps for morning and afternoon papers', () => {
+    expect(parseExamStartEpochMs('2027-02-15', '10:15 a.m.')).toBe(
+      Date.parse('2027-02-15T10:15:00+05:30'),
+    );
+    expect(parseExamStartEpochMs('2027-02-16', '9:00 a.m.')).toBe(
+      Date.parse('2027-02-16T09:00:00+05:30'),
+    );
+    expect(parseExamStartEpochMs('2027-02-26', '2:00 p.m.')).toBe(
+      Date.parse('2027-02-26T14:00:00+05:30'),
+    );
+  });
+
+  it('parses durations in hours and minutes', () => {
+    expect(parseExamDurationMinutes('2 hrs.')).toBe(120);
+    expect(parseExamDurationMinutes('3 hrs.')).toBe(180);
+    expect(parseExamDurationMinutes('2 hrs. 30 min.')).toBe(150);
+    expect(parseExamDurationMinutes('')).toBe(120);
   });
 });
 

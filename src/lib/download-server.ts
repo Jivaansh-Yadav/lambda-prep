@@ -1,8 +1,10 @@
 import {
+  exportDriveFileReadOnly,
   getDriveIntegrationConfig,
   isDescendantOfRootFolder,
   streamDriveFileReadOnly,
 } from "./drive-integration-server";
+import { getGoogleWorkspaceExportTarget } from "./document-reader";
 import {
   buildContentDisposition,
   buildDriveDownloadUpstreamUrl,
@@ -330,6 +332,21 @@ async function fetchPublicDriveStream(
   }
 
   return upstream;
+}
+
+function buildPublicGoogleExportUrl(fileId: string, sourceMime: string): string | null {
+  const mime = sourceMime.toLowerCase();
+  const id = encodeURIComponent(fileId.trim());
+  if (mime === "application/vnd.google-apps.document") {
+    return `https://docs.google.com/document/d/${id}/export?format=pdf`;
+  }
+  if (mime === "application/vnd.google-apps.presentation") {
+    return `https://docs.google.com/presentation/d/${id}/export/pdf`;
+  }
+  if (mime === "application/vnd.google-apps.spreadsheet") {
+    return `https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`;
+  }
+  return null;
 }
 
 /**
@@ -808,9 +825,16 @@ export async function handleResourceDownload(
     let upstream: Response | null = null;
     let quotaHit = false;
 
+    const exportTarget = getGoogleWorkspaceExportTarget(catalogMeta?.mimeType);
+    if (exportTarget && !resolvedFilename.toLowerCase().endsWith(exportTarget.extension)) {
+      resolvedFilename = `${resolvedFilename}${exportTarget.extension}`;
+    }
+
     const config = await ensureConfig();
     if (config) {
-      const authedUpstream = await streamDriveFileReadOnly(config, rawId, reqMethod, rangeHeader);
+      const authedUpstream = exportTarget
+        ? await exportDriveFileReadOnly(config, rawId, exportTarget.mimeType, reqMethod)
+        : await streamDriveFileReadOnly(config, rawId, reqMethod, rangeHeader);
       if (authedUpstream.ok || authedUpstream.status === 206 || authedUpstream.status === 416) {
         upstream = authedUpstream;
       } else {
@@ -834,12 +858,19 @@ export async function handleResourceDownload(
       );
     }
 
-    // For catalog-allowlisted public PDFs when D1 credentials aren't configured
-    // (e.g. local dev/preview) or the service account doesn't have direct access
-    // to a public file, fall back cleanly to the direct Drive download stream so
-    // PDF.js still renders every catalog PDF instead of showing a Drive iframe.
+    // For catalog-allowlisted public PDFs / Office docs / Google Workspace files
+    // when D1 credentials aren't configured or the service account lacks access,
+    // fall back cleanly to the direct Drive download or native export stream.
     if (!upstream && catalogMeta) {
-      upstream = await fetchPublicDriveStream(rawId, reqMethod, resolvedFilename, rangeHeader);
+      const publicExportUrl =
+        exportTarget && catalogMeta.mimeType
+          ? buildPublicGoogleExportUrl(rawId, catalogMeta.mimeType)
+          : null;
+      if (publicExportUrl) {
+        upstream = await fetch(publicExportUrl, { method: reqMethod, redirect: "follow" });
+      } else {
+        upstream = await fetchPublicDriveStream(rawId, reqMethod, resolvedFilename, rangeHeader);
+      }
     }
 
     if (!upstream) {

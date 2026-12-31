@@ -1,8 +1,12 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
+  AlertTriangle,
+  Award,
   CheckCircle2,
+  Clock,
   CloudUpload,
+  ExternalLink,
   FileText,
   Link2,
   Loader2,
@@ -17,10 +21,19 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { classes, getSubjects, pageHead } from '@/lib/lambda-prep';
 import {
+  checkDuplicateResourceMd5,
   createContributionUploadSession,
   submitContributionLink,
   submitContributionUploaded,
+  type DuplicateMd5CheckResult,
 } from '@/lib/contribute-server';
+import { computeBlobMd5Hex } from '@/lib/md5-hash';
+import {
+  loadLocalContributionReceipts,
+  saveLocalContributionReceipt,
+  type LocalContributionReceipt,
+} from '@/lib/study-companion';
+import { getOrCreateFlickyUserId, markHasStudentInboxActivity } from '@/lib/flicky-prompt-log';
 import { uploadFileToDriveSession, type UploadProgress } from '@/lib/contribute-upload-client';
 import {
   MAX_UPLOAD_BYTES,
@@ -121,6 +134,15 @@ function ContributePage() {
   // untouched form is not pre-scolded — but every field re-validates on
   // each keystroke after that, so a message disappears as soon as it is fixed.
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [md5Checking, setMd5Checking] = useState(false);
+  const [computedMd5, setComputedMd5] = useState<string | null>(null);
+  const [duplicateHit, setDuplicateHit] = useState<Extract<DuplicateMd5CheckResult, { found: true }> | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<LocalContributionReceipt | null>(null);
+  const [receipts, setReceipts] = useState<LocalContributionReceipt[]>([]);
+
+  useEffect(() => {
+    setReceipts(loadLocalContributionReceipts());
+  }, []);
 
   const selectedClass = classes.find((c) => c.slug === classSlug);
   const subjectOptions = selectedClass ? getSubjects(selectedClass.board) : [];
@@ -152,7 +174,23 @@ function ContributePage() {
     }
     setErrorMessage(null);
     setFile(next);
+    setDuplicateHit(null);
+    setComputedMd5(null);
     if (!fileName) setFileName(next.name);
+    // Compute MD5 locally and check whether this exact file is already live.
+    setMd5Checking(true);
+    void computeBlobMd5Hex(next)
+      .then(async (hex) => {
+        setComputedMd5(hex);
+        const res = await checkDuplicateResourceMd5({ data: { md5: hex } }).catch(() => null);
+        if (res && res.found) {
+          setDuplicateHit(res);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: continue without blocking upload
+      })
+      .finally(() => setMd5Checking(false));
   }
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
@@ -232,6 +270,7 @@ function ContributePage() {
           description: description.trim(),
           contributorAlias: alias.trim(),
           contactMethod: contactMethod.trim(),
+          userId: getOrCreateFlickyUserId(),
         };
 
         // Step 1 — the server validates the submission and opens a Drive
@@ -280,6 +319,19 @@ function ContributePage() {
             },
           });
           if (result.ok) {
+            const receipt: LocalContributionReceipt = {
+              id: `LP-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+              fileName: details.fileName,
+              classLabel: details.classLabel,
+              subject: details.subject,
+              method: 'upload',
+              submittedAt: new Date().toISOString(),
+              status: 'received',
+              md5: computedMd5,
+            };
+            setLastReceipt(receipt);
+            setReceipts(saveLocalContributionReceipt(receipt));
+            markHasStudentInboxActivity();
             setSubmitState('done');
             return;
           }
@@ -309,9 +361,22 @@ function ContributePage() {
             description: description.trim(),
             contributorAlias: alias.trim(),
             contactMethod: contactMethod.trim(),
+            userId: getOrCreateFlickyUserId(),
           },
         });
         if (res.ok) {
+          const receipt: LocalContributionReceipt = {
+            id: `LP-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+            fileName: fileName.trim(),
+            classLabel,
+            subject: resolvedSubject,
+            method: 'link',
+            submittedAt: new Date().toISOString(),
+            status: 'received',
+          };
+          setLastReceipt(receipt);
+          setReceipts(saveLocalContributionReceipt(receipt));
+          markHasStudentInboxActivity();
           setSubmitState('done');
         } else {
           setSubmitState('error');
@@ -349,11 +414,21 @@ function ContributePage() {
           <span className="contribute-success-icon">
             <CheckCircle2 size={40} strokeWidth={1.6} />
           </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-[var(--blue-soft)] px-3 py-1 text-xs font-bold text-primary">
+            <Award size={13} />
+            You&apos;re one in a melon!
+          </span>
           <h1>Thanks for contributing<span className="text-primary">.</span></h1>
           <p>
-            Your submission is in the review queue. We'll check it for syllabus relevance and clarity, and
-            reach out via the contact details you shared if we need anything else.
+            Berry sweet! Your submission is in the review queue. We&apos;ll check it for syllabus relevance and clarity,
+            and lettuce stay in touch if we need anything else.
           </p>
+          {lastReceipt && (
+            <div className="my-4 inline-flex flex-col items-center gap-1 rounded-xl border border-border bg-card px-4 py-3 text-xs">
+              <span className="font-mono text-sm font-bold text-foreground">Receipt: {lastReceipt.id}</span>
+              <span className="text-muted-foreground">{lastReceipt.fileName} · Saved locally on this device</span>
+            </div>
+          )}
           <Button onClick={resetForm}>Contribute another resource</Button>
         </div>
       </main>
@@ -366,8 +441,37 @@ function ContributePage() {
       <h1>Contribute a resource<span className="text-primary">.</span></h1>
       <p className="page-intro">
         Share a note, revision sheet, practice paper or any other study material. Every contribution is
-        reviewed before it's added to the library — nothing goes live automatically.
+        reviewed before it&apos;s added to the library — nothing goes live automatically.
       </p>
+
+      {receipts.length > 0 && (
+        <section className="mb-6 rounded-2xl border border-border bg-card p-4" aria-label="Your recent submissions">
+          <div className="mb-2.5 flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-foreground">
+              <Clock size={14} className="text-primary" />
+              Your recent submissions
+            </h2>
+            <span className="text-[11px] text-muted-foreground">Saved on this device</span>
+          </div>
+          <div className="space-y-1.5">
+            {receipts.slice(0, 5).map((r) => (
+              <div
+                key={r.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="mr-2 font-mono font-semibold text-primary">{r.id}</span>
+                  <span className="font-medium text-foreground">{r.fileName}</span>
+                  <span className="ml-2 text-muted-foreground">({r.classLabel} · {r.subject})</span>
+                </div>
+                <span className="rounded-full bg-[var(--blue-soft)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-primary">
+                  {r.status === 'received' ? 'Received' : r.status === 'in_review' ? 'In review' : 'Published'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <form className="contribute-form" onSubmit={handleSubmit} noValidate>
         {/* Step 1 — details */}
@@ -575,6 +679,36 @@ function ContributePage() {
                 </>
               )}
             </div>
+            {md5Checking && (
+              <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 size={13} className="animate-spin text-primary" />
+                Checking if this exact file is already in Lambda Prep (MD5)…
+              </p>
+            )}
+            {duplicateHit && (
+              <div
+                className="mt-2.5 flex items-start gap-2.5 rounded-xl border border-[var(--amber-ink)]/35 bg-[var(--amber-soft)] px-3.5 py-3 text-xs"
+                role="alert"
+              >
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[var(--amber-ink)]" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-foreground">This exact file is already in the library!</p>
+                  <p className="mt-0.5 text-muted-foreground">
+                    Matched by MD5 checksum under {duplicateHit.classLabel}
+                    {duplicateHit.subject ? ` · ${duplicateHit.subject}` : ''}.
+                  </p>
+                  <a
+                    href={duplicateHit.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-1.5 inline-flex items-center gap-1 font-semibold text-primary underline-offset-2 hover:underline"
+                  >
+                    <span>{duplicateHit.fileName}</span>
+                    <ExternalLink size={12} />
+                  </a>
+                </div>
+              </div>
+            )}
             <FieldError id="contribute-file-error" message={errors.file} />
             <p className="contribute-size-note">
               Over {MAX_UPLOAD_LABEL}?{' '}

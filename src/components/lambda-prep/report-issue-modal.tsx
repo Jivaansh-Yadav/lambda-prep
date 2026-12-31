@@ -24,6 +24,7 @@ import {
   submitResourceIssue,
   type ResourceIssueType,
 } from '@/lib/resource-issues-server';
+import { getOrCreateFlickyUserId, markHasStudentInboxActivity } from '@/lib/flicky-prompt-log';
 
 export function ReportIssueModal({
   open,
@@ -73,9 +74,11 @@ export function ReportIssueModal({
           issueType,
           details: details.trim(),
           reporterEmail: email.trim(),
+          userId: getOrCreateFlickyUserId(),
         },
       });
       if (res.ok) {
+        markHasStudentInboxActivity();
         setStatus('sent');
       } else {
         setStatus('error');

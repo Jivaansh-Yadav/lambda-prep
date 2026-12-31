@@ -11,8 +11,8 @@
  *   when there is no internet connection or the request fails.
  */
 
-const APP_SHELL_CACHE = "lambda-prep-shell-v1";
-const STATIC_CACHE = "lambda-prep-static-v1";
+const APP_SHELL_CACHE = "lambda-prep-shell-v2";
+const STATIC_CACHE = "lambda-prep-static-v2";
 
 const PRECACHE_URLS = [
   "/offline",
@@ -134,28 +134,47 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Stale-while-revalidate for JS/CSS/PDF.js assets so `/offline` boots instantaneously.
+  // Code assets (JS/CSS outside /pdfjs/) use NetworkFirst so new SSR HTML is
+  // never paired with stale cached stylesheets or scripts after a deploy.
   if (isStaticAssetPath(url.pathname)) {
+    const isAppCode =
+      !url.pathname.startsWith("/pdfjs/") &&
+      (url.pathname.endsWith(".css") ||
+        url.pathname.endsWith(".js") ||
+        url.pathname.endsWith(".mjs"));
+
     event.respondWith(
       (async () => {
         const shellCache = await caches.open(APP_SHELL_CACHE);
         const precached = await shellCache.match(url.pathname);
-        if (precached) return precached;
+        if (precached && !isAppCode) return precached;
 
         const staticCache = await caches.open(STATIC_CACHE);
+
+        if (isAppCode) {
+          try {
+            const res = await fetch(request);
+            if (res && res.ok && res.status === 200) {
+              const contentType = res.headers.get("content-type") || "";
+              if (!contentType.includes("text/html")) {
+                staticCache.put(request, res.clone()).catch(() => {});
+              }
+            }
+            return res;
+          } catch {
+            const cached = await staticCache.match(request);
+            if (cached) return cached;
+            if (precached) return precached;
+            return Response.error();
+          }
+        }
+
         const cached = await staticCache.match(request);
 
         const networkPromise = fetch(request)
           .then((res) => {
             if (res && res.ok && res.status === 200) {
-              const contentType = res.headers.get("content-type") || "";
-              const isCodeAsset =
-                url.pathname.endsWith(".js") ||
-                url.pathname.endsWith(".mjs") ||
-                url.pathname.endsWith(".css");
-              if (!isCodeAsset || !contentType.includes("text/html")) {
-                staticCache.put(request, res.clone()).catch(() => {});
-              }
+              staticCache.put(request, res.clone()).catch(() => {});
             }
             return res;
           })

@@ -1,11 +1,45 @@
 -- ============================================================================
--- Cloudflare D1 (SQLite) Schema for lambda-prep
--- Mirrors your exact Neon Postgres DDL (all tables, constraints, and indexes)
--- Apply with:
+-- Cloudflare D1 (SQLite) Schema for lambda-prep — Schema v6
+-- Fresh, idempotent, write/read-optimized DDL for ALL 27 active tables.
+--
+-- Fresh database:
 --   npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
+--
+-- Existing database upgrade (safely adds missing v6 columns via PRAGMA check
+-- before creating indexes, then applies schema.sql and verifies v6):
+--   node scripts/d1-migrate-v6.mjs --remote
+--
+-- What changed in v6 (building on v5 live D1 insights optimizations):
+--   1. Kept all 26 core tables + added flicky_student_prompts (27 tables total)
+--      with low-write indexes on (created_at DESC) and (user_id, created_at DESC).
+--   2. Added user_id & admin response columns across resource_contributions
+--      (user_id, review_note), contact_messages (user_id, admin_reply,
+--      replied_at), and resource_issues (user_id, admin_reply) plus 3 lean
+--      user_id lookup indexes for Fliky personal student notifications.
+--   3. Preserved all v5 read/write optimizations: dropped 11 redundant/inverted
+--      indexes, kept resource_daily_views_class_subject_day_idx and
+--      outbound_clicks_destination_created_idx (15 lean indexes total).
+--   4. Bumped schema_version to version = 6.
 -- ============================================================================
 
--- 1. Content counters
+-- ----------------------------------------------------------------------------
+-- 0. Cleanup legacy/redundant indexes (safe no-ops on fresh databases)
+-- ----------------------------------------------------------------------------
+DROP INDEX IF EXISTS resource_ratings_file_id_idx;
+DROP INDEX IF EXISTS page_daily_engagement_day_views_idx;
+DROP INDEX IF EXISTS page_daily_engagement_day_active_idx;
+DROP INDEX IF EXISTS site_daily_dimensions_day_type_views_idx;
+DROP INDEX IF EXISTS search_daily_terms_day_searches_idx;
+DROP INDEX IF EXISTS resource_daily_time_day_active_idx;
+DROP INDEX IF EXISTS resource_hourly_time_hour_idx;
+DROP INDEX IF EXISTS resource_hourly_views_hour_idx;
+DROP INDEX IF EXISTS resource_bookmarks_save_count_idx;
+DROP INDEX IF EXISTS resource_daily_views_day_class_idx;
+DROP INDEX IF EXISTS outbound_clicks_destination_idx;
+
+-- ----------------------------------------------------------------------------
+-- 1. Content counters & community feedback
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS resource_ratings (
   file_id TEXT NOT NULL,
   voter_id TEXT NOT NULL,
@@ -89,7 +123,9 @@ CREATE TABLE IF NOT EXISTS resource_contributions (
   shared_drive_link TEXT,
   contact_method TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
-  reviewed_at TEXT
+  reviewed_at TEXT,
+  user_id TEXT,
+  review_note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS contact_messages (
@@ -101,10 +137,15 @@ CREATE TABLE IF NOT EXISTS contact_messages (
   message TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'unread',
   reviewed_at TEXT,
-  social_handle TEXT
+  social_handle TEXT,
+  user_id TEXT,
+  admin_reply TEXT,
+  replied_at TEXT
 );
 
+-- ----------------------------------------------------------------------------
 -- 2. Attribution
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS campaign_visits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source TEXT NOT NULL,
@@ -130,7 +171,9 @@ CREATE TABLE IF NOT EXISTS outbound_clicks (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- 3. Integrations (single row each; id = 1 replaces Postgres id = true)
+-- ----------------------------------------------------------------------------
+-- 3. Integrations (single row each; id = 1)
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS drive_integration (
   id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   service_account_json TEXT NOT NULL,
@@ -159,8 +202,9 @@ CREATE TABLE IF NOT EXISTS cloudflare_integration (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- 4. Admin analytics caches
--- Note: Postgres regex CHECK on `range` is omitted in SQLite; validate in server code.
+-- ----------------------------------------------------------------------------
+-- 4. Admin analytics caches (low write volume; range validated server-side)
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cloudflare_analytics_cache (
   range TEXT PRIMARY KEY,
   payload TEXT NOT NULL,
@@ -173,41 +217,9 @@ CREATE TABLE IF NOT EXISTS cloudflare_rum_cache (
   fetched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- 5. Indexes (all 8 from Neon)
-CREATE INDEX IF NOT EXISTS campaign_visits_created_at_idx
-  ON campaign_visits (created_at DESC);
-
-CREATE INDEX IF NOT EXISTS campaign_visits_source_idx
-  ON campaign_visits (source, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS outbound_clicks_created_at_idx
-  ON outbound_clicks (created_at DESC);
-
-CREATE INDEX IF NOT EXISTS outbound_clicks_destination_idx
-  ON outbound_clicks (destination, entry, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS resource_comments_file_created_idx
-  ON resource_comments (file_id, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS resource_contributions_status_idx
-  ON resource_contributions (status, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS resource_daily_views_day_class_idx
-  ON resource_daily_views (day, class_slug, view_count DESC);
-
-CREATE INDEX IF NOT EXISTS resource_hourly_views_hour_idx
-  ON resource_hourly_views (hour, view_count DESC);
-
-CREATE INDEX IF NOT EXISTS resource_daily_time_day_active_idx
-  ON resource_daily_time (day, active_ms DESC);
-
-CREATE INDEX IF NOT EXISTS resource_hourly_time_hour_idx
-  ON resource_hourly_time (hour, active_ms DESC);
-
-CREATE INDEX IF NOT EXISTS resource_ratings_file_id_idx
-  ON resource_ratings (file_id);
-
--- 6. Site-wide engagement daily rollups (send-on-leave beacon, kept indefinitely)
+-- ----------------------------------------------------------------------------
+-- 5. Site-wide engagement daily & hourly rollups
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS site_daily_stats (
   day TEXT PRIMARY KEY, -- 'YYYY-MM-DD' in IST
   page_views INTEGER NOT NULL DEFAULT 0,
@@ -256,19 +268,6 @@ CREATE TABLE IF NOT EXISTS search_daily_terms (
   PRIMARY KEY (day, term)
 );
 
-CREATE INDEX IF NOT EXISTS page_daily_engagement_day_views_idx
-  ON page_daily_engagement (day, page_views DESC);
-
-CREATE INDEX IF NOT EXISTS page_daily_engagement_day_active_idx
-  ON page_daily_engagement (day, active_ms DESC);
-
-CREATE INDEX IF NOT EXISTS site_daily_dimensions_day_type_views_idx
-  ON site_daily_dimensions (day, dim_type, views DESC);
-
-CREATE INDEX IF NOT EXISTS search_daily_terms_day_searches_idx
-  ON search_daily_terms (day, searches DESC);
-
--- 7. Site-wide hourly engagement rollups (real hourly curves for 24h / sub-day views)
 CREATE TABLE IF NOT EXISTS site_hourly_stats (
   hour TEXT PRIMARY KEY, -- UTC hour ISO 'YYYY-MM-DDTHH:00:00.000Z'
   page_views INTEGER NOT NULL DEFAULT 0,
@@ -281,7 +280,9 @@ CREATE TABLE IF NOT EXISTS site_hourly_stats (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- 8. Student-reported resource issues (separate table from contact messages)
+-- ----------------------------------------------------------------------------
+-- 6. Student-reported resource issues
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS resource_issues (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   file_id TEXT NOT NULL,
@@ -293,25 +294,31 @@ CREATE TABLE IF NOT EXISTS resource_issues (
   reporter_email TEXT,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'reviewing', 'resolved', 'dismissed')),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  user_id TEXT,
+  admin_reply TEXT
 );
 
-CREATE INDEX IF NOT EXISTS resource_issues_status_created_idx
-  ON resource_issues (status, created_at DESC);
+-- Student Flicky-Talkie prompt logs (stores prompt text + file attached signaller only — never files)
+CREATE TABLE IF NOT EXISTS flicky_student_prompts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  prompt TEXT NOT NULL DEFAULT '',
+  has_attachment INTEGER NOT NULL DEFAULT 0 CHECK (has_attachment IN (0, 1)),
+  attachment_signal TEXT,
+  day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
 
-CREATE INDEX IF NOT EXISTS resource_issues_file_id_idx
-  ON resource_issues (file_id);
-
--- 9. Aggregate bookmark analytics (privacy-safe counters — no personal lists stored)
+-- ----------------------------------------------------------------------------
+-- 7. Aggregate bookmark analytics (privacy-safe — no personal lists stored)
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS resource_bookmarks (
   file_id TEXT PRIMARY KEY,
   save_count INTEGER NOT NULL DEFAULT 0,
   unsave_count INTEGER NOT NULL DEFAULT 0,
   last_bookmarked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
-
-CREATE INDEX IF NOT EXISTS resource_bookmarks_save_count_idx
-  ON resource_bookmarks (save_count DESC);
 
 CREATE TABLE IF NOT EXISTS bookmark_daily_stats (
   day TEXT PRIMARY KEY, -- 'YYYY-MM-DD' in IST
@@ -323,7 +330,68 @@ CREATE TABLE IF NOT EXISTS bookmark_daily_stats (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- 10. Schema version guard so the Admin Panel warns when a deployment expects a migration
+-- ----------------------------------------------------------------------------
+-- 8. Lean, high-ROI indexes ONLY (15 total — zero write-amplification waste)
+-- ----------------------------------------------------------------------------
+
+-- Campaign attribution queries (Admin Panel)
+CREATE INDEX IF NOT EXISTS campaign_visits_created_at_idx
+  ON campaign_visits (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS campaign_visits_source_idx
+  ON campaign_visits (source, created_at DESC);
+
+-- Outbound click queries (Admin Panel + Doxxmarks report)
+CREATE INDEX IF NOT EXISTS outbound_clicks_created_at_idx
+  ON outbound_clicks (created_at DESC);
+
+-- Replaces legacy (destination, entry, created_at DESC) — covers
+-- WHERE destination = 'doxxmarks' AND created_at >= ? AND created_at < ?
+CREATE INDEX IF NOT EXISTS outbound_clicks_destination_created_idx
+  ON outbound_clicks (destination, created_at DESC, entry);
+
+-- Comments per file (newest first)
+CREATE INDEX IF NOT EXISTS resource_comments_file_created_idx
+  ON resource_comments (file_id, created_at DESC);
+
+-- Admin review queues
+CREATE INDEX IF NOT EXISTS resource_contributions_status_idx
+  ON resource_contributions (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS resource_issues_status_created_idx
+  ON resource_issues (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS resource_issues_file_id_idx
+  ON resource_issues (file_id);
+
+-- Trending queries: class-level AND subject-level 7-day lookups
+-- Neither index includes view_count, so incrementing view_count on conflict
+-- does NOT rewrite either index.
+CREATE INDEX IF NOT EXISTS resource_daily_views_class_day_idx
+  ON resource_daily_views (class_slug, day);
+
+CREATE INDEX IF NOT EXISTS resource_daily_views_class_subject_day_idx
+  ON resource_daily_views (class_slug, subject, day);
+
+-- Student prompt analytics & per-user Fliky notification lookups (low write volume)
+CREATE INDEX IF NOT EXISTS flicky_student_prompts_created_idx
+  ON flicky_student_prompts (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS flicky_student_prompts_user_created_idx
+  ON flicky_student_prompts (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS resource_contributions_user_id_idx
+  ON resource_contributions (user_id);
+
+CREATE INDEX IF NOT EXISTS contact_messages_user_id_idx
+  ON contact_messages (user_id);
+
+CREATE INDEX IF NOT EXISTS resource_issues_user_id_idx
+  ON resource_issues (user_id);
+
+-- ----------------------------------------------------------------------------
+-- 9. Schema version guard (checked by Admin Panel)
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_version (
   id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   version INTEGER NOT NULL,
@@ -332,8 +400,22 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 
 INSERT INTO schema_version (id, version, notes, applied_at)
-VALUES (1, 3, 'Added resource_bookmarks and bookmark_daily_stats for aggregate bookmark analytics', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+VALUES (
+  1,
+  6,
+  'Added flicky_student_prompts table/indexes for student AI prompt analytics plus user_id and admin reply/note columns on contributions, contact messages, and resource issues for Fliky user notifications',
+  strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+)
 ON CONFLICT (id) DO UPDATE SET
   version = MAX(schema_version.version, excluded.version),
   notes = excluded.notes,
   applied_at = excluded.applied_at;
+
+-- ----------------------------------------------------------------------------
+-- Optional periodic maintenance (run manually every 1–2 months to keep DB small;
+-- hourly tables are only needed for rolling 24h / sub-day admin curves):
+--
+--   DELETE FROM resource_hourly_views WHERE hour < strftime('%Y-%m-%dT%H:00:00.000Z', 'now', '-30 days');
+--   DELETE FROM resource_hourly_time  WHERE hour < strftime('%Y-%m-%dT%H:00:00.000Z', 'now', '-30 days');
+--   DELETE FROM site_hourly_stats     WHERE hour < strftime('%Y-%m-%dT%H:00:00.000Z', 'now', '-30 days');
+-- ----------------------------------------------------------------------------

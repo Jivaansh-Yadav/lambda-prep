@@ -40,7 +40,7 @@ Lambda Prep connects cleanly to external platforms while keeping **all secrets s
 | Service | Configuration / Table | Purpose |
 | :--- | :--- | :--- |
 | **Cloudflare Pages** | `wrangler.toml`, Nitro `cloudflare-pages` preset, `nodejs_compat` | Hosts static assets, `_headers`, `_redirects`, and SSR worker (`dist/_worker.js`) |
-| **Cloudflare D1** | Binding `DB` → `lambda-prep-db` (`schema.sql` v3, 26 tables) | Analytics, counters, comments, ratings, contributions, reports, integration creds, caches |
+| **Cloudflare D1** | Binding `DB` → `lambda-prep-db` (`schema.sql` v6, 27 tables) | Analytics, counters, Flicky prompts, comments, ratings, contributions, replies, reports, integration creds, caches |
 | **Cloudflare Edge GraphQL** | `cloudflare_integration` + `cloudflare_analytics_cache` | Server-side traffic, bandwidth, status, country, and device telemetry merged in Admin Deep Analytics |
 | **Cloudflare Web Analytics (RUM)** | `VITE_CF_BEACON_TOKEN` + `cloudflare_rum_cache` | Real-user pageview and Web Vitals measurements (`static.cloudflareinsights.com` → `cloudflareinsights.com`) |
 | **Cloudflare Edge Cache** | Used inside `download-server.ts` | Caches public byte-range PDF slices at the edge (`x-lambda-cache: hit/miss`) |
@@ -74,10 +74,18 @@ Lambda Prep connects cleanly to external platforms while keeping **all secrets s
 | :--- | :--- | :--- |
 | **File System Access API** | `src/lib/browser-folder-sync.ts` | Persistent directory handle storage in IndexedDB, reading/writing synced PDFs, periodic `<Lambda Prep>/sync/` artifacts (`md5-index`, `local-md5-index`, `sync-log.txt` + dated snapshots), and pruning extra local files |
 | **IndexedDB (`lambda-prep-study-db`)** | `src/lib/study-storage.ts`, `src/lib/browser-folder-sync.ts` | Mirrors `lp_study_lists_v2` bookmarks and persists the admin's local sync folder handle |
-| **Cache Storage API** | `src/lib/offline-pdf-store.ts`, `src/lib/pdf-cache-api.ts` | `offline-pdfs-v1` (explicit full-file saves) and `pdf-chunks-v1` (512 KiB–8 MiB byte ranges), both enforcing a **7-day TTL** |
+| **Cache Storage API** | `src/lib/offline-pdf-store.ts`, `src/lib/pdf-cache-api.ts` | `offline-pdfs-v1` (**30-day TTL** for saved PDFs) and `pdf-chunks-v1` (**7-day TTL** for recently studied full PDFs & 512 KiB–8 MiB byte ranges) |
 | **Persistent Storage / Permissions API** | `src/lib/study-storage.ts` | `navigator.storage.persisted()` and `navigator.permissions.query({ name: 'persistent-storage' })` surfaced live on `/bookmarks` |
 | **Service Worker (`public/sw.js`)** | `src/routes/__root.tsx`, `public/sw.js` | Runtime caching with strict guard refusing to cache HTML fallbacks under `.js`/`.mjs`/`.css` paths |
 | **Canvas + Pointer Events (`getCoalescedEvents`)** | `src/components/lambda-prep/pdf-ink-layer.tsx` | Excalidraw-style taper pen annotations with synchronous `pointerup` flush |
 | **Fullscreen API** | `src/hooks/use-fullscreen.ts` | Distraction-free PDF and image reading |
 | **QR Encoder + Web Share** | `src/lib/qr-code.ts`, `src/lib/qr-art.ts`, `src/components/lambda-prep/share-qr.tsx` | Pure SSR-safe ISO 18004 QR generation and native share sheet |
 | **Client-Side PDF Export (`jspdf`)** | `src/lib/admin-export.ts` | Branded analytics PDFs, Markdown, and CSV exports built completely in the browser |
+
+---
+
+## 6. NVIDIA NIM AI (Flicky-Talkie & Admin Copilot)
+
+- **Code:** `src/lib/ai-chat-server.ts`, `src/lib/ai-context-server.ts`, `src/lib/ai-admin-context-server.ts`, `src/lib/flicky-prompt-log.ts`.
+- **Server-Only Secrets:** `NVIDIA_FLICKY_API_KEY` (student Flicky-Talkie) and `NVIDIA_ADMIN_API_KEY` (admin AI copilot + Overview executive summary). Never exposed to client bundles.
+- **Resilience & Privacy:** Multi-model upstream fallback (`NVIDIA_TEXT_MODELS` / `NVIDIA_VISION_MODELS`), verbatim HTTP panic status surfacing (`429`, `502`, `503`), and privacy-preserving logging into `flicky_student_prompts` (user ID, prompt text, and text attachment signaller only — never file bytes or contents).

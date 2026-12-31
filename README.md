@@ -12,8 +12,8 @@
 <img src="https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white&labelColor=04070f" alt="TypeScript" />
 <img src="https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?style=flat-square&logo=tailwindcss&logoColor=white&labelColor=04070f" alt="Tailwind CSS 4" />
 <img src="https://img.shields.io/badge/Database-Cloudflare%20D1-f6821f?style=flat-square&logo=cloudflare&logoColor=white&labelColor=04070f" alt="Cloudflare D1" />
-<img src="https://img.shields.io/badge/Tests-407%20passing-10b981?style=flat-square&logo=vitest&logoColor=white&labelColor=04070f" alt="407 tests passing" />
-<img src="https://img.shields.io/badge/Schema-v3-8b5cf6?style=flat-square&labelColor=04070f" alt="Schema version 3" />
+<img src="https://img.shields.io/badge/Tests-500%20passing-10b981?style=flat-square&logo=vitest&logoColor=white&labelColor=04070f" alt="500 tests passing" />
+<img src="https://img.shields.io/badge/Schema-v6-8b5cf6?style=flat-square&labelColor=04070f" alt="Schema version 6" />
 <img src="https://img.shields.io/badge/License-Proprietary-64748b?style=flat-square&labelColor=04070f" alt="Proprietary license" />
 
 <br />
@@ -60,28 +60,30 @@ Chapter video lessons live on the companion **Doxxmarks** site; every hand-off l
 
 ### For Students
 
-- **Dedicated Bookmarks Hub (`/bookmarks`)** — Zero-account bookmarks manager accessible from the header icon button (with live count badge) and the **My bookmarks** button in *Continue studying*. Organize files under custom labels, search across everything, edit labels inline with multi-select checkmarks, rename/delete labels, and import/export via URL hash links or JSON backups.
+- **Dedicated Bookmarks & Progress Collections Hub (`/bookmarks`)** — Zero-account bookmarks manager accessible from the header icon button (with live count badge) and **My bookmarks** in *Continue studying*. Organize files under custom labels, track **Progress Collections** (`Will do`, `In progress`, `Done`) synced across resource viewers, inspect inline stats cards on hover, search across everything, rename/delete labels, and import/export via URL hash links or JSON backups.
 - **Persistent Dual-Layer Storage** — Bookmarks mirror between versioned `localStorage` and **IndexedDB** (`lambda-prep-study-db`), automatically re-verify `navigator.storage.persisted()` and `permissions` on load/focus/visibility change, display live `localStorage` / `IndexedDB` health with a manual sync button, and offer one-click persistent-storage requests.
 - **Zero-Backend Share Links** — Share one label (`#study-list=...`) or every label (`#bookmarks=...`) with a built-in **Copy** button. Payloads are URL-safe base64 JSON in the URL hash — nothing touches the server, and recipients merge a copy directly into their own browser.
-- **Streamlined Resource Bookmark Picker** — Clicking the bookmark button inside any resource viewer opens a focused multi-select label checklist with checkmarks and an inline **Add label** input.
-- **Continue Studying Strip** — Enlarged 3-column local strip of recently viewed PDFs (with last page tracking) on Home and Class Hubs.
-- **Exam Timetables & Countdown Planner (`/timetables`)** — Live days-left countdown tied into ICSE 2027 & ISC 2027 exam schedules with quick links to subject resources.
-- **Offline Library (`/offline`) & Resilient PDF Reader** — Redesigned `/offline` library matching site aesthetics with search, live online/offline status, storage usage, 7-day expiry countdowns, and PDF/image playback. Adaptive byte-range PDF.js streaming (`pdf-range-transport.ts`), strict **full-file-only** *Offline Cache* badge, automatic **7-day TTL** for both `offline-pdfs-v1` and `pdf-chunks-v1`, **3 paused retries (3s countdown window)** on HTTP `429`/`503` followed by a heavy-load notice banner + Google Drive preview iframe fallback (with dark-mode invert support), upgraded Excalidraw-style taper pen with fast-stroke flush fix, and randomized study tips / subject puns on the loading screen.
-- **Inline “Report an issue”** — Flag broken links, wrong papers, typos, or missing pages right from the resource viewer with the Drive file ID pre-attached; reports land straight in the Admin **Reports** inbox.
-- **Instant Class Filters, Desktop Hover Popout & Clean Mobile Header** — One-tap class filters (`ICSE 9`, `ICSE 10`, `ISC 11`, `ISC 12`) sit directly before preset category chips on `/resources`. Hovering any resource card for **200ms** on desktop opens a viewport-clamped portal popout with the full title, size, views, comments, and ratings (cached 5 min). On mobile (`<=800px`), the hamburger menu is gone, Contribute compacts to a circular icon badge, and the theme toggle sits cleanly in the top-right corner.
-- **Fast Search & Virtualised Viewing** — Global Fuse.js filename search (`/resources`) with bounded parallel retryable shard loading (`SHARD_CONCURRENCY = 6`), virtualised grids (`@tanstack/react-virtual`), dark-mode PDF invert toggle, fullscreen reader, ratings, views, shares, comments, trending strips, brand-styled QR codes, bilingual UI (`en-US`, `zh-CN`), and clean DevTools diagnostics (`await __lambdaStatus()`).
+- **Flicky-Talkie AI Study Companion (`/flicky-talkie` & Fliky Dock)** — Zero-cooldown ICSE & ISC study mascot grounded in the full live catalogue and complete ICSE/ISC 2027 schedules. Supports multi-file drag-and-drop/paste (images, PDFs, video keyframes, text/code), KaTeX math + Mermaid/SVG/ASCII diagrams, Gemini-style slide-out mobile sidebar drawer, dual `localStorage` + IndexedDB chat history, instant HTTP status diagnostics on upstream hiccups, and optional handwritten doodle mode (auto-simplified on small screens & suppressed in admin/mobile headers).
+- **Fliky Companion, Personal Inbox Notifications & New Year 2027 Popup** — Unified floating **Fliky** button opening a height-locked 3-tab panel (**Exam** countdown + weekly next-paper digest, **Focus** Pomodoro flip timer, **New** crawled files feed **plus personal status notifications** showing contribution review decisions, contact-message replies, and issue report updates), plus the New Year 2027 popup (shown once per user Jan 1–3 IST with Doxxmarks quiz-mode UTM CTA).
+- **2027 Exam Timetables & Handmade Pastel Wall Poster (`/timetables`)** — Official ICSE 2027 & ISC 2027 CISCE schedules with mandatory subject selection until saved, exact dotted `a.m.` / `p.m.` IST time parsing across countdowns and `.ics` exports, theme-aware high-contrast gap-day badges (`≤2d` tight, `3d` caution, `4+d` normal), icon-only hover-expanding action buttons, and a printable handmade pastel A4 poster PDF (`ICSE Boards 2027 - Personalized Timetable.pdf`) featuring Fliky + motivational quote and mixed `Monday Feelings` / `DM Sans` typography.
+- **30-Day Offline Library (`/offline`) & Resilient PDF Reader** — Full PDFs saved offline stay available for **30 days** (`offline-pdfs-v1`), alongside a **Recently studied** section holding full cached PDFs for **7 days** (never partial byte chunks). Dedicated offline banner & toast when disconnected, adaptive byte-range streaming (`pdf-range-transport.ts`), 3×3s paused retries on `429`/`503` + Google Drive preview fallback, Excalidraw-style taper pen, floating scratchpad, PiP mini player, circular gradient status toggles (`Will do`, `In progress`, `Done`) with pop animations, and subtle pop/sweep UI sounds.
+- **Inline “Report an issue” & Personal Replies** — Flag broken links, wrong papers, typos, or missing pages right from the resource viewer with the Drive file ID and personal browser ID attached; status updates and admin notes appear directly inside Fliky's **New** notifications inbox.
+- **Fast Search, 25ms Hover Popouts & Virtualised Viewing** — Global Fuse.js filename search (`/resources`) with instant class chips, Editor's Choice promotion for root Prelim/Sample paper folders, bounded parallel retryable shard loading (`SHARD_CONCURRENCY = 6`), virtualised grids (`@tanstack/react-virtual`), 25ms desktop card hover previews, mouse-trackable card spotlight shine, dark-mode PDF invert toggle, ratings, views, shares, comments, trending strips, brand-styled QR codes, bilingual UI (`en-US`, `zh-CN`), and DevTools diagnostics (`await __lambdaStatus()`).
 
 ### For Admin (`/admin`)
 
-- **Passcode-Gated Workspace** — Verified server-side via `requirePasscode()` and HttpOnly session cookie (`noindex, nofollow`).
+- **Passcode-Gated Workspace** — Verified server-side via `requirePasscode()` and HMAC-signed HttpOnly session cookie (`noindex, nofollow`).
 - **Executive Overview + Reports Card** — Hero trend curve, 5 KPI tiles with **period-over-period deltas**, live **anomaly & alert highlights** (bounce spikes, traffic dips, open reports, D1 write usage, schema drift), most-studied files, audience snapshot, latest commit card, and a dedicated **Reports** card showing recent file reports.
-- **Deep Analytics (`Summary` & `Detailed`)** — Combines Cloudflare Edge GraphQL, Cloudflare Web Analytics (RUM), D1 engagement rollups, campaign attribution, Doxxmarks exits, and **Class × Subject** breakdown charts/tables/matrix.
+- **Admin Flicky AI Copilot & Flicky Prompts Analytics** — Dedicated **Flicky (Admin Mode)** workspace grounded in `README.md`, `AGENTS.md`, full `schema.sql` (v6), all `wiki/` docs, and live analytics (including **Flicky-Talkie Student Prompts** per-user logs showing `user_id`, prompt text, text-only attachment signaller, IST day & UTC timestamp).
+- **Deep Analytics (`Summary` & `Detailed`)** — Combines Cloudflare Edge GraphQL, Cloudflare Web Analytics (RUM), D1 engagement rollups, campaign attribution, Doxxmarks exits, Flicky student prompt usage, and **Class × Subject** breakdown charts/tables/matrix.
 - **Granular Time Ranges** — `24h` (default), `today`, `7d`, `14d`, `30d`, `90d`, `365d`, `all`, plus a **More** submenu with `30m`, `1h`, `6h`, `12h`, and **Custom range…**. Rolling `24h`/sub-day windows read true hourly D1 buckets while `today` stays strictly pinned to `00:00 IST`.
-- **Smart Backoff Engagement Tracker** — Delta flushes + send-on-leave beacon paired with adaptive active checkpoints (`15s → 45s → 60s → 120s`, only while visible and active) for accurate reading time inside Cloudflare D1's free write tier.
+- **Admin Inbox Badges, Review Notes & Direct Student Replies** — Live unread/pending count badges (plus pulsing dot) across **Contributions**, **Messages**, and **Reports**, with optional review notes / direct replies pushed back to the student's Fliky inbox.
+- **D1 Schema v6 & DB-First Cloudflare Integration** — Audited from live 24h D1 insights and extended for student prompt analytics & in-app notifications (**27 tables, 15 lean indexes**): embedded cleanup of 11 legacy/suboptimal indexes in `schema.sql`, `(class_slug, subject, day)` trending index (fixes **1.98M rows read/24h**), `(destination, created_at DESC, entry)` on `outbound_clicks`, 60–120s Worker caches on trending/ratings, extended active-session checkpoint backoff, immutable conflict columns, 5-min integration caches, and DB-first `cloudflare_integration` precedence.
+- **Live Cloudflare D1 Quota & Category Breakdown** — Passcode-gated `getAdminD1Usage` queries Cloudflare GraphQL (`d1AnalyticsAdaptiveGroups` + `d1QueriesAdaptiveGroups`), cached 5 min in Worker memory (**0 extra D1 writes**), displaying dual UTC `rows_written / 100,000` & `rows_read / 5,000,000` gauges, reset countdown, and sortable category attribution in Deep Analytics & Overview alerts.
 - **Complete Client-Side Exports (PDF / Markdown / CSV)** — Branded PDF reports with the Lambda Prep SVG logo, cover KPI summary, dynamic 2-column index with real page numbers, native vector bar charts, every sorting expanded in full, export timestamp, and `Page X of Y` footers.
 - **Command Palette (`Cmd/Ctrl + K`) & Keyboard Shortcuts** — Jump straight to tabs, timeframes, folders, or search; use `/`, `Esc`, and arrow keys inside tables and review queues.
 - **Live Google Drive Sync & Cross-Sync (`/admin → Sync resources`)** — Clean 3-section panel (**1. Cloud Drive**, **2. Local Folder**, **3. Cross-Sync**) with viewport-clamped **hover `i` info popovers**. Fetches the **live** Drive folder tree (zero static catalog), authenticates via **OAuth 2.0 Client/Secret/Refresh Token** through `/api/admin/sync-download` (eliminating `404`s on new uploads and shortcuts), verifies local files using a pure streaming **RFC 1321 MD5** hasher, periodically auto-saves `md5-index.json`, `local-md5-index.json`, and `sync-log.txt` plus timestamped snapshots (`*-YYYY-MM-DD_HH-mm-ss.*`) inside `<Lambda Prep>/sync/` beside `ICSE`/`ISC`, diffs Drive vs Local, and safely prunes extra files.
-- **Pipeline Tracker, Diff Viewer & Schema Guard** — Trigger and monitor GitHub Actions step-by-step by `[Category]`, inspect added/renamed/removed files between runs, and get automatic alerts when D1 lags behind expected schema version (`v3`).
+- **Pipeline Tracker, Diff Viewer & Schema Guard** — Trigger and monitor GitHub Actions step-by-step by `[Category]`, inspect added/renamed/removed files between runs, and get automatic alerts when D1 lags behind expected schema version (`v6`).
 - **Single Clock (IST)** — Every axis tick, tooltip, table cell, and timestamp runs through `src/lib/time-labels.ts` (`Asia/Kolkata`).
 
 ---
@@ -95,11 +97,12 @@ Chapter video lessons live on the companion **Doxxmarks** site; every hand-off l
 | `/classes/$classId/$subjectSlug` | Subject hub — folder grid, trending strip, ratings, deep-linked previews |
 | `/resources` | Global Fuse.js filename search with instant class filters, preset category chips, and mobile filter sheet |
 | `/resources/cisce` · `/resources/community` | Source-scoped browsers sharing one viewer & bookmarking UI |
-| `/bookmarks` | Dedicated bookmarks & labels hub (manage, search, share, copy, backup, import) |
-| `/offline` | Redesigned Offline Library for 7-day cached PDFs & images with search and expiry countdowns |
+| `/bookmarks` | Dedicated bookmarks, labels & Progress Collections hub (manage, search, share, copy, backup, import) |
+| `/offline` | Offline Library for 30-day saved offline PDFs and 7-day recently studied full PDFs with search & expiry countdowns |
 | `/timetables` · `/timetables/$examSlug` | Exam schedules & countdown planners (`icse-2027`, `isc-2027`) |
+| `/flicky-talkie` | Dedicated Flicky-Talkie AI study tutor workspace (multi-file attachments, LaTeX, Mermaid/SVG diagrams) |
 | `/contribute` | Student submission form (Drive link or direct upload) |
-| `/admin` | Passcode-gated dashboard (`overview`, `analytics`, `stats`, `manage` + live Sync/Cross-Sync, `contributions`, `messages`, `issues`/Reports) |
+| `/admin` | Passcode-gated dashboard (`overview`, `analytics`, `ai-chat`, `stats`, `manage` + live Sync/Cross-Sync, `contributions`, `messages`, `issues`/Reports) |
 | `/sitemap.xml` | Dynamic XML sitemap built from `SITE_URL` |
 | `/drive` · `/github` | `302` short redirects handled at both edge (`_redirects`) and SSR |
 
@@ -133,7 +136,7 @@ Fail-fast by design, protected by a `concurrency` group (`update-resource-datase
 | **Styling & UI** | Tailwind CSS 4 · Radix UI primitives · Lucide icons · Recharts |
 | **Search & Lists** | Fuse.js · `@tanstack/react-virtual` · `cmdk` |
 | **Exports & Media** | `jspdf` + `jspdf-autotable` · `@videojs/react` (HLS) · bundled QR encoder |
-| **Quality** | Vitest (67 suites, 407 tests) · ESLint · Prettier |
+| **Quality** | Vitest (81 suites, 500 tests) · ESLint · Prettier |
 
 ---
 
@@ -144,7 +147,7 @@ Full backtracking history (what was removed, why, and which files changed) lives
 | Area | Legacy behavior removed | Why | Current solution |
 | :--- | :--- | :--- | :--- |
 | **Offline Cache badge** | Shown on partial `512 KiB` chunk cache hits | Misled users into thinking the full PDF was saved offline | Shown **only** for full-file offline storage (`offline-pdfs-v1` or `progressiveDone === true`) |
-| **Offline / chunk TTL** | Cached forever with no age expiry | Stale files piled up without refreshing | **7-day TTL** enforced in both `offline-pdfs-v1` and `pdf-chunks-v1` |
+| **Offline / chunk TTL** | Cached forever (or uniform 7-day expiry) | Stale chunks piled up while explicit offline saves needed longer survival | **30-day TTL** for explicitly saved PDFs (`offline-pdfs-v1`) and **7-day TTL** for recently studied full PDFs (`pdf-chunks-v1`) |
 | **HTTP 429 / 503 errors** | Immediate duplicate retry + dead-end error screen | Doubled Drive quota bursts & blocked reading | **1 request per attempt**, **3×3s paused retries** with live countdown, then heavy-load banner + Google Drive preview iframe |
 | **Fallback banner overlap** | `.content-sandbox-frame iframe` covered notice bar | Global `position: absolute; inset: 0;` rule overlapped the banner | Reused `.pdf-fallback-wrap` + `.pdf-reader-viewport.is-fallback` for a pinned banner above a flush iframe |
 | **Ink layer fast strokes** | Pending rAF could miss fast pen/taper flicks | Strokes vanished until the next stroke triggered repaint | `pendingStrokesRef`, cancelled stale rAF, `getCoalescedEvents()`, synchronous `pointerup` flush, stronger taper width contrast |
@@ -156,6 +159,10 @@ Full backtracking history (what was removed, why, and which files changed) lives
 | **Card hover popout** | Triggered on the embedded PDF viewer area | Distracted while reading instead of previewing cards in lists | 200ms portal popout exclusively on `[data-pdf-preview-id]` cards across search, lists, Continue studying, Bookmarks & Offline |
 | **Search & Mobile Header** | Class filter buried in drawer; mobile hamburger + wide Contribute button | Slow class scoping and crowded mobile bar | Instant class chips before presets; removed mobile hamburger, circular Contribute icon, top-right theme toggle |
 | **DevTools console** | Raw stack warnings & silent background tasks | Looked noisy while hiding cache/SW health | Styled, deduplicated `λ <scope>` milestones + `await __lambdaStatus()` helper |
+| **SW asset mismatch** | Stale-while-revalidate `v1` served old CSS/JS with new SSR HTML | Broke responsive header hiding, overlays, and streak styling after deploys | Bumped caches to `v2` and switched app `.css`/`.js`/`.mjs` to **NetworkFirst** |
+| **D1 write/read quota** | 9 redundant secondary indexes, inverted `(day, class_slug)` trending index, no bot/tab view dedupe, idle PDF timers | Hit 99% daily `rows_written` cap and 1.2M `rows_read` on 530 trending queries | **Schema v4** (`scripts/d1-optimize.sql`), `(class_slug, day)` index, no `DO UPDATE` metadata churn, bot guard, `sessionStorage` view dedupe, 2m idle timer pause, lightweight time-only flushes, live CF GraphQL D1 Usage panel |
+| **Onboarding Tour & Footer** | Heavy nested boxes, verbose meta text, text Next button; static footer border | Felt cluttered/text-heavy for new students | Frosted glass blur (`blur(10px)` backdrop, `blur(22px)` card), concise student copy, circular arrow-only Next button, and elastic pull/cover gesture on `/` footer |
+| **Admin Passcode (Android)** | Plain password reveal during typing on mobile keyboards | Exposed typed passcode characters on Android | `-webkit-text-security: disc` Android-safe masking class `.lp-passcode-masked` |
 
 ---
 
@@ -163,20 +170,20 @@ Full backtracking history (what was removed, why, and which files changed) lives
 
 ```text
 lambda-prep/
-├── schema.sql                       # Complete Cloudflare D1 DDL (schema v3, 26 tables)
+├── AGENTS.md                        # Engineering guide, D1 guardrails & verification commands
+├── schema.sql                       # Complete Cloudflare D1 DDL (schema v6, 27 tables, 15 lean indexes)
 ├── wrangler.toml                    # Cloudflare Pages + D1 binding (lambda-prep-db)
 ├── src/
 │   ├── server.ts                    # SSR entry, short links, CSP & security headers
-│   ├── routes/                      # index · bookmarks · offline · classes.* · resources.*
+│   ├── routes/                      # index · bookmarks · offline · flicky-talkie · classes.* · resources.*
 │   │                                # timetables.* · contribute · admin · sitemap[.]xml
-│   ├── components/lambda-prep/      # Shell, PDF reader & ink layer, hover popout, label picker, report modal
-│   │   └── admin-analytics/         # Overview, Deep Analytics, Class×Subject, Command Palette, 3-section Sync panel
-│   ├── lib/                         # db (D1) · md5-hash · cross-sync · browser-folder-sync · resource-sync
-│   │                                # admin-sync-download-server · drive-integration-server · study-storage
-│   │                                # offline-pdf-store · pdf-cache-api · pdf-range-transport · pdf-hover-preview
+│   ├── components/lambda-prep/      # Shell, PDF reader & ink layer, Flicky-Talkie, Fliky dock, hover popout, picker, modals
+│   │   └── admin-analytics/         # Overview, Deep Analytics, Flicky Prompts, Admin AI Copilot, 3-section Sync panel
+│   ├── lib/                         # db (D1) · schema-compat-server · ai-chat-server · ai-context-server · ai-admin-context-server
+│   │                                # student-notifications-server · flicky-prompt-log · md5-hash · cross-sync · offline-pdf-store
 │   │                                # dev-console · admin-engagement-server · admin-export · time-labels (IST)
 │   └── data/                        # Generated JSON catalogues, manifests & resource-counts.json
-├── scripts/                         # Drive crawler, transforms, shard splitter, count generator
+├── scripts/                         # Drive crawler, transforms, shard splitter, d1-migrate-v6.mjs, d1-optimize.sql
 ├── public/                          # sw.js · _headers · _redirects · robots.txt · OG assets
 ├── wiki/                            # Versioned source of the GitHub wiki
 └── .github/workflows/               # update-resources.yml
@@ -191,16 +198,20 @@ git clone https://github.com/Jivaansh-Yadav/lambda-prep.git
 cd lambda-prep
 npm install            # or: bun install
 npm run dev            # Vite dev server on http://localhost:3000
-npm run test           # Vitest (67 test files, 407 tests)
+npm run test           # Vitest (81 test files, 500 tests)
 npm run lint           # ESLint correctness check
 npm run format         # Prettier formatting (opt-in)
 ```
 
 ### Database & Environment Setup
 
-Apply the full D1 schema (safe to re-run — uses `IF NOT EXISTS` and `ON CONFLICT`):
+Upgrade an existing D1 database safely to **Schema v6** (runs `PRAGMA table_info` + `ALTER TABLE` + `schema.sql` + version verification) or apply `schema.sql` to a fresh database:
 
 ```bash
+# Upgrade existing database safely:
+node scripts/d1-migrate-v6.mjs --remote
+
+# Or bootstrap a fresh database directly:
 npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
 ```
 
@@ -208,6 +219,9 @@ npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
 | :--- | :--- | :--- |
 | `DB` (binding) | `wrangler.toml` / Pages | Cloudflare D1 binding (`lambda-prep-db`) |
 | `ADMIN_PASSCODE` | Pages secret | Gates `/admin` and all admin server functions |
+| `ADMIN_SESSION_SECRET` | Pages secret (optional) | HMAC signing key for admin session cookies (falls back to `ADMIN_PASSCODE`) |
+| `NVIDIA_FLICKY_API_KEY` | Pages secret (optional) | Server-side NVIDIA NIM key powering student **Flicky-Talkie** chat |
+| `NVIDIA_ADMIN_API_KEY` | Pages secret (optional) | Server-side NVIDIA NIM key powering **Admin Flicky** AI copilot & summaries |
 | `VITE_CF_BEACON_TOKEN` | Build env (optional) | Overrides Web Analytics tag (`off` disables in forks) |
 | `CLOUDFLARE_ACCOUNT_ID` | GitHub Actions secret | Used by pipeline to read `drive_integration` from D1 |
 | `CLOUDFLARE_D1_API_TOKEN` | GitHub Actions secret | Scoped D1 read token for `fetch-credentials.mjs` |
@@ -242,12 +256,14 @@ The complete book of the site lives in the **[GitHub Wiki](https://github.com/Ji
 | **Start Here** | [Home](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Home) | Master table of contents and how every subsystem fits together |
 | **Start Here** | [Architecture](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Architecture) | SSR entry, request path, routes (including `/offline`), security headers, CSP, docked footer |
 | **Backend** | [Backend Handbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Backend) | `src/server.ts`, all 5 raw HTTP APIs, server function modules, dual Drive auth, hardening |
-| **Backend** | [Database](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Database) | Cloudflare D1 schema v3 (all 26 tables), rollups, migrations, degraded mode |
-| **Backend** | [Admin & Analytics](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Admin-and-Analytics) | Overview, Reports inbox, Deep Analytics, Class × Subject matrix, PDF exports, workflow tracker |
+| **Backend** | [Database](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Database) | Cloudflare D1 schema v6 (all 27 tables, 15 lean indexes), rollups, migrations, degraded mode |
+| **Backend** | [D1 Optimization Report](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/D1-Optimization-Report) | Live 24h D1 insights audit, root causes, index cleanup, Worker caches, projected savings |
+| **Backend** | [Admin & Analytics](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Admin-and-Analytics) | Overview, unread inbox badges, Deep Analytics, Class × Subject matrix, PDF exports, workflow tracker |
 | **Backend** | [Deployment](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Deployment) | Cloudflare Pages preset, D1 bindings, env vars, wrangler |
-| **Frontend** | [Frontend Handbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Frontend) | Routes, mobile header cleanup, instant class filters, 200ms hover popout, `/offline` redesign, DevTools console |
+| **Frontend** | [Frontend Handbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Frontend) | Routes, mobile header cleanup, instant class filters, spotlight shine, hover popout, `/offline` redesign, DevTools console |
+| **Frontend** | [Timetables & Fliky](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Timetables-and-Fliky) | ICSE/ISC 2027 timetables, exact CISCE time parsing, gap-day contrast, pastel PDF poster, Fliky locked panel, NY 2027 popup |
 | **Frontend** | [Resource Search](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Resource-Search) | `/resources` Fuse.js search syntax, facets, parallel shard loading, and mobile filter sheet |
-| **Frontend** | [PDF Viewer & Offline Cache](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/PDF-Viewer-and-Offline-Cache) | Byte-range streaming, full-file Offline Cache badge, 7-day TTL, 429 retries + Drive fallback, ink layer |
+| **Frontend** | [PDF Viewer & Offline Cache](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/PDF-Viewer-and-Offline-Cache) | Byte-range streaming, full-file Offline Cache badge, 30-day offline / 7-day recent TTL, 429 retries + Drive fallback, ink layer |
 | **Frontend** | [Bookmarks & Student QoL](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Bookmarks-and-Student-QoL) | `/bookmarks`, IndexedDB mirror, share links, Report an issue, Timetables |
 | **Frontend** | [SEO & Short Links](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/SEO-and-Short-Links) | Canonical URL, sitemap route, OG assets, `/drive` & `/github` |
 | **Integrations** | [Integrations Handbook](https://github.com/Jivaansh-Yadav/lambda-prep/wiki/Integrations) | Google Drive dual auth, Cloudflare (Pages/D1/GraphQL/RUM), GitHub Actions, Doxxmarks, Web APIs |

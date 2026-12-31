@@ -1,46 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import {
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
-  ChevronUp,
-  Contrast,
-  Copy,
-  Download,
-  Eraser,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  Feather,
-  FileText,
-  Hand,
-  Highlighter,
-  Info,
-  Maximize,
-  Minimize,
-  MousePointer2,
-  PanelLeft,
-  PenTool,
-  Redo2,
-  RotateCcw,
-  RotateCw,
-  Search,
-  Trash2,
-  Type,
-  Undo2,
-  X,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { PdfPage } from "@/components/lambda-prep/pdf-page";
 import { PdfThumbnailSidebar } from "@/components/lambda-prep/pdf-thumbnail-sidebar";
-import { InkColorPicker, InkFontSelect } from "@/components/lambda-prep/ink-tool-controls";
+import { FloatingScratchpad } from "@/components/lambda-prep/scratchpad-floating";
+import { PdfPipOverlay } from "@/components/lambda-prep/pdf-pip-overlay";
+import {
+  PdfInkToolbar,
+  PdfReaderToolbar,
+  PdfSearchBar,
+} from "@/components/lambda-prep/pdf-reader-toolbars";
+import {
+  PdfDocPropsModal,
+  PdfErrorView,
+  PdfFallbackView,
+  PdfLoadingOverlay,
+} from "@/components/lambda-prep/pdf-reader-overlays";
 import { usePinchZoom } from "@/hooks/use-pinch-zoom";
 import { buildResourceDownloadUrl } from "@/lib/download-url";
+import { formatFileSize } from "@/lib/format";
 import {
   extractPageSearchHighlights,
   type PdfRawTextItem,
@@ -49,9 +27,7 @@ import {
 import {
   INK_COLORS,
   INK_WIDTH_PRESETS,
-  PDF_ZOOM_LEVELS,
   clampPageNumber,
-  formatZoomPercent,
   type InkDocumentMap,
   type InkFontId,
   type InkStroke,
@@ -80,12 +56,15 @@ import {
   savePdfLayoutPrefs,
   savePdfSession,
   type PdfLayoutPrefs,
-  type PdfScrollMode,
-  type PdfSpreadMode,
 } from "@/lib/pdf-session";
 import { schedulePdfCacheHousekeeping } from "@/lib/pdf-cache-api";
-import { isPdfSavedOffline, readOfflinePdfBytes, removeOfflinePdf } from "@/lib/offline-pdf-store";
-import { formatDate, formatFileSize } from "@/lib/format";
+import {
+  readOfflinePdfBytes,
+  readRecentlyStudiedFullPdfBytes,
+  recordRecentlyStudiedFullPdf,
+  removeOfflinePdf,
+} from "@/lib/offline-pdf-store";
+import { playSweepSound } from "@/lib/ui-sounds";
 import {
   DEFAULT_PDF_CHUNK_SIZE,
   PdfRangeHttpError,
@@ -99,9 +78,8 @@ import {
   type PdfCacheSource,
 } from "@/lib/pdf-range-transport";
 import { pickRandomStudyTip, type PdfStudyTip } from "@/lib/pdf-study-tips";
-import { doxxmarksUrl } from "@/lib/doxxmarks";
-import { recordDoxxmarksClick } from "@/lib/outbound-tracking";
 import { logDevEvent } from "@/lib/dev-console";
+import { recordAnnotationsSaved, recordPdfStudySeconds } from "@/lib/study-companion";
 
 interface PdfReaderProps {
   fileId: string;
@@ -296,7 +274,7 @@ export function PdfReader({
   const [inkTool, setInkTool] = useState<InkTool>("pen");
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]?.value ?? "#2563eb");
   const [inkStyle, setInkStyle] = useState<InkStrokeStyle>("relative");
-  const [textFont, setTextFont] = useState<InkFontId>("sans");
+  const [textFont] = useState<InkFontId>("monday");
   const [widthPresetId, setWidthPresetId] = useState<"fine" | "medium" | "thick">("medium");
   const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
   const [undoStack, setUndoStack] = useState<InkHistoryEntry[]>([]);
@@ -376,9 +354,27 @@ export function PdfReader({
   const totalStrokeCount = useMemo(() => countInkStrokes(inkDoc), [inkDoc]);
   const currentPageStrokeCount = (inkDoc[currentPage] ?? []).length;
 
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [pipOpen, setPipOpen] = useState(false);
+  const scratchpadCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevStrokeCountRef = useRef(0);
+
   useEffect(() => {
     onInkDocChange?.(inkDoc, totalStrokeCount);
+    if (totalStrokeCount > prevStrokeCountRef.current) {
+      recordAnnotationsSaved(totalStrokeCount - prevStrokeCountRef.current);
+    }
+    prevStrokeCountRef.current = totalStrokeCount;
   }, [inkDoc, onInkDocChange, totalStrokeCount]);
+
+  // Track active open PDF reading seconds (only while tab is visible) for the 10m daily streak goal.
+  useEffect(() => {
+    if (status !== "ready" && status !== "fallback") return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) recordPdfStudySeconds(15);
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [status, fileId]);
 
   const chromePinned =
     !isFullscreen ||
@@ -601,7 +597,11 @@ export function PdfReader({
           import("pdfjs-dist"),
           offlineBytes
             ? Promise.resolve(offlineBytes)
-            : readOfflinePdfBytes(fileId, fileSizeBytes),
+            : (async () => {
+                const saved = await readOfflinePdfBytes(fileId, fileSizeBytes);
+                if (saved && saved.byteLength > 0) return saved;
+                return readRecentlyStudiedFullPdfBytes(fileId);
+              })(),
         ]);
         if (cancelled) return;
 
@@ -718,6 +718,16 @@ export function PdfReader({
                 md5Checksum,
                 knownTotalBytes: fileSizeBytes,
                 signal: abortController.signal,
+                onFullFileComplete: (fullBytes) => {
+                  void recordRecentlyStudiedFullPdf({
+                    fileId,
+                    name: title,
+                    bytes: fullBytes,
+                    expectedTotalBytes: fileSizeBytes,
+                    md5Checksum,
+                    href: typeof window !== "undefined" ? window.location.href : undefined,
+                  });
+                },
                 onProgress: (snap) => {
                   if (cancelled) return;
                   onCacheSourceChange?.(snap.cacheSource, snap.edgeColo);
@@ -1229,11 +1239,13 @@ export function PdfReader({
   const handleClearCurrentPage = useCallback(() => {
     const existing = inkDoc[currentPage] ?? [];
     if (existing.length === 0) return;
+    playSweepSound();
     commitPageStrokes(currentPage, []);
   }, [commitPageStrokes, currentPage, inkDoc]);
 
   const handleDeleteAllAnnotations = useCallback(() => {
     if (totalStrokeCount === 0) return;
+    playSweepSound();
     const beforeDoc = { ...inkDoc };
     setInkDoc({});
     setConfirmClearAll(false);
@@ -1607,6 +1619,7 @@ export function PdfReader({
       inkColor={inkColor}
       penWidth={widthPreset.penWidth}
       highlighterWidth={widthPreset.highlighterWidth}
+      eraserRadius={widthPreset.eraserRadius}
       inkStyle={inkStyle}
       textFont={textFont}
       strokes={annotationsVisible ? (inkDoc[pageNum] ?? EMPTY_STROKES) : EMPTY_STROKES}
@@ -1652,661 +1665,129 @@ export function PdfReader({
         ref={chromeRef}
         className={`pdf-chrome-wrap${toolbarHidden && !chromePinned ? " is-hidden" : ""}`}
       >
-        <div className="pdf-reader-toolbar pdf-fx-toolbar" data-tour="watch-toolbar">
-          {/* Left: Sidebar toggle (desktop + fullscreen only), Page switcher, Zoom controls */}
-          <div className="pdf-toolbar-left">
-            <div className="pdf-toolbar-group pdf-toolbar-nav" aria-label="Page navigation">
-              {sidebarAllowed && (
-                <button
-                  type="button"
-                  className={`pdf-tb-btn pdf-sidebar-btn${sidebarOpen ? " is-active" : ""}`}
-                  onClick={() => setSidebarOpen((open) => !open)}
-                  disabled={status !== "ready"}
-                  aria-pressed={sidebarOpen}
-                  aria-label={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
-                  title={sidebarOpen ? "Hide page thumbnails" : "Show page thumbnails"}
-                  data-testid="pdf-sidebar-toggle"
-                >
-                  <PanelLeft size={15} />
-                </button>
-              )}
-              {sidebarAllowed && <span className="pdf-toolbar-sep" aria-hidden="true" />}
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={() => jumpToPage(currentPage - 1)}
-                disabled={status !== "ready" || currentPage <= 1 || isPageTurning}
-                aria-label="Previous page"
-                title="Previous page"
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <form className="pdf-page-jump" onSubmit={handlePageSubmit}>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  className="pdf-page-input"
-                  value={pageInput}
-                  disabled={status !== "ready" || numPages === 0 || isPageTurning}
-                  onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
-                  onBlur={handlePageSubmit}
-                  aria-label="Current page"
-                />
-                <span className="pdf-page-total">of {numPages || "–"}</span>
-              </form>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={() => jumpToPage(currentPage + 1)}
-                disabled={status !== "ready" || currentPage >= numPages || isPageTurning}
-                aria-label="Next page"
-                title="Next page"
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
+        <PdfReaderToolbar
+          sidebarAllowed={sidebarAllowed}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((open) => !open)}
+          isReady={status === "ready"}
+          currentPage={currentPage}
+          numPages={numPages}
+          pageInput={pageInput}
+          onPageInputChange={setPageInput}
+          onPageSubmit={handlePageSubmit}
+          isPageTurning={isPageTurning}
+          onJumpToPage={jumpToPage}
+          zoomMenuRef={zoomMenuRef}
+          zoom={zoom}
+          scalePreset={scalePreset}
+          zoomMenuOpen={zoomMenuOpen}
+          onToggleZoomMenu={() => {
+            setZoomMenuOpen((o) => !o);
+            setSecondaryMenuOpen(false);
+          }}
+          onZoomOut={() => {
+            setScalePreset("custom");
+            zoomOut();
+          }}
+          onZoomIn={() => {
+            setScalePreset("custom");
+            zoomIn();
+          }}
+          onApplyScalePreset={applyScalePreset}
+          onZoomToLevel={(level) => {
+            setScalePreset("custom");
+            zoomTo(level, false, true);
+            setZoomMenuOpen(false);
+          }}
+          onSliderZoom={(level) => {
+            setScalePreset("custom");
+            zoomTo(level, false, false);
+          }}
+          searchOpen={searchOpen}
+          onToggleSearch={() => {
+            setSearchOpen((open) => {
+              const next = !open;
+              if (next) window.setTimeout(() => searchInputRef.current?.focus(), 20);
+              return next;
+            });
+          }}
+          drawActive={drawActive}
+          onToggleDraw={() => {
+            setDrawActive((on) => !on);
+            setConfirmClearAll(false);
+          }}
+          scratchpadOpen={scratchpadOpen}
+          onToggleScratchpad={() => setScratchpadOpen((o) => !o)}
+          pipOpen={pipOpen}
+          onTogglePip={() => setPipOpen((o) => !o)}
+          inverted={inverted}
+          onToggleInverted={onToggleInverted}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={onToggleFullscreen}
+          labels={labels}
+          secondaryMenuRef={secondaryMenuRef}
+          secondaryMenuOpen={secondaryMenuOpen}
+          onToggleSecondaryMenu={() => {
+            setSecondaryMenuOpen((o) => !o);
+            setZoomMenuOpen(false);
+          }}
+          onCloseSecondaryMenu={() => setSecondaryMenuOpen(false)}
+          onRotate={handleRotate}
+          cursorMode={cursorMode}
+          onSelectCursorMode={(mode) => {
+            setCursorMode(mode);
+            if (mode === "hand") setDrawActive(false);
+          }}
+          layoutPrefs={layoutPrefs}
+          onUpdateLayoutPrefs={updateLayoutPrefs}
+          onOpenDocProps={() => setDocPropsOpen(true)}
+        />
 
-            <span className="pdf-toolbar-sep pdf-toolbar-sep-mid" aria-hidden="true" />
-
-            {/* Zoom group immediately to the right of page switcher: [ - ] [ Auto ▾ ] [ + ] */}
-            <div className="pdf-toolbar-group pdf-toolbar-zoom" ref={zoomMenuRef} aria-label="Zoom controls">
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={() => {
-                  setScalePreset("custom");
-                  zoomOut();
-                }}
-                disabled={status !== "ready" || zoom <= PDF_ZOOM_LEVELS[0]}
-                aria-label="Zoom out"
-                title="Zoom out (Ctrl + -)"
-              >
-                <ZoomOut size={15} />
-              </button>
-              <button
-                type="button"
-                className={`pdf-zoom-trigger pdf-fx-scale-select${zoomMenuOpen ? " is-active" : ""}`}
-                onClick={() => {
-                  setZoomMenuOpen((o) => !o);
-                  setSecondaryMenuOpen(false);
-                }}
-                disabled={status !== "ready"}
-                aria-expanded={zoomMenuOpen}
-                aria-haspopup="menu"
-                aria-label="Zoom level"
-                title="Choose zoom level"
-              >
-                <span>
-                  {scalePreset === "auto" && Math.abs(zoom - 1) < 0.02
-                    ? "Auto"
-                    : formatZoomPercent(zoom)}
-                </span>
-                <ChevronDown size={13} />
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={() => {
-                  setScalePreset("custom");
-                  zoomIn();
-                }}
-                disabled={status !== "ready" || zoom >= PDF_ZOOM_LEVELS[PDF_ZOOM_LEVELS.length - 1]!}
-                aria-label="Zoom in"
-                title="Zoom in (Ctrl + +)"
-              >
-                <ZoomIn size={15} />
-              </button>
-
-              {zoomMenuOpen && (
-                <div className="pdf-zoom-popover pdf-fx-popover" role="menu" aria-label="Zoom presets">
-                  <div className="pdf-fx-preset-list">
-                    {(
-                      [
-                        { id: "auto", label: "Automatic Zoom" },
-                        { id: "page-actual", label: "Actual Size" },
-                        { id: "page-fit", label: "Page Fit" },
-                        { id: "page-width", label: "Page Width" },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="menuitem"
-                        className={`pdf-fx-menu-row${scalePreset === item.id ? " is-selected" : ""}`}
-                        onClick={() => applyScalePreset(item.id)}
-                      >
-                        <span>{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="pdf-fx-menu-divider" role="separator" />
-                  <div className="pdf-zoom-slider-row">
-                    <input
-                      type="range"
-                      min={50}
-                      max={400}
-                      step={5}
-                      value={Math.round(zoom * 100)}
-                      onChange={(e) => {
-                        setScalePreset("custom");
-                        zoomTo(Number(e.target.value) / 100, false, false);
-                      }}
-                      aria-label="Fine zoom slider"
-                      className="pdf-zoom-slider"
-                      style={
-                        {
-                          "--slider-pct": `${Math.min(100, Math.max(0, ((Math.round(zoom * 100) - 50) / 350) * 100))}%`,
-                        } as React.CSSProperties
-                      }
-                    />
-                    <span className="pdf-zoom-slider-val">{formatZoomPercent(zoom)}</span>
-                  </div>
-                  <div className="pdf-zoom-preset-grid">
-                    {PDF_ZOOM_LEVELS.map((level) => {
-                      const selected = scalePreset === "custom" && Math.abs(zoom - level) < 0.01;
-                      return (
-                        <button
-                          key={level}
-                          type="button"
-                          role="menuitem"
-                          className={`pdf-zoom-preset${selected ? " is-selected" : ""}`}
-                          onClick={() => {
-                            setScalePreset("custom");
-                            zoomTo(level, false, true);
-                            setZoomMenuOpen(false);
-                          }}
-                        >
-                          {formatZoomPercent(level)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right: Essential controls + collapsed secondary tools menu (>>) */}
-          <div className="pdf-toolbar-group pdf-toolbar-actions">
-            <button
-              type="button"
-              className={`pdf-tb-btn${searchOpen ? " is-active" : ""}`}
-              onClick={() => {
-                setSearchOpen((open) => {
-                  const next = !open;
-                  if (next) window.setTimeout(() => searchInputRef.current?.focus(), 20);
-                  return next;
-                });
-              }}
-              disabled={status !== "ready"}
-              aria-pressed={searchOpen}
-              aria-label="Search text in PDF"
-              title="Find in document (Ctrl+F)"
-            >
-              <Search size={15} />
-            </button>
-
-            <button
-              type="button"
-              className={`pdf-tb-btn${drawActive ? " is-active" : ""}`}
-              onClick={() => {
-                setDrawActive((on) => !on);
-                setConfirmClearAll(false);
-              }}
-              disabled={status !== "ready"}
-              aria-pressed={drawActive}
-              aria-label={drawActive ? "Close drawing tools" : "Draw on PDF"}
-              title={drawActive ? "Close drawing tools" : "Draw & highlight"}
-            >
-              <PenTool size={15} />
-            </button>
-
-            <button
-              type="button"
-              className={`pdf-tb-btn${inverted ? " is-active" : ""}`}
-              onClick={onToggleInverted}
-              aria-pressed={inverted}
-              aria-label={inverted ? labels.darkModeOff : labels.darkModeOn}
-              title={inverted ? labels.darkModeOff : labels.darkModeOn}
-            >
-              <Contrast size={15} />
-            </button>
-
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={onToggleFullscreen}
-              aria-label={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
-              title={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
-            >
-              {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
-            </button>
-
-            {/* Collapsed Firefox PDF.js Secondary Tools Menu (>>) */}
-            <div className="pdf-menu-anchor" ref={secondaryMenuRef}>
-              <button
-                type="button"
-                className={`pdf-tb-btn${secondaryMenuOpen ? " is-active" : ""}`}
-                onClick={() => {
-                  setSecondaryMenuOpen((o) => !o);
-                  setZoomMenuOpen(false);
-                }}
-                disabled={status !== "ready"}
-                aria-expanded={secondaryMenuOpen}
-                aria-haspopup="menu"
-                aria-label="More tools"
-                title="Tools"
-                data-testid="pdf-secondary-tools-btn"
-              >
-                <ChevronsRight size={16} />
-              </button>
-
-              {secondaryMenuOpen && (
-                <div
-                  className="pdf-layout-popover pdf-fx-secondary-popover"
-                  role="menu"
-                  aria-label="More PDF tools"
-                  data-testid="pdf-secondary-tools-menu"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="pdf-fx-menu-row"
-                    disabled={currentPage <= 1}
-                    onClick={() => {
-                      jumpToPage(1);
-                      setSecondaryMenuOpen(false);
-                    }}
-                  >
-                    <ChevronsLeft size={14} />
-                    <span>Go to First Page</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="pdf-fx-menu-row"
-                    disabled={currentPage >= numPages}
-                    onClick={() => {
-                      jumpToPage(numPages);
-                      setSecondaryMenuOpen(false);
-                    }}
-                  >
-                    <ChevronsRight size={14} />
-                    <span>Go to Last Page</span>
-                  </button>
-
-                  <div className="pdf-fx-menu-divider" role="separator" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="pdf-fx-menu-row"
-                    onClick={() => handleRotate(90)}
-                  >
-                    <RotateCw size={14} />
-                    <span>Rotate Clockwise</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="pdf-fx-menu-row"
-                    onClick={() => handleRotate(-90)}
-                  >
-                    <RotateCcw size={14} />
-                    <span>Rotate Counterclockwise</span>
-                  </button>
-
-                  <div className="pdf-fx-menu-divider" role="separator" />
-
-                  <div className="pdf-popover-section">
-                    <span className="pdf-popover-label">Cursor tool</span>
-                    <div className="pdf-segmented pdf-segmented-2">
-                      <button
-                        type="button"
-                        className={cursorMode === "select" ? "is-selected" : undefined}
-                        onClick={() => {
-                          setCursorMode("select");
-                          setSecondaryMenuOpen(false);
-                        }}
-                      >
-                        <MousePointer2 size={12} /> Select
-                      </button>
-                      <button
-                        type="button"
-                        className={cursorMode === "hand" ? "is-selected" : undefined}
-                        onClick={() => {
-                          setCursorMode("hand");
-                          setDrawActive(false);
-                          setSecondaryMenuOpen(false);
-                        }}
-                      >
-                        <Hand size={12} /> Hand
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="pdf-popover-section">
-                    <span className="pdf-popover-label">Scrolling</span>
-                    <div className="pdf-segmented">
-                      {(
-                        [
-                          { id: "vertical", label: "Vertical" },
-                          { id: "horizontal", label: "Horizontal" },
-                          { id: "wrapped", label: "Wrapped" },
-                        ] as { id: PdfScrollMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={layoutPrefs.scrollMode === opt.id ? "is-selected" : undefined}
-                          onClick={() => updateLayoutPrefs({ scrollMode: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="pdf-popover-section">
-                    <span className="pdf-popover-label">Page spreads</span>
-                    <div className="pdf-segmented">
-                      {(
-                        [
-                          { id: "single", label: "Single" },
-                          { id: "odd", label: "Odd" },
-                          { id: "even", label: "Even" },
-                        ] as { id: PdfSpreadMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={layoutPrefs.scrollMode !== "vertical"}
-                          className={layoutPrefs.spreadMode === opt.id ? "is-selected" : undefined}
-                          onClick={() => updateLayoutPrefs({ spreadMode: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="pdf-fx-menu-divider" role="separator" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="pdf-fx-menu-row"
-                    onClick={() => {
-                      setSecondaryMenuOpen(false);
-                      setDocPropsOpen(true);
-                    }}
-                  >
-                    <Info size={14} />
-                    <span>Document Properties…</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* In-PDF text search bar */}
         {searchOpen && status === "ready" && (
-          <div className="pdf-search-bar" role="search" aria-label="Search PDF text">
-            <Search size={14} className="pdf-search-icon" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              className="pdf-search-input"
-              placeholder="Search text in this PDF…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  stepSearchMatch(e.shiftKey ? -1 : 1);
-                } else if (e.key === "Escape") {
-                  setSearchOpen(false);
-                }
-              }}
-              aria-label="Search query"
-            />
-            <span className="pdf-search-status" aria-live="polite">
-              {searchBusy
-                ? "Searching…"
-                : searchQuery.trim()
-                  ? searchMatches.length > 0
-                    ? `${activeMatchIdx + 1} / ${searchMatches.length}`
-                    : "0 hits"
-                  : ""}
-            </span>
-            <button
-              type="button"
-              className={`pdf-tb-btn pdf-search-toggle${searchCaseSensitive ? " is-active" : ""}`}
-              onClick={() => setSearchCaseSensitive((c) => !c)}
-              aria-pressed={searchCaseSensitive}
-              title="Match case"
-            >
-              Aa
-            </button>
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => stepSearchMatch(-1)}
-              disabled={searchMatches.length === 0}
-              aria-label="Previous match"
-              title="Previous match (Shift+Enter)"
-            >
-              <ChevronUp size={14} />
-            </button>
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => stepSearchMatch(1)}
-              disabled={searchMatches.length === 0}
-              aria-label="Next match"
-              title="Next match (Enter)"
-            >
-              <ChevronDown size={14} />
-            </button>
-            <button
-              type="button"
-              className="pdf-tb-btn"
-              onClick={() => {
-                setSearchQuery("");
-                setSearchMatches([]);
-                setSearchOpen(false);
-              }}
-              aria-label="Close search"
-              title="Close search"
-            >
-              <X size={14} />
-            </button>
-          </div>
+          <PdfSearchBar
+            searchInputRef={searchInputRef}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            searchBusy={searchBusy}
+            searchMatches={searchMatches}
+            activeMatchIdx={activeMatchIdx}
+            searchCaseSensitive={searchCaseSensitive}
+            onToggleCaseSensitive={() => setSearchCaseSensitive((c) => !c)}
+            onStepMatch={stepSearchMatch}
+            onClose={() => {
+              setSearchQuery("");
+              setSearchMatches([]);
+              setSearchOpen(false);
+            }}
+          />
         )}
 
-        {/* Collapsible drawing toolbar */}
         {drawActive && status === "ready" && (
-          <div className="pdf-ink-toolbar" role="toolbar" aria-label="Drawing tools">
-            <div className="pdf-ink-group">
-              <button
-                type="button"
-                className={`pdf-ink-btn${inkTool === "pen" ? " is-active" : ""}`}
-                onClick={() => setInkTool("pen")}
-                aria-pressed={inkTool === "pen"}
-                title="Pen"
-              >
-                <PenTool size={14} />
-                <span>Pen</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-ink-btn${inkTool === "highlighter" ? " is-active" : ""}`}
-                onClick={() => setInkTool("highlighter")}
-                aria-pressed={inkTool === "highlighter"}
-                title="Highlighter"
-              >
-                <Highlighter size={14} />
-                <span>Highlight</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-ink-btn${inkTool === "text" ? " is-active" : ""}`}
-                onClick={() => setInkTool("text")}
-                aria-pressed={inkTool === "text"}
-                title="Add text note on page"
-                data-testid="pdf-ink-text-btn"
-              >
-                <Type size={14} />
-                <span>Text</span>
-              </button>
-              <button
-                type="button"
-                className={`pdf-ink-btn${inkTool === "eraser" ? " is-active" : ""}`}
-                onClick={() => setInkTool("eraser")}
-                aria-pressed={inkTool === "eraser"}
-                title="Eraser"
-              >
-                <Eraser size={14} />
-                <span>Erase</span>
-              </button>
-            </div>
-
-            <span className="pdf-ink-divider" aria-hidden="true" />
-
-            <InkColorPicker
-              color={inkColor}
-              onChange={(hex) => {
-                setInkColor(hex);
-                if (inkTool === "eraser") setInkTool("pen");
-              }}
-            />
-
-            {inkTool === "text" && (
-              <>
-                <span className="pdf-ink-divider" aria-hidden="true" />
-                <InkFontSelect value={textFont} onChange={setTextFont} />
-              </>
-            )}
-
-            <span className="pdf-ink-divider" aria-hidden="true" />
-
-            <div className="pdf-ink-group" role="group" aria-label="Stroke thickness">
-              {INK_WIDTH_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={`pdf-ink-size${widthPresetId === preset.id ? " is-active" : ""}`}
-                  onClick={() => setWidthPresetId(preset.id)}
-                  aria-pressed={widthPresetId === preset.id}
-                  title={`${preset.label} stroke`}
-                >
-                  <span
-                    className="pdf-ink-dot"
-                    style={{
-                      width: preset.id === "fine" ? 5 : preset.id === "medium" ? 8 : 12,
-                      height: preset.id === "fine" ? 5 : preset.id === "medium" ? 8 : 12,
-                    }}
-                  />
-                </button>
-              ))}
-              {inkTool !== "text" && (
-                <button
-                  type="button"
-                  className={`pdf-ink-btn${inkStyle === "relative" ? " is-active" : ""}`}
-                  onClick={() =>
-                    setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))
-                  }
-                  aria-pressed={inkStyle === "relative"}
-                  title="Stroke-relative ink (Excalidraw-style tapered pen)"
-                  data-testid="pdf-ink-relative-toggle"
-                >
-                  <Feather size={14} />
-                  <span>Taper</span>
-                </button>
-              )}
-            </div>
-
-            <span className="pdf-ink-divider" aria-hidden="true" />
-
-            <div className="pdf-ink-group pdf-ink-history">
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={handleUndo}
-                disabled={undoStack.length === 0}
-                aria-label="Undo stroke"
-                title="Undo (Ctrl+Z)"
-              >
-                <Undo2 size={14} />
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={handleRedo}
-                disabled={redoStack.length === 0}
-                aria-label="Redo stroke"
-                title="Redo (Ctrl+Shift+Z)"
-              >
-                <Redo2 size={14} />
-              </button>
-              <button
-                type="button"
-                className={`pdf-tb-btn${!annotationsVisible ? " is-active" : ""}`}
-                onClick={() => setAnnotationsVisible((v) => !v)}
-                disabled={totalStrokeCount === 0}
-                aria-pressed={!annotationsVisible}
-                aria-label={annotationsVisible ? "Hide annotations" : "Show annotations"}
-                title={annotationsVisible ? "Hide annotations" : "Show annotations"}
-              >
-                {annotationsVisible ? <Eye size={14} /> : <EyeOff size={14} />}
-              </button>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={handleClearCurrentPage}
-                disabled={currentPageStrokeCount === 0}
-                aria-label="Clear annotations on this page"
-                title="Clear this page"
-              >
-                <Trash2 size={14} />
-              </button>
-              {confirmClearAll ? (
-                <span className="pdf-clear-confirm">
-                  <button
-                    type="button"
-                    className="pdf-clear-all-confirm"
-                    onClick={handleDeleteAllAnnotations}
-                  >
-                    Delete all?
-                  </button>
-                  <button
-                    type="button"
-                    className="pdf-clear-all-cancel"
-                    onClick={() => setConfirmClearAll(false)}
-                    aria-label="Cancel delete all"
-                  >
-                    <X size={12} />
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="pdf-clear-all-btn"
-                  onClick={() => setConfirmClearAll(true)}
-                  disabled={totalStrokeCount === 0}
-                  title="Delete all annotations across the entire PDF"
-                >
-                  Clear all
-                </button>
-              )}
-              {totalStrokeCount > 0 && (
-                <span className="pdf-ink-count" title="Auto-saved every 15s">
-                  {totalStrokeCount} saved
-                </span>
-              )}
-            </div>
-          </div>
+          <PdfInkToolbar
+            inkTool={inkTool}
+            onSelectInkTool={setInkTool}
+            inkColor={inkColor}
+            onChangeInkColor={(hex) => {
+              setInkColor(hex);
+              if (inkTool === "eraser") setInkTool("pen");
+            }}
+            widthPresetId={widthPresetId}
+            onSelectWidthPreset={setWidthPresetId}
+            inkStyle={inkStyle}
+            onToggleInkStyle={() => setInkStyle((prev) => (prev === "relative" ? "uniform" : "relative"))}
+            undoCount={undoStack.length}
+            redoCount={redoStack.length}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            annotationsVisible={annotationsVisible}
+            onToggleAnnotationsVisible={() => setAnnotationsVisible((v) => !v)}
+            totalStrokeCount={totalStrokeCount}
+            currentPageStrokeCount={currentPageStrokeCount}
+            onClearCurrentPage={handleClearCurrentPage}
+            confirmClearAll={confirmClearAll}
+            onSetConfirmClearAll={setConfirmClearAll}
+            onDeleteAllAnnotations={handleDeleteAllAnnotations}
+          />
         )}
       </div>
 
@@ -2498,90 +1979,19 @@ export function PdfReader({
           const scrolled =
             Math.abs((container?.scrollTop ?? 0) - state.scrollTop) +
             Math.abs((container?.scrollLeft ?? 0) - state.scrollLeft);
-          // Only reveal on a genuine short, stationary tap (never a scroll or drag).
-          if (elapsed > 280 || moved > 8 || scrolled > 4) return;
+          // Clicking anywhere inside fullscreen reveals the toolbars cleanly.
+          if (elapsed > 450 || moved > 10 || scrolled > 6) return;
           cancelPendingTapReveal();
-          // Brief delay lets a second tap (double-tap zoom) cancel revealing the toolbar.
-          tapRevealTimerRef.current = window.setTimeout(() => {
-            tapRevealTimerRef.current = null;
-            scrollAccumRef.current = 0;
-            setToolbarHidden(false);
-          }, 240);
+          scrollAccumRef.current = 0;
+          setToolbarHidden(false);
         }}
       >
         {status === "loading" && (
-          <div className="frame-loading pdf-frame-loading" role="status" aria-live="polite">
-            <span className="sr-only">{loadingStage}</span>
-            <div className="frame-loading-sheet">
-              <span className="frame-loading-message" aria-hidden="true">
-                <span key={loadingPhase} className="frame-loading-message-text">
-                  {loadingStage}
-                </span>
-              </span>
-              {loadingTip && (
-                <div className="pdf-loading-tip">
-                  <p className="pdf-loading-tip-text">{loadingTip.text}</p>
-                  {loadingTip.category === "doxxmarks" && (
-                    <a
-                      href={doxxmarksUrl("lp")}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => recordDoxxmarksClick("lp")}
-                      className="pdf-loading-tip-link"
-                    >
-                      Open Doxxmarks →
-                    </a>
-                  )}
-                </div>
-              )}
-              <div className="pdf-loading-silhouette-stage" aria-hidden="true">
-                <div className="pdf-loading-logo-skeleton">
-                  <svg viewBox="0 0 512 512" className="pdf-silhouette-svg" focusable="false">
-                    <defs>
-                      <g id="pdf-lambda-shape">
-                        <circle
-                          cx="256"
-                          cy="256"
-                          r="225"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="22"
-                          strokeLinecap="round"
-                        />
-                        <g transform="translate(256, 256) scale(1.67) translate(-88.26, -96.5)">
-                          <path
-                            d="M47.243238 12.929372v25.907582h21.335657l8.762858 27.050564-65.14995 100.963372h32.003485l46.48125-68.578894 30.479512 76.960764 48.00522-15.23976-7.61987-23.62162-22.09765 6.85789L87.628587 12.929372H47.243238z"
-                            fill="currentColor"
-                          />
-                        </g>
-                      </g>
-                      <linearGradient id="pdf-shimmer-grad-lambda" x1="0%" y1="0%" x2="100%" y2="0%">
-                        <stop offset="0%" stopColor="black" />
-                        <stop offset="32%" stopColor="black" />
-                        <stop offset="50%" stopColor="white" />
-                        <stop offset="68%" stopColor="black" />
-                        <stop offset="100%" stopColor="black" />
-                      </linearGradient>
-                      <mask id="pdf-shimmer-mask-lambda">
-                        <rect
-                          x="-512"
-                          y="-64"
-                          width="1536"
-                          height="640"
-                          fill="url(#pdf-shimmer-grad-lambda)"
-                          className="pdf-shimmer-mask-rect"
-                        />
-                      </mask>
-                    </defs>
-                    <use href="#pdf-lambda-shape" className="pdf-silhouette-base" />
-                    <g mask="url(#pdf-shimmer-mask-lambda)">
-                      <use href="#pdf-lambda-shape" className="pdf-silhouette-wave" />
-                    </g>
-                  </svg>
-                </div>
-              </div>
-            </div>
-          </div>
+          <PdfLoadingOverlay
+            loadingPhase={loadingPhase}
+            loadingStage={loadingStage}
+            loadingTip={loadingTip}
+          />
         )}
 
         {status === "ready" && pdf && (
@@ -2600,163 +2010,62 @@ export function PdfReader({
         )}
 
         {status === "fallback" && (
-          <div className="pdf-fallback-wrap bg-background">
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-amber-500/30 bg-amber-500/12 px-4 py-2.5 text-xs text-foreground"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Info size={15} className="shrink-0 text-amber-500" />
-                <p className="leading-snug font-medium">
-                  {loadError ??
-                    "The server is currently under heavy load, so we're showing the Google Drive preview instead."}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRetryCount((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
-                >
-                  <RotateCcw size={13} />
-                  Retry full reader
-                </button>
-                <a
-                  href={`https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-                >
-                  <ExternalLink size={13} />
-                  Open in Drive
-                </a>
-                <a
-                  href={downloadSrc}
-                  download
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-                >
-                  <Download size={13} />
-                  {labels.download}
-                </a>
-              </div>
-            </div>
-            <iframe
-              src={`https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`}
-              title={title}
-              allow="autoplay"
-              className={inverted ? "resource-pdf-inverted" : undefined}
-            />
-          </div>
+          <PdfFallbackView
+            fileId={fileId}
+            title={title}
+            loadError={loadError}
+            downloadSrc={downloadSrc}
+            downloadLabel={labels.download}
+            inverted={inverted}
+            onRetry={() => setRetryCount((n) => n + 1)}
+          />
         )}
 
         {status === "error" && (
-          <div className="pdf-reader-loading" role="alert">
-            <div className="pdf-loading-sheet flex flex-col items-center gap-3 text-center">
-              <FileText size={28} className="text-muted-foreground" />
-              <p className="max-w-sm text-sm font-medium text-foreground">
-                {loadError ?? "Unable to load this PDF right now."}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRetryCount((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
-                >
-                  <RotateCcw size={14} />
-                  Retry
-                </button>
-                <a
-                  href={downloadSrc}
-                  download
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-                >
-                  <Download size={14} />
-                  Download PDF
-                </a>
-              </div>
-            </div>
-          </div>
+          <PdfErrorView
+            loadError={loadError}
+            downloadSrc={downloadSrc}
+            onRetry={() => setRetryCount((n) => n + 1)}
+          />
         )}
       </div>
       </div>
 
-      {/* Document Properties modal (from Firefox PDF.js secondary menu) */}
       {docPropsOpen && (
-        <div
-          className="pdf-doc-props-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Document Properties"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDocPropsOpen(false);
+        <PdfDocPropsModal
+          title={title}
+          numPages={numPages}
+          fileSizeBytes={fileSizeBytes}
+          createdTime={createdTime}
+          modifiedTime={modifiedTime}
+          fileId={fileId}
+          isLoadedOffline={isLoadedOffline}
+          isLinearized={isLinearized}
+          rotation={rotation}
+          md5Checksum={md5Checksum}
+          md5Copied={md5Copied}
+          onCopyMd5={() => {
+            if (!md5Checksum) return;
+            void navigator.clipboard?.writeText(md5Checksum).then(() => {
+              setMd5Copied(true);
+              window.setTimeout(() => setMd5Copied(false), 1800);
+            });
           }}
-        >
-          <div className="pdf-doc-props-card">
-            <div className="pdf-doc-props-head">
-              <h3>Document Properties</h3>
-              <button
-                type="button"
-                className="pdf-tb-btn"
-                onClick={() => setDocPropsOpen(false)}
-                aria-label="Close document properties"
-              >
-                <X size={15} />
-              </button>
-            </div>
-            <dl className="pdf-doc-props-grid">
-              <dt>File name</dt>
-              <dd>{title}</dd>
-              <dt>Pages</dt>
-              <dd>{numPages || "–"}</dd>
-              {fileSizeBytes ? (
-                <>
-                  <dt>File size</dt>
-                  <dd>{formatFileSize(fileSizeBytes)}</dd>
-                </>
-              ) : null}
-              <dt>Created</dt>
-              <dd>{formatDate(createdTime ?? null) ?? "—"}</dd>
-              <dt>Modified</dt>
-              <dd>{formatDate(modifiedTime ?? null) ?? "—"}</dd>
-              <dt>Offline copy</dt>
-              <dd>{isLoadedOffline || isPdfSavedOffline(fileId) ? "Saved offline" : "Not saved"}</dd>
-              <dt>Fast web view</dt>
-              <dd>{isLinearized ? "Yes (linearized)" : isLoadedOffline ? "Full local copy" : "Standard"}</dd>
-              <dt>Rotation</dt>
-              <dd>{rotation}°</dd>
-              <dt>Checksum</dt>
-              <dd>
-                {md5Checksum ? (
-                  <div className="pdf-doc-props-copy-row">
-                    <code className="pdf-doc-props-mono" title={md5Checksum}>
-                      {md5Checksum}
-                    </code>
-                    <button
-                      type="button"
-                      className={`pdf-doc-props-copy-btn${md5Copied ? " is-copied" : ""}`}
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(md5Checksum).then(() => {
-                          setMd5Copied(true);
-                          window.setTimeout(() => setMd5Copied(false), 1800);
-                        });
-                      }}
-                      aria-label={md5Copied ? "Checksum copied" : "Copy MD5 checksum"}
-                      title={md5Copied ? "Copied" : "Copy checksum"}
-                      data-testid="pdf-doc-props-copy-md5"
-                    >
-                      {md5Copied ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{md5Copied ? "Copied" : "Copy"}</span>
-                    </button>
-                  </div>
-                ) : (
-                  "—"
-                )}
-              </dd>
-            </dl>
-          </div>
-        </div>
+          onClose={() => setDocPropsOpen(false)}
+        />
       )}
+
+      <FloatingScratchpad
+        open={scratchpadOpen}
+        onClose={() => setScratchpadOpen(false)}
+        canvasRef={scratchpadCanvasRef}
+      />
+      <PdfPipOverlay
+        open={pipOpen}
+        pdfDoc={pdf}
+        title={title}
+        onClose={() => setPipOpen(false)}
+      />
     </div>
   );
 }

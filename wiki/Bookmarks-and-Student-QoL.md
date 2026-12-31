@@ -9,7 +9,9 @@ Accessible from two places:
 - **Continue studying strip** (`src/components/lambda-prep/continue-studying-strip.tsx`) — **My bookmarks** links directly to `/bookmarks`.
 
 Capabilities on `/bookmarks`:
-- **All bookmarks** view + custom label sidebar (default labels: `Pre-boards`, `Revision`).
+- **All bookmarks** view, **Progress collections** view (`Will do`, `In progress`, `Done` synced via `study-companion.ts` & `progress-collections.ts`), and custom label sidebar (default labels: `Pre-boards`, `Revision`).
+- Lazy full-library shard lookup only triggers when opening **Progress collections** or when unbookmarked progressed files exist (keeping cold `/bookmarks` loads fast).
+- Inline downward hover/focus reveal (`BookmarkExpandableRow`) fetching compact view, comment, and rating counts on demand.
 - Full label management: create, inline rename, and delete (with inline confirmation — no browser alert/confirm popups).
 - Search across file names, class labels, and assigned label names.
 - Inline **Labels** popover on every bookmark row to toggle multiple labels with checkmarks or add a new label on the fly.

@@ -398,7 +398,7 @@ export const getAdminSiteEngagement = createServerFn({ method: "POST" })
       const todayPv = Number(todayStatsRow?.page_views ?? 0);
       const todaySess = Number(todayStatsRow?.sessions ?? 0);
       const todaySearches = Number(todayStatsRow?.searches ?? 0);
-      const todayWritesEstimate = todayPv * 9 + todaySess * 3 + todaySearches * 2;
+      const todayWritesEstimate = todayPv * 5 + todaySess * 2 + todaySearches * 2;
 
       return {
         configured: true,
