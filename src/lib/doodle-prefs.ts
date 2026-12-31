@@ -52,7 +52,7 @@ export function subscribeDoodlesEnabled(listener: (enabled: boolean) => void): (
 
 export const DOODLE_SMALL_SCREEN_MEDIA = '(max-width: 767px)';
 
-/** True on small screens (< 768px) where playful header/footer doodle animations stay off. */
+/** True on small screens (< 768px) where playful header doodle peek/laser play stays off. */
 export function isSmallScreenDoodleViewport(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   try {
@@ -85,7 +85,6 @@ export function isReaderMaximized(): boolean {
  * - Browser tab is hidden / switched away
  * - PDF or document reader is maximized / fullscreen
  * - Admin panel route (/admin)
- * - Small screen (< 768px)
  */
 export function isDoodleQuietEnvironment(): boolean {
   if (typeof document === 'undefined') return false;
@@ -93,7 +92,6 @@ export function isDoodleQuietEnvironment(): boolean {
   if (document.hidden) return true;
   if (isReaderMaximized()) return true;
   if (isAdminDoodleRoute()) return true;
-  if (isSmallScreenDoodleViewport()) return true;
   return false;
 }
 

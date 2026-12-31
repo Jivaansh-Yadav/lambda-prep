@@ -21,9 +21,7 @@ import {
 } from '@/lib/footer-doodles';
 import { DoodleVoiceEngine } from '@/lib/doodle-voice';
 import {
-  DOODLE_SMALL_SCREEN_MEDIA,
   isDoodleQuietEnvironment,
-  isSmallScreenDoodleViewport,
   loadDoodlesEnabled,
   subscribeDoodleQuietEnvironment,
   subscribeDoodlesEnabled,
@@ -560,7 +558,7 @@ function RampProp({ x }: { x: number }) {
  * pretend-dead game, comic swear clouds, mobile tap-to-play voices, plumpy
  * cartoony footsteps, and dramatic Fliky scold when things get wild.
  */
-export function FooterDoodles({ hasSuccessBanner = true }: { hasSuccessBanner?: boolean } = {}) {
+export function FooterDoodles() {
   const railRef = useRef<HTMLDivElement>(null);
   const simRef = useRef<DoodleSimState | null>(null);
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -578,7 +576,6 @@ export function FooterDoodles({ hasSuccessBanner = true }: { hasSuccessBanner?: 
   const [snapshots, setSnapshots] = useState<DoodleSnapshot[]>([]);
   const [projectiles, setProjectiles] = useState<ProjectileSnapshot[]>([]);
   const [doodlesEnabled, setDoodlesEnabled] = useState(true);
-  const [smallScreen, setSmallScreen] = useState(false);
   const [propView, setPropView] = useState({
     trampActive: false,
     trampX: 260,
@@ -594,11 +591,6 @@ export function FooterDoodles({ hasSuccessBanner = true }: { hasSuccessBanner?: 
     if (!rail || typeof window === 'undefined') return;
 
     reducedMotionRef.current = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    setSmallScreen(isSmallScreenDoodleViewport());
-
-    const mq = typeof window.matchMedia === 'function' ? window.matchMedia(DOODLE_SMALL_SCREEN_MEDIA) : null;
-    const syncSmallScreen = () => setSmallScreen(isSmallScreenDoodleViewport());
-    mq?.addEventListener?.('change', syncSmallScreen);
 
     const initialW = rail.clientWidth || window.innerWidth || 960;
     const sim = createDoodleSim(initialW, { compact: initialW < 520 });
@@ -853,7 +845,6 @@ export function FooterDoodles({ hasSuccessBanner = true }: { hasSuccessBanner?: 
       evaluateVisibility();
     });
     const unsubQuiet = subscribeDoodleQuietEnvironment((quiet) => {
-      setSmallScreen(isSmallScreenDoodleViewport());
       if (quiet) {
         stopLoop();
         setProjectiles([]);
@@ -874,7 +865,6 @@ export function FooterDoodles({ hasSuccessBanner = true }: { hasSuccessBanner?: 
 
     return () => {
       stopLoop();
-      mq?.removeEventListener?.('change', syncSmallScreen);
       unsubEnabled();
       unsubQuiet();
       window.removeEventListener('scroll', evaluateVisibility);
@@ -967,27 +957,6 @@ export function FooterDoodles({ hasSuccessBanner = true }: { hasSuccessBanner?: 
     }
     syncFromSim();
   };
-
-  if (smallScreen) {
-    if (!hasSuccessBanner) return null;
-    return (
-      <div
-        ref={railRef}
-        className={`lp-footer-doodles-rail is-small-screen${doodlesEnabled ? '' : ' is-disabled'}`}
-        aria-label="Success banner pen illustration"
-      >
-        <div
-          role="img"
-          aria-label="Pip the study pen sitting on the success banner"
-          className="lp-doodle is-pencil is-sit is-static-pen"
-        >
-          <div className="lp-doodle-figure">
-            <DoodleGraphic id="pencil" state="sit" mood="calm" />
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div

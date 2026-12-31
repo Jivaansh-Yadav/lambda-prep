@@ -68,7 +68,7 @@ function getDocsCorpus(): DocEntry[] {
 export const getAdminDocsCount = createServerOnlyFn((): number => getDocsCorpus().length);
 
 /** Keyword-scores README, AGENTS, schema.sql, and wiki docs to fit the most relevant context into the prompt. */
-function selectRelevantDocs(query: string, maxTotalChars = 42_000): string {
+function selectRelevantDocs(query: string, maxTotalChars = 26_000): string {
   const docs = getDocsCorpus();
   const tokens = Array.from(
     new Set(
@@ -108,7 +108,7 @@ function selectRelevantDocs(query: string, maxTotalChars = 42_000): string {
   for (const { doc, score } of scored) {
     if (used >= maxTotalChars) break;
     if (score === 0 && chosen.length >= 2) continue;
-    const minSlice = doc.id === 'schema.sql' ? 18_000 : 3_200;
+    const minSlice = doc.id === 'schema.sql' ? 17_500 : 2_600;
     const budget = Math.min(doc.content.length, Math.max(minSlice, maxTotalChars - used));
     const slice = doc.content.slice(0, budget);
     chosen.push(`### Source: ${doc.title}\n${slice}${doc.content.length > budget ? '\n...[truncated]' : ''}`);

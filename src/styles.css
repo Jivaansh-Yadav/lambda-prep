@@ -12958,44 +12958,11 @@ textarea[aria-invalid="true"],
   }
 }
 
-/* Small screens (< 768px): remove doodle play over header/footer & Fliky GRR; only the static pen on the success banner remains. */
+/* Small screens (< 768px): keep header doodle peek & laser play desktop-only; footer success-banner doodles play freely. */
 @media (max-width: 767px) {
   .lp-header-peek-rail,
-  .lp-fliky-laser-overlay,
-  .lp-island-grr-bubble,
-  .lp-footer-doodles-anchor:not(.has-success-banner),
-  .lp-footer-doodles-rail .lp-doodle-prop,
-  .lp-prop-smoke-cloud,
-  .lp-doodle-dart,
-  .lp-doodle-bubble,
-  .lp-footer-doodles-rail .lp-doodle:not(.is-pencil) {
+  .lp-fliky-laser-overlay {
     display: none !important;
-  }
-
-  .lp-island-fab-shell.is-scolding,
-  .lp-island-fab-shell.is-scolding.is-dramatic {
-    animation: none !important;
-    box-shadow: none;
-    border-color: var(--border);
-  }
-
-  .lp-footer-doodles-rail .lp-doodle.is-pencil,
-  .lp-footer-doodles-rail .lp-doodle.is-pencil.is-static-pen {
-    left: auto;
-    right: 20px;
-    bottom: -10px;
-    transform: none !important;
-    animation: none !important;
-    pointer-events: none;
-    cursor: default;
-  }
-
-  .lp-footer-doodles-rail .lp-doodle.is-pencil .lp-doodle-legs,
-  .lp-footer-doodles-rail .lp-doodle.is-pencil .lp-doodle-legs path,
-  .lp-footer-doodles-rail .lp-doodle.is-pencil .lp-doodle-blink,
-  .lp-footer-doodles-rail .lp-doodle.is-pencil .lp-doodle-arm-l,
-  .lp-footer-doodles-rail .lp-doodle.is-pencil .lp-doodle-arm-r {
-    animation: none !important;
   }
 }
 

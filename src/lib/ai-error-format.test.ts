@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractHttpStatusCode,
   formatClientAiError,
+  formatExactAdminAiError,
   formatFlickyHttpError,
 } from './ai-error-format';
 
@@ -39,5 +40,19 @@ describe('ai-error-format', () => {
     expect(formatClientAiError('Type a question or attach a study file first.')).toBe(
       'Type a question or attach a study file first.',
     );
+  });
+
+  it('preserves exact technical errors for Admin AI without Flicky panic wrapping', () => {
+    const html502 =
+      '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx/1.22.1</center></body></html>';
+    const adminHtmlErr = formatExactAdminAiError(new Error(html502));
+    expect(adminHtmlErr).toContain('HTTP 502: 502 Bad Gateway');
+    expect(adminHtmlErr).not.toContain('Panik');
+    expect(adminHtmlErr).not.toContain('Flicky');
+
+    const diagnostic =
+      'Empty model output from nvidia/nemotron-3.5-lightning-30b-a3b (finish_reason=length, choices=1, prompt_tokens=9100, completion_tokens=2048/2048, reasoning_chars=7420).';
+    expect(formatExactAdminAiError(diagnostic)).toBe(diagnostic);
+    expect(formatExactAdminAiError(new TypeError('Failed to fetch'))).toBe('Failed to fetch');
   });
 });

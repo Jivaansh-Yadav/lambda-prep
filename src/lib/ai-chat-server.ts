@@ -129,7 +129,8 @@ export const askFlickyTalkie = createServerFn({ method: 'POST' })
       keyName: 'NVIDIA_FLICKY_API_KEY',
       systemPrompt: buildFlickySystemPrompt(),
       messages,
-      maxTokens: 1800,
+      maxTokens: 2400,
+      errorStyle: 'flicky',
     });
   });
 
@@ -168,8 +169,9 @@ export const askAdminAiChat = createServerFn({ method: 'POST' })
       keyName: 'NVIDIA_ADMIN_API_KEY',
       systemPrompt,
       messages,
-      maxTokens: 2048,
+      maxTokens: 4096,
       temperature: 0.3,
+      errorStyle: 'exact',
     });
   });
 
@@ -200,7 +202,8 @@ export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
           createdAt: new Date().toISOString(),
         },
       ],
-      maxTokens: 700,
+      maxTokens: 2048,
       temperature: 0.25,
+      errorStyle: 'exact',
     });
   });

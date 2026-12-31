@@ -3,6 +3,7 @@ import {
   DOODLES_ENABLED_KEY,
   isDoodleQuietEnvironment,
   isReaderMaximized,
+  isSmallScreenDoodleViewport,
   loadDoodlesEnabled,
   saveDoodlesEnabled,
 } from '@/lib/doodle-prefs';
@@ -45,7 +46,7 @@ describe('doodle-prefs', () => {
     expect(isDoodleQuietEnvironment()).toBe(true);
   });
 
-  it('goes quiet on small screens and admin routes', () => {
+  it('allows success-banner doodles on small screens while keeping header-only viewport detection and quiet admin routes', () => {
     const origMatchMedia = window.matchMedia;
     const origPathname = window.location.pathname;
     try {
@@ -59,7 +60,8 @@ describe('doodle-prefs', () => {
           removeEventListener: () => {},
         }),
       });
-      expect(isDoodleQuietEnvironment()).toBe(true);
+      expect(isSmallScreenDoodleViewport()).toBe(true);
+      expect(isDoodleQuietEnvironment()).toBe(false);
 
       window.history.pushState({}, '', '/admin');
       expect(isDoodleQuietEnvironment()).toBe(true);

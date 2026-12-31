@@ -80,8 +80,20 @@ export function HeaderDoodlePeek() {
     setSmallScreen(isSmallScreenDoodleViewport());
     if (reduced) return;
 
+    const isHeaderQuiet = () => isDoodleQuietEnvironment() || isSmallScreenDoodleViewport();
+
     const mq = typeof window.matchMedia === 'function' ? window.matchMedia(DOODLE_SMALL_SCREEN_MEDIA) : null;
-    const syncSmallScreen = () => setSmallScreen(isSmallScreenDoodleViewport());
+    const syncSmallScreen = () => {
+      const nextSmall = isSmallScreenDoodleViewport();
+      setSmallScreen(nextSmall);
+      if (nextSmall) {
+        clearAllTimers();
+        setPhase('hidden');
+        setScorches([]);
+        runningRef.current = false;
+        voice.stopAll();
+      }
+    };
     mq?.addEventListener?.('change', syncSmallScreen);
 
     const voice = new DoodleVoiceEngine();
@@ -101,7 +113,7 @@ export function HeaderDoodlePeek() {
     };
 
     const abortIfQuiet = () => {
-      if (!isDoodleQuietEnvironment()) return false;
+      if (!isHeaderQuiet()) return false;
       clearAllTimers();
       setPhase('hidden');
       setScorches([]);
@@ -111,7 +123,7 @@ export function HeaderDoodlePeek() {
     };
 
     const addScorch = (targetXPx: number) => {
-      if (isDoodleQuietEnvironment()) return;
+      if (isHeaderQuiet()) return;
       const id = Date.now() + Math.floor(Math.random() * 999);
       setScorches((prev) => [...prev, { id, xPx: targetXPx }]);
       later(() => {
@@ -134,12 +146,12 @@ export function HeaderDoodlePeek() {
           },
         }),
       );
-      if (window.scrollY < 380 && !isDoodleQuietEnvironment()) voice.playLaserShot();
+      if (window.scrollY < 380 && !isHeaderQuiet()) voice.playLaserShot();
     };
 
     const startSequence = (force = false) => {
       if (runningRef.current) return;
-      if (isDoodleQuietEnvironment()) return;
+      if (isHeaderQuiet()) return;
       if (!force && window.scrollY > 260) return;
       const now = Date.now();
       if (!force && now - lastRunAtRef.current < MIN_PEEK_COOLDOWN_MS) return;
@@ -183,7 +195,7 @@ export function HeaderDoodlePeek() {
         setPhase('walk_border');
         setXPx(roamX);
         setFacing(roamX >= startX ? 1 : -1);
-        if (window.scrollY < 320 && !isDoodleQuietEnvironment()) voice.maybeChirp(chosen, 'happy', false);
+        if (window.scrollY < 320 && !isHeaderQuiet()) voice.maybeChirp(chosen, 'happy', false);
       }, 2250);
 
       // Look back right before Fliky spots it!
@@ -204,7 +216,7 @@ export function HeaderDoodlePeek() {
             if (abortIfQuiet()) return;
             addScorch(roamX);
             setPhase('hit_fall');
-            if (window.scrollY < 360 && !isDoodleQuietEnvironment()) voice.playPretendDie();
+            if (window.scrollY < 360 && !isHeaderQuiet()) voice.playPretendDie();
           }, 190);
           later(() => {
             setPhase('hidden');
@@ -226,7 +238,7 @@ export function HeaderDoodlePeek() {
         later(() => {
           if (abortIfQuiet()) return;
           setPhase('laugh');
-          if (window.scrollY < 360 && !isDoodleQuietEnvironment()) voice.playDoodleLaugh(chosen);
+          if (window.scrollY < 360 && !isHeaderQuiet()) voice.playDoodleLaugh(chosen);
         }, 1100);
 
         // 7) Fliky gets furious & fires Laser SHOT #2 at the hiding spot!
@@ -238,7 +250,7 @@ export function HeaderDoodlePeek() {
             if (abortIfQuiet()) return;
             addScorch(hideX);
             setPhase('hit_fall');
-            if (window.scrollY < 360 && !isDoodleQuietEnvironment()) voice.playPretendDie();
+            if (window.scrollY < 360 && !isHeaderQuiet()) voice.playPretendDie();
           }, 200);
           later(() => {
             setPhase('hidden');

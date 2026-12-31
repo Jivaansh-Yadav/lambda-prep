@@ -137,3 +137,49 @@ export function formatClientAiError(err: unknown): string {
 
   return rawMessage.length > 360 ? `${rawMessage.slice(0, 357)}...` : rawMessage;
 }
+
+/**
+ * Formats Admin AI client errors WITHOUT Flicky's "Panik Panik!!" wrapper,
+ * preserving exact upstream/server error messages and cleanly summarizing raw
+ * gateway HTML responses (such as nginx 502/503 pages).
+ */
+export function formatExactAdminAiError(err: unknown): string {
+  const isAbort = err instanceof Error && err.name === 'AbortError';
+  const rawMessage =
+    err instanceof Error
+      ? err.message.trim()
+      : typeof err === 'string'
+        ? err.trim()
+        : '';
+
+  if (isAbort) {
+    return rawMessage
+      ? `Request aborted/timed out: ${rawMessage}`
+      : 'Request timed out waiting for the Admin AI server.';
+  }
+
+  if (rawMessage && RAW_HTML_RE.test(rawMessage)) {
+    const status = extractHttpStatusCode(err);
+    const titleMatch = rawMessage.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const title = titleMatch?.[1]?.replace(/\s+/g, ' ').trim();
+    const plainText = rawMessage
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    const prefix = status !== null ? `HTTP ${status}` : 'HTTP Error';
+    return title ? `${prefix}: ${title} (${plainText})` : `${prefix}: ${plainText}`;
+  }
+
+  if (rawMessage) {
+    return rawMessage.length > 800 ? `${rawMessage.slice(0, 797)}...` : rawMessage;
+  }
+
+  const status = extractHttpStatusCode(err);
+  if (status !== null) {
+    return `HTTP ${status} error calling Admin AI endpoint.`;
+  }
+
+  return 'Unknown error calling Admin AI endpoint.';
+}

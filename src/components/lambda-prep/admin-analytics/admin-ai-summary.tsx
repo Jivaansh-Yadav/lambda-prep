@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { AiGhostLoader, AiMarkdown } from '@/components/lambda-prep/ai-markdown';
 import { Button } from '@/components/ui/button';
 import { generateAdminAnalyticsSummary, getAdminAiStatus } from '@/lib/ai-chat-server';
-import { formatClientAiError } from '@/lib/ai-error-format';
+import { formatExactAdminAiError } from '@/lib/ai-error-format';
 import type { AdminAnalyticsContextPayload } from '@/lib/ai-types';
 import { loadCachedAdminSummary, saveCachedAdminSummary } from '@/lib/chat-storage';
 import { ADMIN_TONE_STYLES, AdminPanel } from './admin-ui';
@@ -58,10 +58,10 @@ export function AdminAiSummaryCard({
         setUpdatedAt(new Date().toISOString());
         saveCachedAdminSummary(cacheKey, res.reply);
       } else {
-        setError(formatClientAiError(res.errorMessage ?? 'Could not generate analytics summary.'));
+        setError(formatExactAdminAiError(res.errorMessage ?? 'Could not generate analytics summary.'));
       }
     } catch (err) {
-      setError(formatClientAiError(err));
+      setError(formatExactAdminAiError(err));
     } finally {
       setLoading(false);
     }

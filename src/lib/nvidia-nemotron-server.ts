@@ -31,6 +31,43 @@ export const isNemotronKeyConfigured = createServerOnlyFn((keyName: NemotronKeyN
   return Boolean(value && value.length > 0);
 });
 
+export type AiErrorStyle = 'flicky' | 'exact';
+
+function extractUpstreamErrorDetail(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return 'Empty response body.';
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: string | { message?: string; type?: string; code?: string | number };
+      detail?: string;
+      message?: string;
+      title?: string;
+    };
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+    if (parsed.error && typeof parsed.error === 'object') {
+      const parts = [parsed.error.type, parsed.error.code, parsed.error.message]
+        .filter((v) => v != null && String(v).trim().length > 0)
+        .map((v) => String(v).trim());
+      if (parts.length > 0) return parts.join(' · ');
+    }
+    const fallback = parsed.detail ?? parsed.message ?? parsed.title;
+    if (typeof fallback === 'string' && fallback.trim()) return fallback.trim();
+  } catch {
+    // Plain text or HTML gateway body
+  }
+  if (/<\s*(?:!doctype|html|head|body|title|h1)\b/i.test(trimmed)) {
+    return trimmed
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 320);
+  }
+  return trimmed.slice(0, 420);
+}
+
 /**
  * Calls NVIDIA Nemotron via the OpenAI-compatible Chat Completions endpoint.
  * Automatically picks Lightning for text-only turns and Super VL whenever any
@@ -43,7 +80,9 @@ export const callNemotronChat = createServerOnlyFn(
     messages: AiMessage[];
     maxTokens?: number;
     temperature?: number;
+    errorStyle?: AiErrorStyle;
   }): Promise<AiChatResponse> => {
+    const errorStyle: AiErrorStyle = params.errorStyle ?? 'flicky';
     const apiKey = getEnvVar(params.keyName)?.trim();
     if (!apiKey) {
       return {
@@ -106,6 +145,7 @@ export const callNemotronChat = createServerOnlyFn(
     }
 
     const model = selectNemotronModel(turnHasImages);
+    const maxTokens = params.maxTokens ?? (turnHasImages ? 2400 : 2400);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -122,7 +162,7 @@ export const callNemotronChat = createServerOnlyFn(
           messages: apiMessages,
           temperature: params.temperature ?? (turnHasImages ? 0.25 : 0.45),
           top_p: 0.9,
-          max_tokens: params.maxTokens ?? (turnHasImages ? 2048 : 1600),
+          max_tokens: maxTokens,
           stream: false,
         }),
         signal: controller.signal,
@@ -130,55 +170,113 @@ export const callNemotronChat = createServerOnlyFn(
 
       if (!response.ok) {
         const status = response.status;
+        const rawDetail = await response.text().catch(() => '');
+        const cleanDetail = extractUpstreamErrorDetail(rawDetail);
+        console.error(`[nemotron] HTTP ${status} for ${model}: ${cleanDetail.slice(0, 300)}`);
+
+        const exactMessage = `HTTP ${status}${response.statusText ? ` ${response.statusText}` : ''} (${model}): ${cleanDetail}`;
         if (status === 401 || status === 403) {
           return {
             ok: false,
             errorCode: 'unauthorized',
-            errorMessage: formatFlickyHttpError(status),
+            errorMessage: errorStyle === 'exact' ? exactMessage : formatFlickyHttpError(status),
           };
         }
         if (status === 429) {
           return {
             ok: false,
             errorCode: 'rate_limited',
-            errorMessage: formatFlickyHttpError(429),
+            errorMessage: errorStyle === 'exact' ? exactMessage : formatFlickyHttpError(429),
           };
         }
-        const detail = await response.text().catch(() => '');
-        console.error(`[nemotron] HTTP ${status} for ${model}: ${detail.slice(0, 300)}`);
         return {
           ok: false,
           errorCode: 'upstream',
-          errorMessage: formatFlickyHttpError(status),
+          errorMessage: errorStyle === 'exact' ? exactMessage : formatFlickyHttpError(status),
         };
       }
 
       const data = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
+        error?: unknown;
+        choices?: Array<{
+          finish_reason?: string | null;
+          message?: {
+            content?: string | null;
+            reasoning_content?: string | null;
+          };
+        }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+        };
       };
-      const rawReply = data.choices?.[0]?.message?.content;
-      if (typeof rawReply !== 'string' || !rawReply.trim()) {
+
+      if (data.error) {
+        const errDetail = extractUpstreamErrorDetail(JSON.stringify({ error: data.error }));
+        console.error(`[nemotron] API error payload for ${model}: ${errDetail}`);
         return {
           ok: false,
           errorCode: 'upstream',
           errorMessage:
-            'Panik Panik!! Flicky opened its mouth and… silence came out! Try rephrasing your question once more.',
+            errorStyle === 'exact'
+              ? `NVIDIA NIM API error (${model}): ${errDetail}`
+              : formatFlickyHttpError(502),
+        };
+      }
+
+      const choice = data.choices?.[0];
+      const rawReply = choice?.message?.content;
+      const visibleReply =
+        typeof rawReply === 'string'
+          ? rawReply.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/gi, '').trim()
+          : '';
+
+      if (!visibleReply) {
+        const finishReason = choice?.finish_reason ?? 'none';
+        const reasoningLen =
+          typeof choice?.message?.reasoning_content === 'string'
+            ? choice.message.reasoning_content.length
+            : 0;
+        const rawHadThink = typeof rawReply === 'string' && /<think>/i.test(rawReply);
+        const promptTokens = data.usage?.prompt_tokens;
+        const completionTokens = data.usage?.completion_tokens;
+
+        console.error(
+          `[nemotron] Empty visible content (${model}): finish_reason=${finishReason}, prompt_tokens=${promptTokens ?? '?'}, completion_tokens=${completionTokens ?? '?'}/${maxTokens}, reasoning_chars=${reasoningLen}, raw_len=${typeof rawReply === 'string' ? rawReply.length : 'null'}`,
+        );
+
+        return {
+          ok: false,
+          errorCode: 'upstream',
+          errorMessage:
+            errorStyle === 'exact'
+              ? `Empty model output from ${model} (finish_reason=${finishReason}, choices=${data.choices?.length ?? 0}, prompt_tokens=${promptTokens ?? '?'}, completion_tokens=${completionTokens ?? '?'}/${maxTokens}, reasoning_chars=${reasoningLen}${rawHadThink ? ', unclosed_or_think_only=true' : ''}).`
+              : 'Panik Panik!! Flicky opened its mouth and… silence came out! Try rephrasing your question once more.',
         };
       }
 
       return {
         ok: true,
-        reply: rawReply.trim(),
+        reply: rawReply!.trim(),
       };
     } catch (error) {
       const isAbort = error instanceof Error && error.name === 'AbortError';
+      const detail = error instanceof Error ? error.message : String(error);
       if (!isAbort) {
-        console.error('[nemotron] request failed:', error instanceof Error ? error.message : String(error));
+        console.error('[nemotron] request failed:', detail);
       }
       return {
         ok: false,
         errorCode: 'upstream',
-        errorMessage: isAbort ? formatFlickyHttpError(504) : formatFlickyHttpError(502),
+        errorMessage:
+          errorStyle === 'exact'
+            ? isAbort
+              ? `Upstream request timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s calling ${model}.`
+              : `Upstream fetch error (${model}): ${detail}`
+            : isAbort
+              ? formatFlickyHttpError(504)
+              : formatFlickyHttpError(502),
       };
     } finally {
       clearTimeout(timeoutId);

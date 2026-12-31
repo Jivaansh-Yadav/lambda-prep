@@ -37,7 +37,7 @@ import type {
   AiConversation,
   AiMessage,
 } from '@/lib/ai-types';
-import { formatClientAiError } from '@/lib/ai-error-format';
+import { formatClientAiError, formatExactAdminAiError } from '@/lib/ai-error-format';
 import { getOrCreateFlickyUserId } from '@/lib/flicky-prompt-log';
 import { CHAT_FILE_ACCEPT, extractChatAttachment } from '@/lib/chat-attachments';
 import {
@@ -345,13 +345,15 @@ export function AiChatPanel({
     setAttachments([]);
     setSending(true);
 
+    const formatErr = scope === 'admin' ? formatExactAdminAiError : formatClientAiError;
+
     try {
       const response = await sendMessage(convWithUser.messages, {
         userId: getOrCreateFlickyUserId(),
       });
       const replyText = response.ok && response.reply
         ? response.reply
-        : formatClientAiError(response.errorMessage ?? 'Could not get a response right now. Please try again.');
+        : formatErr(response.errorMessage ?? 'Could not get a response right now. Please try again.');
       const assistantMsg: AiMessage = {
         id: makeMessageId(),
         role: 'assistant',
@@ -369,7 +371,7 @@ export function AiChatPanel({
       const assistantMsg: AiMessage = {
         id: makeMessageId(),
         role: 'assistant',
-        content: formatClientAiError(err),
+        content: formatErr(err),
         createdAt: new Date().toISOString(),
         isError: true,
       };

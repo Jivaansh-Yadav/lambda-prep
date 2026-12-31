@@ -42,6 +42,7 @@ import {
 } from '@/components/lambda-prep/footer-doodles';
 import {
   isDoodleQuietEnvironment,
+  isSmallScreenDoodleViewport,
   loadDoodlesEnabled,
   saveDoodlesEnabled,
   subscribeDoodleQuietEnvironment,
@@ -352,7 +353,7 @@ export function DynamicIsland() {
     };
 
     const onLaser = (ev: Event) => {
-      if (isBlocked()) return;
+      if (isBlocked() || isSmallScreenDoodleViewport()) return;
       const detail = (ev as CustomEvent<FlikyLaserEventDetail>).detail;
       if (!detail) return;
       const mascotEl = document.querySelector<HTMLElement>('.lp-island-fab-main .lp-mascot');

@@ -478,11 +478,10 @@ export function Footer() {
     velocityY: 0,
     currentOffset: 0,
   });
-  // The closing statement is the landing page's sign-off only — every other
-  // route gets the plain footer.
+  // Show the success banner and playing footer doodles on every route except `/admin`.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const showStatement =
-    pathname === '/' || pathname === '/flicky-talkie' || pathname.startsWith('/flicky-talkie/');
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+  const showStatement = !isAdminRoute;
 
   // Reset elastic cover whenever leaving or returning to `/`.
   useEffect(() => {
@@ -700,9 +699,9 @@ export function Footer() {
           </p>
         </div>
       </section>}
-      {!pathname.startsWith('/admin') && (
+      {!isAdminRoute && (
         <div className={`lp-footer-doodles-anchor${showStatement ? ' has-success-banner' : ''}`}>
-          <FooterDoodles hasSuccessBanner={showStatement} />
+          <FooterDoodles />
         </div>
       )}
       <footer className="site-footer"><div className="container"><div className="footer-top"><div><Brand /></div><div className="footer-links"><div><p>{t('footer.tagline')}<br />{t('footer.tagline2')}</p><button type="button" className="footer-contact-link" onClick={() => setContactOpen(true)}><Mail size={14} />{t('footer.sendMessage')}</button></div></div></div><div className="footer-bottom"><span>{t('footer.copyright')}</span><span className="tiny-lambda"> λ</span></div></div></footer>
