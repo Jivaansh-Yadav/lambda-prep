@@ -19,15 +19,15 @@ import {
   normalizeFlickyPromptOutcome,
   sanitizeFlickyUserId,
 } from './flicky-prompt-log';
-import { AI_DEFAULT_CONFIG, streamNemotronChat } from './nvidia-nemotron-server';
+import { fetchUpstreamStreamWithFallback } from './ai-stream-router';
+import type { RouteMode } from './client-model-filter';
+import { AI_DEFAULT_CONFIG, createThinkTagFilter, prepareNemotronRequest, streamNemotronChat } from './nvidia-nemotron-server';
 import { RateLimiter, formatRetryAfter } from './rate-limit';
 import { ensureV6PromptAndInboxSchema } from './schema-compat-server';
 
 const MAX_BODY_BYTES = 2.5 * 1024 * 1024;
-const STUDENT_MINUTE_LIMIT = { max: 12, windowMs: 60_000 };
-const STUDENT_HOUR_LIMIT = { max: 80, windowMs: 60 * 60_000 };
+const STUDENT_MINUTE_LIMIT = { max: 10, windowMs: 60_000 };
 const studentMinuteLimiter = new RateLimiter({ maxEntries: 5_000 });
-const studentHourLimiter = new RateLimiter({ maxEntries: 5_000 });
 const activeStudentStreams = new Set<string>();
 
 function readClientIpFromRequest(request: Request): string {
@@ -250,9 +250,15 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
     return new Response('Request payload too large (max 2.5 MB).', { status: 413 });
   }
 
-  let body: { messages?: unknown; userId?: unknown; pageContext?: unknown };
+  let body: {
+    messages?: unknown;
+    userId?: unknown;
+    pageContext?: unknown;
+    routeMode?: unknown;
+    excludeModels?: unknown;
+  };
   try {
-    body = (await request.json()) as { messages?: unknown; userId?: unknown; pageContext?: unknown };
+    body = (await request.json()) as typeof body;
   } catch {
     return new Response('Invalid JSON body', { status: 400 });
   }
@@ -261,6 +267,13 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
   if (messages.length === 0) {
     return new Response('Type a question or attach a study file first.', { status: 400 });
   }
+
+  const routeMode = (typeof body.routeMode === 'string' && ['text-only', 'pdf-text', 'vision'].includes(body.routeMode)
+    ? body.routeMode
+    : 'text-only') as RouteMode;
+  const excludeModels = Array.isArray(body.excludeModels)
+    ? body.excludeModels.filter((v): v is string => typeof v === 'string')
+    : [];
 
   const callerIp = readClientIpFromRequest(request);
   const distinctUserId =
@@ -283,16 +296,6 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
         {
           status: 429,
           headers: { 'retry-after': String(Math.ceil(minCheck.retryAfterMs / 1000)) },
-        },
-      );
-    }
-    const hrCheck = studentHourLimiter.hit(rateKey, STUDENT_HOUR_LIMIT);
-    if (hrCheck.limited) {
-      return new Response(
-        `Hourly limit reached (${STUDENT_HOUR_LIMIT.max}/hr). Please retry in ${formatRetryAfter(hrCheck.retryAfterMs)}.`,
-        {
-          status: 429,
-          headers: { 'retry-after': String(Math.ceil(hrCheck.retryAfterMs / 1000)) },
         },
       );
     }
@@ -329,6 +332,8 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
     pageContext?.activePdf?.classSlug ?? null,
   );
   const lockKey = `${distinctUserId}|${callerIp}`;
+
+  let selectedModelUsed = 'groq:llama-3.1-8b-instant';
 
   return createSseResponse(
     async (emit, signal) => {
@@ -369,40 +374,113 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
         const publicWikiContext = selectPublicWikiContext(lastQuery, pageContext?.pathname);
         const groundedSystemPrompt = `${buildFlickySystemPrompt(pageContext)}${doxxmarksContext}${cisceRag.contextText}${publicWikiContext}`;
 
-        const outcome = await streamNemotronChat({
+        const prepared = prepareNemotronRequest({
           keyName: 'NVIDIA_FLICKY_API_KEY',
           systemPrompt: groundedSystemPrompt,
           messages,
           maxTokens: AI_DEFAULT_CONFIG.studentMaxTokens,
-          timeoutMs: AI_DEFAULT_CONFIG.studentTimeoutMs,
           errorStyle: 'flicky',
-          enableWebSearch: true,
-          enableGithubTool: true,
-          signal,
-          onStatus: (st) => emit({ type: 'status', step: st.step, message: st.message }),
-          onSources: (items) => {
-            collectedSources.push(...items);
-            emit({ type: 'sources', items });
-          },
-          onDelta: (text) => {
-            collectedReply += text;
-            emit({ type: 'delta', text });
-          },
         });
+
+        if (!prepared.ok) {
+          emit({
+            type: 'error',
+            message: prepared.response.errorMessage ?? 'AI preparation failed.',
+            httpStatus: prepared.response.httpStatus ?? 500,
+            errorCode: prepared.response.errorCode ?? 'invalid_input',
+          });
+          await logOnce({ ok: false, httpStatus: prepared.response.httpStatus ?? 500, errorCode: 'invalid_input' });
+          return;
+        }
+
+        emit({ type: 'status', step: 'writing', message: 'Writing answer…' });
+
+        const { upstreamResponse, modelUsed } = await fetchUpstreamStreamWithFallback({
+          routeMode,
+          excludeModels,
+          preferredModel: isAdmin && typeof (body as { preferredModel?: unknown }).preferredModel === 'string'
+            ? ((body as { preferredModel?: string }).preferredModel ?? '').trim()
+            : undefined,
+          isAdmin,
+          messages: prepared.apiMessages,
+          temperature: prepared.temperature,
+          maxTokens: prepared.maxTokens,
+          env: {
+            GROQ_API_KEY: getEnvVar('GROQ_API_KEY') ?? getEnvVar('GROK_API_KEY') ?? undefined,
+            GROK_API_KEY: getEnvVar('GROK_API_KEY') ?? undefined,
+            NVIDIA_API_KEY: getEnvVar('NVIDIA_API_KEY') ?? undefined,
+            NVIDIA_NIM_API_KEY: getEnvVar('NVIDIA_NIM_API_KEY') ?? undefined,
+            NVIDIA_FLICKY_API_KEY: getEnvVar('NVIDIA_FLICKY_API_KEY') ?? undefined,
+            NVIDIA_ADMIN_API_KEY: getEnvVar('NVIDIA_ADMIN_API_KEY') ?? undefined,
+          },
+          externalSignal: signal,
+        });
+
+        selectedModelUsed = modelUsed;
+
+        const reader = upstreamResponse.body!.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const thinkFilter = createThinkTagFilter();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          let newlineIdx = buffer.indexOf('\n');
+          while (newlineIdx !== -1) {
+            const line = buffer.slice(0, newlineIdx).trim();
+            buffer = buffer.slice(newlineIdx + 1);
+            newlineIdx = buffer.indexOf('\n');
+
+            if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
+            const dataStr = line.slice(5).trim();
+            if (!dataStr || dataStr === '[DONE]') continue;
+
+            let parsed: {
+              choices?: Array<{
+                delta?: { content?: string | null };
+              }>;
+            };
+            try {
+              parsed = JSON.parse(dataStr);
+            } catch {
+              continue;
+            }
+
+            const chunkText = parsed.choices?.[0]?.delta?.content ?? '';
+            if (chunkText) {
+              const filtered = thinkFilter.push(chunkText);
+              if (filtered) {
+                const piece = collectedReply.length === 0 ? filtered.trimStart() : filtered;
+                if (piece) {
+                  collectedReply += piece;
+                  emit({ type: 'delta', text: piece });
+                }
+              }
+            }
+          }
+        }
+
+        const tail = thinkFilter.flush();
+        if (tail) {
+          const piece = collectedReply.length === 0 ? tail.trimStart() : tail;
+          if (piece) {
+            collectedReply += piece;
+            emit({ type: 'delta', text: piece });
+          }
+        }
 
         const hasVisibleReply = collectedReply.trim().length > 0;
         const normalized = normalizeFlickyPromptOutcome({
-          ok: outcome.ok && hasVisibleReply,
-          httpStatus:
-            outcome.httpStatus ??
-            (outcome.ok && !hasVisibleReply ? 502 : undefined),
-          errorCode:
-            outcome.errorCode ??
-            (outcome.ok && !hasVisibleReply ? 'upstream' : undefined),
+          ok: hasVisibleReply,
+          httpStatus: hasVisibleReply ? 200 : 502,
+          errorCode: hasVisibleReply ? undefined : 'upstream',
         });
         const isTrueSuccess = normalized.responded === 1;
 
-        if (isTrueSuccess && normalized.httpStatus === 200 && answerCacheKey && hasVisibleReply) {
+        if (isTrueSuccess && answerCacheKey && hasVisibleReply) {
           const dedupedSources = Array.from(
             new Map(collectedSources.map((s) => [`${s.url}|${s.title}`, s])).values(),
           );
@@ -412,17 +490,17 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
         await logOnce({
           ok: isTrueSuccess,
           httpStatus: normalized.httpStatus,
-          errorCode: isTrueSuccess ? undefined : (outcome.errorCode ?? 'upstream'),
+          errorCode: isTrueSuccess ? undefined : 'upstream',
         });
 
         if (isTrueSuccess) {
-          emit({ type: 'done', httpStatus: normalized.httpStatus ?? 200 });
+          emit({ type: 'done', httpStatus: 200 });
         } else {
           emit({
             type: 'error',
-            message: outcome.errorMessage ?? 'Fliky hit a snag. Try once more.',
-            httpStatus: normalized.httpStatus ?? undefined,
-            errorCode: outcome.errorCode ?? 'upstream',
+            message: 'Fliky hit a snag. Try once more.',
+            httpStatus: 502,
+            errorCode: 'upstream',
           });
         }
       } catch (err) {
@@ -443,7 +521,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
         activeStudentStreams.delete(lockKey);
       }
     },
-    { 'x-fliky-cache': 'MISS' },
+    { 'x-fliky-cache': 'MISS', 'x-fliky-model': selectedModelUsed },
   );
 }
 
@@ -467,13 +545,11 @@ export async function handleAdminStream(request: Request): Promise<Response> {
     messages?: unknown;
     analytics?: AdminAnalyticsContextPayload | null;
     selectedFiles?: unknown;
+    preferredModel?: unknown;
+    routeMode?: unknown;
   };
   try {
-    body = (await request.json()) as {
-      messages?: unknown;
-      analytics?: AdminAnalyticsContextPayload | null;
-      selectedFiles?: unknown;
-    };
+    body = (await request.json()) as typeof body;
   } catch {
     return new Response('Invalid JSON body', { status: 400 });
   }
@@ -483,6 +559,9 @@ export async function handleAdminStream(request: Request): Promise<Response> {
     return new Response('Enter a codebase or analytics question first.', { status: 400 });
   }
 
+  const preferredModel = typeof body.preferredModel === 'string' ? body.preferredModel.trim() : undefined;
+  const routeMode = typeof body.routeMode === 'string' && body.routeMode === 'admin' ? 'admin' : 'admin';
+
   const lastUserQuery = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
   const selectedFiles = sanitizeSelectedFiles(body.selectedFiles);
   const bundle = buildAdminChatPromptBundle(
@@ -491,45 +570,131 @@ export async function handleAdminStream(request: Request): Promise<Response> {
     selectedFiles,
   );
 
-  return createSseResponse(async (emit, signal) => {
-    emit({
-      type: 'status',
-      step: 'docs',
-      message: `Reading ${bundle.docsCount} repo & wiki docs…`,
-    });
-    if (bundle.codeFilesInjected.length > 0) {
+  let selectedModelUsed = 'nim:nvidia/nemotron-3.5-super-vl';
+
+  return createSseResponse(
+    async (emit, signal) => {
       emit({
         type: 'status',
-        step: 'repomix',
-        message: `Scanning Repomix XML (${bundle.codeFilesInjected.length} code file${bundle.codeFilesInjected.length === 1 ? '' : 's'})…`,
+        step: 'docs',
+        message: `Reading ${bundle.docsCount} repo & wiki docs…`,
       });
-    }
-    if (bundle.usedSources.length > 0) {
-      emit({ type: 'sources', items: bundle.usedSources });
-    }
-    emit({ type: 'status', step: 'writing', message: 'Drafting engineering reply…' });
+      if (bundle.codeFilesInjected.length > 0) {
+        emit({
+          type: 'status',
+          step: 'repomix',
+          message: `Scanning Repomix XML (${bundle.codeFilesInjected.length} code file${bundle.codeFilesInjected.length === 1 ? '' : 's'})…`,
+        });
+      }
+      if (bundle.usedSources.length > 0) {
+        emit({ type: 'sources', items: bundle.usedSources });
+      }
+      emit({ type: 'status', step: 'writing', message: 'Drafting engineering reply…' });
 
-    const outcome = await streamNemotronChat({
-      keyName: 'NVIDIA_ADMIN_API_KEY',
-      systemPrompt: bundle.systemPrompt,
-      messages,
-      maxTokens: AI_DEFAULT_CONFIG.adminMaxTokens,
-      temperature: AI_DEFAULT_CONFIG.adminChatTemp,
-      timeoutMs: 0,
-      errorStyle: 'exact',
-      signal,
-      onDelta: (text) => emit({ type: 'delta', text }),
-    });
-
-    if (outcome.ok) {
-      emit({ type: 'done', httpStatus: outcome.httpStatus ?? 200 });
-    } else {
-      emit({
-        type: 'error',
-        message: outcome.errorMessage ?? 'Upstream error.',
-        httpStatus: outcome.httpStatus,
-        errorCode: outcome.errorCode,
+      const prepared = prepareNemotronRequest({
+        keyName: 'NVIDIA_ADMIN_API_KEY',
+        systemPrompt: bundle.systemPrompt,
+        messages,
+        maxTokens: AI_DEFAULT_CONFIG.adminMaxTokens,
+        temperature: AI_DEFAULT_CONFIG.adminChatTemp,
+        errorStyle: 'exact',
       });
-    }
-  });
+
+      if (!prepared.ok) {
+        emit({
+          type: 'error',
+          message: prepared.response.errorMessage ?? 'Admin AI preparation failed.',
+          httpStatus: prepared.response.httpStatus ?? 500,
+          errorCode: prepared.response.errorCode ?? 'invalid_input',
+        });
+        return;
+      }
+
+      const { upstreamResponse, modelUsed } = await fetchUpstreamStreamWithFallback({
+        routeMode,
+        preferredModel,
+        isAdmin: true,
+        messages: prepared.apiMessages,
+        temperature: prepared.temperature,
+        maxTokens: prepared.maxTokens,
+        env: {
+          GROQ_API_KEY: getEnvVar('GROQ_API_KEY') ?? undefined,
+          NVIDIA_NIM_API_KEY: getEnvVar('NVIDIA_NIM_API_KEY') ?? undefined,
+          NVIDIA_FLICKY_API_KEY: getEnvVar('NVIDIA_FLICKY_API_KEY') ?? undefined,
+          NVIDIA_ADMIN_API_KEY: getEnvVar('NVIDIA_ADMIN_API_KEY') ?? undefined,
+        },
+        externalSignal: signal,
+      });
+
+      selectedModelUsed = modelUsed;
+
+      const reader = upstreamResponse.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const thinkFilter = createThinkTagFilter();
+      let collectedReply = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let newlineIdx = buffer.indexOf('\n');
+        while (newlineIdx !== -1) {
+          const line = buffer.slice(0, newlineIdx).trim();
+          buffer = buffer.slice(newlineIdx + 1);
+          newlineIdx = buffer.indexOf('\n');
+
+          if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === '[DONE]') continue;
+
+          let parsed: {
+            choices?: Array<{
+              delta?: { content?: string | null };
+            }>;
+          };
+          try {
+            parsed = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
+
+          const chunkText = parsed.choices?.[0]?.delta?.content ?? '';
+          if (chunkText) {
+            const filtered = thinkFilter.push(chunkText);
+            if (filtered) {
+              const piece = collectedReply.length === 0 ? filtered.trimStart() : filtered;
+              if (piece) {
+                collectedReply += piece;
+                emit({ type: 'delta', text: piece });
+              }
+            }
+          }
+        }
+      }
+
+      const tail = thinkFilter.flush();
+      if (tail) {
+        const piece = collectedReply.length === 0 ? tail.trimStart() : tail;
+        if (piece) {
+          collectedReply += piece;
+          emit({ type: 'delta', text: piece });
+        }
+      }
+
+      const hasVisibleReply = collectedReply.trim().length > 0;
+      if (hasVisibleReply) {
+        emit({ type: 'done', httpStatus: 200 });
+      } else {
+        emit({
+          type: 'error',
+          message: 'Empty response from admin model.',
+          httpStatus: 502,
+          errorCode: 'upstream',
+        });
+      }
+    },
+    { 'x-fliky-model': selectedModelUsed },
+  );
 }

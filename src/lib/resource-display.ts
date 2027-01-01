@@ -34,6 +34,25 @@ export function stripSubjectPrefix(name: string, subject?: string | null): strin
 }
 
 /**
+ * Strips a trailing file extension (e.g. ".pdf", ".docx", ".zip") from displayed filenames
+ * when the extension/badge is already displayed separately.
+ */
+export function stripFileExtension(name: string): string {
+  const raw = name.trim();
+  if (!raw) return name;
+  return raw.replace(/\.[a-zA-Z0-9]+$/, '').trim();
+}
+
+/**
+ * Formats a resource's display name by removing both the redundant subject prefix
+ * and the trailing file extension suffix.
+ */
+export function formatResourceDisplayName(name: string, subject?: string | null): string {
+  const withoutPrefix = stripSubjectPrefix(name, subject);
+  return stripFileExtension(withoutPrefix);
+}
+
+/**
  * Computes a popout rect that expands around the hovered card just enough to
  * touch the surrounding resource cards' borders (based on the measured grid gap).
  * Stays clamped safely inside the viewport.

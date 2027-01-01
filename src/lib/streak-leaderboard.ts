@@ -58,7 +58,7 @@ export function deriveStudentNumber(localUserId: string): number {
 
 /** Formats an anonymous leaderboard label like `Student 1234` from a student's local ID. */
 export function formatStudentAlias(localUserId: string): string {
-  return `Student ${deriveStudentNumber(localUserId)}`;
+  return `Student #${deriveStudentNumber(localUserId)}`;
 }
 
 /** Computes the all-time longest consecutive streak across recorded daily seconds. */

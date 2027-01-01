@@ -3,12 +3,14 @@ import {
   clampOffsetToViewport,
   computeSmartTooltipPosition,
   computeTouchingPopoutRect,
+  formatResourceDisplayName,
   isRootEditorPickFolderName,
   promoteSubjectRootFoldersToEditorChoice,
+  stripFileExtension,
   stripSubjectPrefix,
 } from './resource-display';
 
-describe('stripSubjectPrefix', () => {
+describe('stripSubjectPrefix & stripFileExtension', () => {
   it('strips leading subject prefix with dash, en-dash, em-dash, or colon', () => {
     expect(stripSubjectPrefix('Chemistry - Notes.pdf', 'Chemistry')).toBe('Notes.pdf');
     expect(stripSubjectPrefix('Chemistry – MCQs 2025.pdf', 'Chemistry')).toBe('MCQs 2025.pdf');
@@ -21,6 +23,18 @@ describe('stripSubjectPrefix', () => {
     expect(stripSubjectPrefix('Organic Chemistry Notes.pdf', 'Chemistry')).toBe('Organic Chemistry Notes.pdf');
     expect(stripSubjectPrefix('Chemistry - Notes.pdf', '')).toBe('Chemistry - Notes.pdf');
     expect(stripSubjectPrefix('Chemistry - ', 'Chemistry')).toBe('Chemistry - ');
+  });
+
+  it('strips trailing file extensions cleanly', () => {
+    expect(stripFileExtension('Notes.pdf')).toBe('Notes');
+    expect(stripFileExtension('Chapter 1 - Light.docx')).toBe('Chapter 1 - Light');
+    expect(stripFileExtension('Sample_Paper.ZIP')).toBe('Sample_Paper');
+    expect(stripFileExtension('NoExtension')).toBe('NoExtension');
+  });
+
+  it('formats resource display name by removing both subject prefix and file extension', () => {
+    expect(formatResourceDisplayName('Chemistry - Notes.pdf', 'Chemistry')).toBe('Notes');
+    expect(formatResourceDisplayName('Physics – Sample Paper - 01.PDF', 'Physics')).toBe('Sample Paper - 01');
   });
 });
 

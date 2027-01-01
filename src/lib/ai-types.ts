@@ -33,6 +33,7 @@ export interface AiResponseMeta {
   cached?: boolean | undefined;
   elapsedMs?: number | undefined;
   partial?: boolean | undefined;
+  modelUsed?: string | undefined;
 }
 
 export interface AiMessage {

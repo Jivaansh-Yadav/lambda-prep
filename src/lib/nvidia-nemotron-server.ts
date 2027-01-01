@@ -40,7 +40,7 @@ const REQUEST_TIMEOUT_MS = AI_DEFAULT_CONFIG.requestTimeoutMs;
 const MAX_HISTORY_MESSAGES = AI_DEFAULT_CONFIG.maxHistoryMessages;
 const HISTORY_ATTACHMENT_TEXT_CAP = AI_DEFAULT_CONFIG.historyAttachmentTextCap;
 
-export type NemotronKeyName = 'NVIDIA_FLICKY_API_KEY' | 'NVIDIA_ADMIN_API_KEY';
+export type NemotronKeyName = 'NVIDIA_API_KEY' | 'NVIDIA_FLICKY_API_KEY' | 'NVIDIA_ADMIN_API_KEY' | 'NVIDIA_NIM_API_KEY';
 
 type OpenAiContentPart =
   | { type: 'text'; text: string }
@@ -95,6 +95,8 @@ const GITHUB_FILE_TOOL = {
 
 /** True when the requested NVIDIA API key is set in the runtime environment. */
 export const isNemotronKeyConfigured = createServerOnlyFn((keyName: NemotronKeyName): boolean => {
+  const primary = getEnvVar('NVIDIA_API_KEY')?.trim();
+  if (primary) return true;
   const value = getEnvVar(keyName)?.trim();
   return Boolean(value && value.length > 0);
 });
@@ -140,7 +142,7 @@ function extractUpstreamErrorDetail(rawText: string): string {
  * Incrementally strips `<think>...</think>` blocks from streamed tokens so
  * internal reasoning never flashes into the student/admin chat UI.
  */
-function createThinkTagFilter() {
+export function createThinkTagFilter() {
   let pending = '';
   let insideThink = false;
   let sawThink = false;
@@ -210,7 +212,7 @@ function createThinkTagFilter() {
   };
 }
 
-function prepareNemotronRequest(params: {
+export function prepareNemotronRequest(params: {
   keyName: NemotronKeyName;
   systemPrompt: string;
   messages: AiMessage[];

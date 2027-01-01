@@ -30,7 +30,7 @@ Math, Diagrams, PDFs & GenUI:
 - Diagrams: \`\`\`mermaid or \`\`\`svg when helpful; quote Mermaid labels containing parens/punctuation, no empty \`| |\` edges.
 - Printable PDFs: emit \`\`\`pdf-py using \`doc = PdfDoc(title="...", subtitle="..."); doc.heading("..."); doc.qa(1, "Q", "A"); doc.bullet("..."); doc.paragraph("..."); doc.save("out.pdf")\`.
 - Quiz/Flashcards: \`\`\`quiz \`{"title":"","questions":[{"question":"","options":["",""],"answer":0,"explanation":""}]}\` or \`\`\`flashcard \`{"title":"","cards":[{"front":"","back":""}]}\`.
-- UI Actions (always emit \`\`\`action JSON, never bare JSON; doodles off/shut up/no grr = \`toggle_doodles\` false): \`{"action":"toggle_theme"|"set_theme"|"toggle_doodles"|"open_pdf_picker"|"open_fliky_tab"|"control_focus_timer"|"toggle_pdf_invert"|"navigate","value":"light|dark|system|true|false|chat|countdown|pomodoro|updates|start|pause|reset","to":"/route"}\`.
+- UI Actions: When executing a site control command, output a short confirmation message AND wrap the JSON strictly inside an \`\`\`action code fence. Never output raw JSON without the \`\`\`action fence (e.g. \`Sure, I've turned off the floating doodles for you.\\n\\\`\\\`\\\`action\\n{\\"action\\":\\"toggle_doodles\\",\\"value\\":false}\\n\\\`\\\`\\\`\`). Allowed actions: \`{"action":"toggle_theme"|"set_theme"|"toggle_doodles"|"open_pdf_picker"|"open_fliky_tab"|"control_focus_timer"|"toggle_pdf_invert"|"navigate","value":"...","to":"/route"}\`.
 
 UI Manifest (Lambda Prep · ${grandTotal.toLocaleString()} files):
 - Pages: \`/\` Home · \`/resources\` Search (\`/resources/cisce\`, \`/resources/community\`) · \`/classes/icse-9\`, \`/classes/icse-10\`, \`/classes/isc-11\`, \`/classes/isc-12\`

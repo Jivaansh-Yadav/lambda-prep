@@ -15,8 +15,8 @@ describe('streak-leaderboard pure helpers', () => {
     const b = formatStudentAlias('stu_beta999999');
 
     expect(a1).toBe(a2);
-    expect(a1).toMatch(/^Student \d+$/);
-    expect(b).toMatch(/^Student \d+$/);
+    expect(a1).toMatch(/^Student #\d+$/);
+    expect(b).toMatch(/^Student #\d+$/);
     expect(a1).not.toBe(b);
     expect(deriveStudentNumber('stu_alpha123456')).toBeGreaterThanOrEqual(1);
     expect(deriveStudentNumber('stu_alpha123456')).toBeLessThanOrEqual(9999);
@@ -57,7 +57,7 @@ describe('streak-leaderboard pure helpers', () => {
     expect(res.you).not.toBeNull();
     expect(res.you!.rank).toBe(3);
     expect(res.you!.isYou).toBe(true);
-    expect(res.you!.displayName).toMatch(/^Student \d+$/);
+    expect(res.you!.displayName).toMatch(/^Student #\d+$/);
 
     const json = JSON.stringify(res);
     expect(json).not.toContain('stu_leader');

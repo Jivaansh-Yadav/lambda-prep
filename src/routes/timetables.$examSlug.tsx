@@ -714,12 +714,13 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
             </div>
           </div>
           <div className="timetable-upcoming-strip-meta">
-            <span>
-              <CalendarDays size={15} aria-hidden="true" /> {upcoming.entry.dayLabel},{' '}
-              {upcoming.entry.dateLabel}
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CalendarDays size={15} className="shrink-0 text-primary" aria-hidden="true" />
+              <span>{upcoming.entry.dayLabel}, {upcoming.entry.dateLabel}</span>
             </span>
-            <span>
-              <Clock size={15} aria-hidden="true" /> {upcoming.startTime} · {upcoming.duration}
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Clock size={15} className="shrink-0 text-primary" aria-hidden="true" />
+              <span>{upcoming.startTime} · {upcoming.duration}</span>
             </span>
             <span className="timetable-upcoming-reading">
               {t('timetable.popup.readingNote')

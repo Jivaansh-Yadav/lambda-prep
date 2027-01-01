@@ -386,3 +386,49 @@ export function resolveDirectSiteControlIntent(userPrompt: string): AiFrontendAc
 
   return actions;
 }
+
+/**
+ * Extracts both fenced ```action blocks and bare {"action": ...} JSON objects,
+ * stripping them from the visible chat bubble and returning clean text and action payloads.
+ */
+export function extractAndStripSiteActions(rawText: string): {
+  cleanedText: string;
+  actions: AiFrontendActionData[];
+} {
+  if (!rawText) return { cleanedText: '', actions: [] };
+  const actions = extractAiActionsFromContent(rawText);
+
+  const actionRegex = /```action\s*([\s\S]*?)\s*```|\{\s*"action"\s*:\s*"[^"]+"[\s\S]*?\}/g;
+
+  const cleanedText = rawText
+    .replace(actionRegex, (fullMatch, fencedJson) => {
+      const candidate = (fencedJson ?? fullMatch).trim();
+      const parsed = parseAiActionBlock(candidate);
+      if (parsed) {
+        return '';
+      }
+      return fullMatch;
+    })
+    .trim();
+
+  return { cleanedText: cleanedText || rawText.replace(actionRegex, '').trim(), actions };
+}
+
+/**
+ * Hides trailing unclosed ```action or bare {"action": ...} JSON during active streaming
+ * so raw JSON brackets never flicker across the student's screen.
+ */
+export function sanitizeStreamingText(text: string): string {
+  if (!text) return '';
+  let clean = text;
+  const openFence = clean.lastIndexOf('```action');
+  const closeFence = clean.lastIndexOf('```');
+  if (openFence !== -1 && closeFence <= openFence) {
+    clean = clean.slice(0, openFence).trimEnd();
+  }
+  const bareJsonIdx = clean.lastIndexOf('{"action":');
+  if (bareJsonIdx !== -1 && !clean.slice(bareJsonIdx).includes('}')) {
+    clean = clean.slice(0, bareJsonIdx).trimEnd();
+  }
+  return clean;
+}

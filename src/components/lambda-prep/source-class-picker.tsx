@@ -55,7 +55,7 @@ import { StreamTabs } from '@/components/lambda-prep/stream-tabs';
 import { Button } from '@/components/ui/button';
 import { CommunityLinks } from '@/components/lambda-prep/community-links';
 import { PaperStatusToggle } from '@/components/lambda-prep/paper-status-toggle';
-import { promoteSubjectRootFoldersToEditorChoice, stripSubjectPrefix } from '@/lib/resource-display';
+import { formatResourceDisplayName, promoteSubjectRootFoldersToEditorChoice } from '@/lib/resource-display';
 
 export type SourceId = 'cisce' | 'community';
 
@@ -109,7 +109,7 @@ function FileCard({ item, subject, onClick }: { item: ResourceItem; subject?: st
   const sizeBytes = item.size == null ? null : Number(item.size);
   const sizeLabel = formatFileSize(sizeBytes);
   const resourceHref = buildLambdaResourceHref(item);
-  const displayName = stripSubjectPrefix(item.name, subject);
+  const displayName = formatResourceDisplayName(item.name, subject);
   return (
     <div className="resource-file-card-wrap">
       <button
@@ -204,7 +204,7 @@ function SearchFileCard({
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
       <span className="resource-file-name">
         <HighlightedFilename
-          name={entry.item.name}
+          name={formatResourceDisplayName(entry.item.name, subject)}
           highlightTerms={highlightTerms}
           matchMode={matchMode}
           rawQuery={rawQuery}
@@ -273,7 +273,7 @@ function HitFileCard({
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
       <span className="resource-file-name">
         <HighlightedFilename
-          name={entry.item.name}
+          name={formatResourceDisplayName(entry.item.name, entry.subject)}
           highlightTerms={highlightTerms}
           matchMode={matchMode}
           rawQuery={rawQuery}

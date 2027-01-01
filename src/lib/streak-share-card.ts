@@ -308,7 +308,8 @@ export async function generateStreakShareApng(payload: StreakShareCardPayload): 
     // Student label pill + flame tier label
     ctx.fillStyle = payload.fire.coreHex;
     ctx.font = '700 13px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`${payload.displayName} (You)  •  ${payload.rank.label}`, 32, 86);
+    const cardRankPart = payload.leaderboardRank !== null ? `Rank #${payload.leaderboardRank}  •  ` : '';
+    ctx.fillText(`${payload.displayName} (You)  •  ${cardRankPart}${payload.rank.label}`, 32, 86);
 
     // Hero Streak headline
     ctx.fillStyle = '#ffffff';

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { ArrowRight, CalendarDays, Clock, ExternalLink } from 'lucide-react';
+import { ArrowRight, CalendarDays, Clock } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { BackLink } from '@/components/lambda-prep/back-link';
 import { useI18n } from '@/lib/i18n';
@@ -53,10 +53,6 @@ function TimetablesIndexPage() {
         {TIMETABLES.map((timetable) => {
           const upcoming = now ? getUpcomingExam(timetable, now) : null;
           const linkedCount = countLinkedCatalogueSubjects(timetable);
-          const ctaLabel =
-            timetable.board === 'ICSE'
-              ? t('timetable.popup.viewIcse')
-              : t('timetable.popup.viewIsc');
 
           return (
             <article key={timetable.slug} className="timetable-index-card">
@@ -82,37 +78,29 @@ function TimetablesIndexPage() {
                     <span className="timetable-popup-countdown">{formatDays(upcoming, t)}</span>
                   </div>
                   <p className="timetable-popup-subject">{upcoming.subjectSummary}</p>
-                  <p className="timetable-popup-datetime">
-                    <span>
-                      <CalendarDays size={14} aria-hidden="true" /> {upcoming.entry.dayLabel},{' '}
-                      {upcoming.entry.dateLabel}
+                  <div className="timetable-popup-datetime flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-muted-foreground">
+                    <span className="timetable-popup-datetime-item inline-flex items-center gap-1.5 font-medium text-foreground">
+                      <CalendarDays size={14} className="shrink-0 text-primary" aria-hidden="true" />
+                      <span>{upcoming.entry.dayLabel}, {upcoming.entry.dateLabel}</span>
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      <Clock size={14} aria-hidden="true" /> {upcoming.startTime} ({upcoming.duration})
+                    <span aria-hidden="true" className="text-muted-foreground/50">·</span>
+                    <span className="timetable-popup-datetime-item inline-flex items-center gap-1.5 font-medium text-foreground">
+                      <Clock size={14} className="shrink-0 text-primary" aria-hidden="true" />
+                      <span>{upcoming.startTime} ({upcoming.duration})</span>
                     </span>
-                  </p>
+                  </div>
                 </div>
               )}
 
-              <div className="timetable-index-actions">
+              <div className="timetable-index-actions mt-auto pt-2">
                 <Link
                   to="/timetables/$examSlug"
                   params={{ examSlug: timetable.slug }}
-                  className="timetable-popup-cta"
+                  className="timetable-popup-cta flex items-center justify-between w-full rounded-2xl bg-primary px-5 py-3.5 font-extrabold text-primary-foreground shadow-sm hover:bg-primary/90 transition-all group"
                 >
-                  <span>{ctaLabel}</span>
-                  <ArrowRight size={16} aria-hidden="true" />
+                  <span>Open {timetable.board} 2027 Timetable</span>
+                  <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </Link>
-                <a
-                  href={timetable.officialPdfUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="timetable-pdf-link"
-                >
-                  <span>{t('timetable.page.viewPdf')}</span>
-                  <ExternalLink size={15} aria-hidden="true" />
-                </a>
               </div>
             </article>
           );

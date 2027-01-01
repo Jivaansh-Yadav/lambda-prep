@@ -32,6 +32,7 @@ export function AdminAiChatPanel({
   const [docCount, setDocCount] = useState<number>(0);
   const [availableFiles, setAvailableFiles] = useState<string[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const [preferredModel, setPreferredModel] = useState<string>('auto');
 
   useEffect(() => {
     let cancelled = false;
@@ -52,34 +53,62 @@ export function AdminAiChatPanel({
   }, []);
 
   return (
-    <AiChatPanel
-      scope="admin"
-      variant="full"
-      title="Fliky (Admin)"
-      subtitle={
-        docCount > 0
-          ? `${docCount} docs · Repo tree · GitHub raw${selectedFiles.length > 0 ? ` (${selectedFiles.length} pinned)` : ''} · ${analytics.rangeLabel}`
-          : `Docs + ${analytics.rangeLabel} snapshot`
-      }
-      placeholder="Ask Fliky about code, D1, or analytics"
-      starters={ADMIN_STARTERS}
-      configured={configured}
-      unconfiguredHint="Add NVIDIA_ADMIN_API_KEY in server secrets to enable Admin Fliky."
-      availableContextFiles={availableFiles}
-      selectedContextFiles={selectedFiles}
-      onChangeSelectedContextFiles={setSelectedFiles}
-      sendMessage={(messages) =>
-        askAdminAiChat({ data: { messages, analytics, selectedFiles } })
-      }
-      streamMessage={(messages, onUpdate, meta) =>
-        streamAiChatRequest({
-          endpoint: ADMIN_STREAM_ENDPOINT,
-          body: { messages, analytics, selectedFiles },
-          onUpdate,
-          onStatus: meta?.onStatus,
-          onSources: meta?.onSources,
-        })
-      }
-    />
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/50 px-3 py-2 text-xs">
+        <span className="font-semibold text-foreground">Admin AI Model Override:</span>
+        <select
+          value={preferredModel}
+          onChange={(e) => setPreferredModel(e.target.value)}
+          className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+          aria-label="Select admin AI model"
+        >
+          <option value="auto">Auto (Super VL → GPT-OSS 120B)</option>
+          <option value="nim:nvidia/nemotron-3.5-super-vl">Nemotron 3.5 Super VL (Vision + Context)</option>
+          <option value="groq:openai/gpt-oss-120b">GPT-OSS 120B (Fast Coding)</option>
+          <option value="groq:openai/gpt-oss-20b">GPT-OSS 20B (Quick Checks)</option>
+          <option value="nim:nvidia/nemotron-3.5-lightning">Nemotron 3.5 Lightning (Fast NIM)</option>
+        </select>
+      </div>
+
+      <AiChatPanel
+        scope="admin"
+        variant="full"
+        title="Fliky (Admin)"
+        subtitle={
+          docCount > 0
+            ? `${docCount} docs · Repo tree · GitHub raw${selectedFiles.length > 0 ? ` (${selectedFiles.length} pinned)` : ''} · ${analytics.rangeLabel}`
+            : `Docs + ${analytics.rangeLabel} snapshot`
+        }
+        placeholder="Ask Fliky about code, D1, or analytics"
+        starters={ADMIN_STARTERS}
+        configured={configured}
+        unconfiguredHint="Add NVIDIA_ADMIN_API_KEY in server secrets to enable Admin Fliky."
+        availableContextFiles={availableFiles}
+        selectedContextFiles={selectedFiles}
+        onChangeSelectedContextFiles={setSelectedFiles}
+        preferredModel={preferredModel}
+        onChangePreferredModel={setPreferredModel}
+        sendMessage={(messages) =>
+          askAdminAiChat({ data: { messages, analytics, selectedFiles } })
+        }
+        streamMessage={(messages, onUpdate, meta) =>
+          streamAiChatRequest({
+            endpoint: ADMIN_STREAM_ENDPOINT,
+            body: {
+              messages,
+              analytics,
+              selectedFiles,
+              routeMode: 'admin',
+              preferredModel: preferredModel !== 'auto' ? preferredModel : undefined,
+              excludeModels: meta?.excludeModels,
+              escalate: meta?.escalate,
+            },
+            onUpdate,
+            onStatus: meta?.onStatus,
+            onSources: meta?.onSources,
+          })
+        }
+      />
+    </div>
   );
 }

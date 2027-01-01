@@ -19,6 +19,7 @@ import {
   type RawSearchableFile,
 } from '@/lib/advanced-search';
 import { formatFileSize } from '@/lib/format';
+import { formatResourceDisplayName } from '@/lib/resource-display';
 
 import { useAdvancedFileSearch } from '@/hooks/use-advanced-file-search';
 import { AdvancedSearchBar, HighlightedFilename } from '@/components/lambda-prep/advanced-search-bar';
@@ -81,6 +82,8 @@ function GlobalHitCard({
   const metaParts = [meta.label, sourceLabel, entry.primaryYear, sizeLabel].filter(Boolean) as string[];
   const locationParts = [classLabel, entry.subject, entry.folderTrail || undefined].filter(Boolean) as string[];
 
+  const displayName = formatResourceDisplayName(entry.item.name, entry.subject);
+
   return (
     <Link
       to={sourcePath}
@@ -99,7 +102,7 @@ function GlobalHitCard({
       <span className="resource-file-icon"><Icon size={26} strokeWidth={1.6} /></span>
       <span className="resource-file-name">
         <HighlightedFilename
-          name={entry.item.name}
+          name={displayName}
           highlightTerms={highlightTerms}
           matchMode={matchMode}
           rawQuery={rawQuery}

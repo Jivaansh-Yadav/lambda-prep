@@ -166,6 +166,7 @@ export async function streamAiChatRequest(params: {
   }
 
   const cacheHeader = response.headers.get('x-fliky-cache');
+  const modelUsed = response.headers.get('x-fliky-model') ?? undefined;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -322,6 +323,7 @@ export async function streamAiChatRequest(params: {
         httpStatus: 206,
         cached: cacheHit || undefined,
         elapsedMs: totalMs,
+        modelUsed,
         reply: fullText.trimEnd(),
         sources: sources.length > 0 ? sources : undefined,
       };
@@ -330,6 +332,7 @@ export async function streamAiChatRequest(params: {
       ok: false,
       httpStatus: 504,
       elapsedMs: totalMs,
+      modelUsed,
       errorCode: 'upstream',
       errorMessage: '504',
     };
@@ -350,6 +353,7 @@ export async function streamAiChatRequest(params: {
         httpStatus: 206,
         cached: cacheHit || undefined,
         elapsedMs: totalMs,
+        modelUsed,
         reply: fullText.trimEnd(),
         sources: sources.length > 0 ? sources : undefined,
       };
@@ -358,6 +362,7 @@ export async function streamAiChatRequest(params: {
       ok: false,
       httpStatus: 502,
       elapsedMs: totalMs,
+      modelUsed,
       errorCode: 'upstream',
       errorMessage: '502',
     };
@@ -377,6 +382,7 @@ export async function streamAiChatRequest(params: {
         httpStatus: 206,
         cached: cacheHit || undefined,
         elapsedMs: totalMs,
+        modelUsed,
         reply: fullText,
         sources: sources.length > 0 ? sources : undefined,
       };
@@ -392,6 +398,7 @@ export async function streamAiChatRequest(params: {
       ok: false,
       httpStatus: 499,
       elapsedMs: totalMs,
+      modelUsed,
       errorCode: 'upstream',
       errorMessage: 'Request cancelled.',
     };
@@ -399,7 +406,7 @@ export async function streamAiChatRequest(params: {
 
   if (lastError) {
     if (!fullText.trim()) {
-      return { ...lastError, elapsedMs: lastError.elapsedMs ?? totalMs };
+      return { ...lastError, modelUsed: modelUsed ?? lastError.modelUsed, elapsedMs: lastError.elapsedMs ?? totalMs };
     }
     const partialReply = fullText.trimEnd();
     params.onUpdate(partialReply);
@@ -408,6 +415,7 @@ export async function streamAiChatRequest(params: {
       httpStatus: 206,
       cached: cacheHit || undefined,
       elapsedMs: totalMs,
+      modelUsed,
       reply: partialReply,
       sources: sources.length > 0 ? sources : undefined,
     };
@@ -424,6 +432,7 @@ export async function streamAiChatRequest(params: {
       ok: false,
       httpStatus: 502,
       elapsedMs: totalMs,
+      modelUsed,
       errorCode: 'upstream',
       errorMessage: 'Empty streamed response.',
     };
@@ -444,6 +453,7 @@ export async function streamAiChatRequest(params: {
     httpStatus: doneStatus,
     cached: cacheHit || undefined,
     elapsedMs: totalMs,
+    modelUsed,
     reply: fullText,
     sources: sources.length > 0 ? sources : undefined,
   };

@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { classifyPromptClientSide, type RouteMode } from '@/lib/client-model-filter';
 import { AiGhostLoader, AiMarkdown } from '@/components/lambda-prep/ai-markdown';
 import { LambdaMascot } from '@/components/lambda-prep/lambda-mascot';
 import {
@@ -48,7 +49,9 @@ import type {
 import { executeFrontendAction } from '@/lib/ai-action-executor';
 import {
   extractAiActionsFromContent,
+  extractAndStripSiteActions,
   resolveDirectSiteControlIntent,
+  sanitizeStreamingText,
 } from '@/lib/ai-genui';
 import { formatClientAiError, formatExactAdminAiError } from '@/lib/ai-error-format';
 import {
@@ -114,12 +117,17 @@ export interface AiChatPanelProps {
   availableContextFiles?: readonly string[] | undefined;
   selectedContextFiles?: readonly string[] | undefined;
   onChangeSelectedContextFiles?: ((next: string[]) => void) | undefined;
+  preferredModel?: string | undefined;
   sendMessage: (messages: AiMessage[], meta?: { userId: string }) => Promise<AiChatResponse>;
   streamMessage?: (
     messages: AiMessage[],
     onUpdate: (fullText: string) => void,
     meta?: {
       userId: string;
+      routeMode?: RouteMode;
+      excludeModels?: string[];
+      escalate?: boolean;
+      preferredModel?: string;
       onStatus?: (status: AiStatusEventPayload) => void;
       onSources?: (items: AiSourceItem[]) => void;
     },
@@ -234,22 +242,29 @@ function formatDurationCompact(ms: number): string {
 function AiResponseStatusRow({
   msg,
   compact,
+  scope,
+  onEscalate,
 }: {
   msg: AiMessage;
   compact: boolean;
+  scope: AiChatScope;
+  onEscalate?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const meta = msg.responseMeta;
   const log = msg.statusLog;
   if (!meta && (!log || log.length === 0)) return null;
 
-  const badgeLabel = meta?.cached
-    ? 'Cached'
-    : meta?.partial || meta?.httpStatus === 206
-      ? 'Partial 206'
-      : typeof meta?.httpStatus === 'number'
-        ? `${meta.httpStatus}`
-        : null;
+  const isStudent = scope === 'flicky';
+  const badgeLabel = isStudent
+    ? null
+    : meta?.cached
+      ? 'Cached'
+      : meta?.partial || meta?.httpStatus === 206
+        ? 'Partial 206'
+        : typeof meta?.httpStatus === 'number'
+          ? `${meta.httpStatus}`
+          : null;
   const isHttpError =
     typeof meta?.httpStatus === 'number' && (meta.httpStatus < 200 || meta.httpStatus >= 400);
   const badgeTone = msg.isError || isHttpError
@@ -260,13 +275,23 @@ function AiResponseStatusRow({
         ? 'is-partial'
         : 'is-ok';
 
+  const modelUsed = meta?.modelUsed;
+  const showThinkHarder =
+    modelUsed === 'groq:openai/gpt-oss-20b' || modelUsed === 'nim:nvidia/nemotron-3.5-lightning';
+  const showTryStronger = modelUsed === 'groq:openai/gpt-oss-120b';
+
   return (
     <div className={`lp-ai-persisted-status${compact ? ' is-compact' : ''}`} data-testid="ai-persisted-status">
-      <div className="lp-ai-persisted-status-head">
+      <div className="lp-ai-persisted-status-head flex flex-wrap items-center gap-2">
         {badgeLabel && (
           <span className={`lp-ai-status-code ${badgeTone}`}>
             <span className="lp-ai-status-code-dot" aria-hidden="true" />
             {badgeLabel}
+          </span>
+        )}
+        {!isStudent && modelUsed && (
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground" title={modelUsed}>
+            {modelUsed.replace(/^(groq:|nim:)/, '')}
           </span>
         )}
         {typeof meta?.elapsedMs === 'number' && Number.isFinite(meta.elapsedMs) && (
@@ -275,20 +300,38 @@ function AiResponseStatusRow({
         {log && log.length > 0 && (
           <button
             type="button"
-            className="lp-ai-status-trace-btn"
+            className="lp-ai-status-trace-btn inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary hover:bg-primary/20 transition-all shadow-xs"
             onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
           >
-            {expanded ? 'Hide steps' : `${log.length} step${log.length === 1 ? '' : 's'}`}
+            <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" aria-hidden="true" />
+            {expanded ? 'Hide thinking steps' : `View ${log.length} thinking step${log.length === 1 ? '' : 's'}`}
+          </button>
+        )}
+        {onEscalate && (showThinkHarder || showTryStronger) && (
+          <button
+            type="button"
+            className="ml-auto inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 transition-colors"
+            onClick={onEscalate}
+          >
+            {showThinkHarder ? '✨ Not satisfied? Think harder' : '✨ Try stronger model'}
           </button>
         )}
       </div>
       {expanded && log && log.length > 0 && (
-        <ol className="lp-ai-status-trace-list">
-          {log.map((entry, idx) => (
-            <li key={`${entry.step}-${idx}`}>{entry.message}</li>
-          ))}
-        </ol>
+        <div className="mt-2 rounded-lg border border-primary/20 bg-card/90 p-3 shadow-md backdrop-blur-sm animate-in fade-in slide-in-from-top-1 duration-200">
+          <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-primary">Fliky Working Trace</p>
+          <ol className="space-y-2">
+            {log.map((entry, idx) => (
+              <li key={`${entry.step}-${idx}`} className="flex items-start gap-2 text-xs text-foreground/90">
+                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/20 text-[10px] font-bold text-primary">
+                  {idx + 1}
+                </span>
+                <span className="min-w-0 flex-1">{entry.message}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
     </div>
   );
@@ -812,7 +855,12 @@ export function AiChatPanel({
     textareaRef.current?.focus();
   };
 
-  const dispatchTurn = async (textToSend: string, attachedToSend: AiAttachment[], existingConv?: AiConversation | null) => {
+  const dispatchTurn = async (
+    textToSend: string,
+    attachedToSend: AiAttachment[],
+    existingConv?: AiConversation | null,
+    options?: { escalate?: boolean; excludeModels?: string[] },
+  ) => {
     const trimmed = textToSend.trim();
     if ((!trimmed && attachedToSend.length === 0) || sending) return;
 
@@ -854,6 +902,17 @@ export function AiChatPanel({
     const userId = getOrCreateFlickyUserId();
     const turnStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
+    const hasImage = attachedToSend.some(
+      (a) => a.kind === 'image' || (a.imageDataUrls && a.imageDataUrls.length > 0),
+    );
+    const pdfExtracted = attachedToSend.find((a) => a.extractedText)?.extractedText;
+    const classified = classifyPromptClientSide({
+      prompt: trimmed,
+      hasImageFile: hasImage,
+      pdfExtractedText: pdfExtracted,
+      escalate: options?.escalate,
+    });
+
     const outboundMessages = stripHistoryAttachmentImages(convWithUser.messages);
     logDevEvent('ai', `Dispatching ${scope} turn`, {
       level: 'info',
@@ -870,6 +929,10 @@ export function AiChatPanel({
             },
             {
               userId,
+              routeMode: classified.routeMode,
+              excludeModels: options?.excludeModels,
+              escalate: options?.escalate,
+              preferredModel,
               onStatus: (st) => {
                 setStreamingStatus(st);
                 const log = streamingStatusLogRef.current;
@@ -916,6 +979,7 @@ export function AiChatPanel({
           cached: response.cached || undefined,
           elapsedMs: turnElapsedMs,
           partial: response.httpStatus === 206 || undefined,
+          modelUsed: response.modelUsed,
         },
         isError: !response.ok,
       };
@@ -979,17 +1043,27 @@ export function AiChatPanel({
     }
   };
 
-  const handleRetryLast = () => {
+  const handleEscalateMessage = (msg: AiMessage) => {
     if (!activeConversation || sending) return;
     const msgs = [...activeConversation.messages];
-    if (msgs[msgs.length - 1]?.isError) msgs.pop();
-    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-    if (!lastUser) return;
-    const trimmedMsgs = msgs.slice(0, -1);
-    void dispatchTurn(lastUser.content, lastUser.attachments ?? [], {
-      ...activeConversation,
-      messages: trimmedMsgs,
-    });
+    const msgIdx = msgs.findIndex((m) => m.id === msg.id);
+    if (msgIdx === -1) return;
+    const previousModelUsed = msg.responseMeta?.modelUsed;
+    const priorUserMsg = [...msgs.slice(0, msgIdx)].reverse().find((m) => m.role === 'user');
+    if (!priorUserMsg) return;
+    const trimmedMsgs = msgs.slice(0, msgIdx);
+    void dispatchTurn(
+      priorUserMsg.content,
+      priorUserMsg.attachments ?? [],
+      {
+        ...activeConversation,
+        messages: trimmedMsgs,
+      },
+      {
+        escalate: true,
+        excludeModels: previousModelUsed ? [previousModelUsed] : undefined,
+      },
+    );
   };
 
   const handleCopyMessage = (msg: AiMessage) => {
@@ -1483,7 +1557,11 @@ export function AiChatPanel({
 
               {msg.role === 'assistant' ? (
                 <>
-                  <AiResponseStatusRow msg={msg} compact={variant === 'compact'} />
+                  <AiResponseStatusRow
+                    msg={msg}
+                    compact={variant === 'compact'}
+                    onEscalate={msg.role === 'assistant' ? () => handleEscalateMessage(msg) : undefined}
+                  />
                   <AiMarkdown content={msg.content} compact={variant === 'compact'} />
                   {msg.sources && msg.sources.length > 0 && (
                     <AiSourcesStrip

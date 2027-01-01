@@ -50,7 +50,7 @@ import { WATCH_TOUR_STEPS } from '@/components/lambda-prep/onboarding-steps';
 import { PaperStatusToggle } from '@/components/lambda-prep/paper-status-toggle';
 import { fetchPreviewStats, readCachedStats, type PreviewStats } from '@/components/lambda-prep/pdf-card-hover-preview';
 import { formatCompactCount } from '@/lib/pdf-hover-preview';
-import { stripSubjectPrefix } from '@/lib/resource-display';
+import { formatResourceDisplayName } from '@/lib/resource-display';
 import { playPopSound } from '@/lib/ui-sounds';
 
 interface ResourceWatchProps {
@@ -382,7 +382,7 @@ function SidebarSection({
             const itemHref = buildSidebarItemUrl(shareUrl, item);
             const itemSizeLabel = formatFileSize(item.size == null ? null : Number(item.size)) ?? '';
             const tone = isItemImage ? 'purple' : kind === 'xlsx' ? 'green' : kind === 'docx' ? 'blue' : kind === 'pptx' ? 'amber' : 'rose';
-            const displayName = stripSubjectPrefix(item.name, subject);
+            const displayName = formatResourceDisplayName(item.name, subject);
             return (
               <div
                 key={item.id}
@@ -426,7 +426,7 @@ function SidebarSection({
             const itemHref = buildSidebarItemUrl(shareUrl, item);
             const itemSizeLabel = formatFileSize(item.size == null ? null : Number(item.size)) ?? '';
             const metaLabel = isItemImage ? 'Image' : kind.toUpperCase();
-            const displayName = stripSubjectPrefix(item.name, subject);
+            const displayName = formatResourceDisplayName(item.name, subject);
             return (
               <SidebarRow
                 key={item.id}
