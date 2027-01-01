@@ -16,6 +16,7 @@ import {
 } from '@/lib/advanced-search';
 import { formatFileSize } from '@/lib/format';
 import { usePersistedFilters } from '@/lib/search-state';
+import { buildActivePdfPath, setActiveStudyPdf } from '@/lib/active-pdf-context';
 
 import {
   buildResourceShareUrl,
@@ -691,11 +692,42 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onFileChange identity is host-owned
   }, [md5, file, subjectDataReady, openEntry]);
 
+  // Publish active open PDF so Fliky knows what document is on screen and can import it in 1 click.
+  // Intentionally preserved across route navigation to /flicky-talkie so clicking Expand keeps it available.
+  useEffect(() => {
+    if (!subjectDataReady || !classSlug || !subject) return;
+    if (!activeFile) {
+      setActiveStudyPdf(null);
+      return;
+    }
+    const sizeRaw = activeFile.size == null ? null : Number(activeFile.size);
+    const resolvedSourcePath: '/resources/cisce' | '/resources/community' =
+      source === 'cisce' ? '/resources/cisce' : '/resources/community';
+    setActiveStudyPdf({
+      fileId: activeFile.id,
+      name: activeFile.name,
+      source,
+      sourcePath: resolvedSourcePath,
+      classSlug,
+      subject,
+      md5Checksum: activeFile.md5Checksum,
+      mimeType: activeFile.mimeType,
+      sizeBytes: sizeRaw !== null && Number.isFinite(sizeRaw) ? sizeRaw : null,
+      url: buildActivePdfPath({
+        sourcePath: resolvedSourcePath,
+        classSlug,
+        subject,
+        item: activeFile,
+      }),
+    });
+  }, [activeFile, subjectDataReady, source, classSlug, subject]);
+
   const openFile = (item: ResourceItem, opts?: { replace?: boolean }) => {
     const itemMd5 = getNormalizedItemMd5(item) ?? undefined;
     onFileChange?.(item.id, { ...opts, md5: itemMd5 });
   };
   const closeFile = () => {
+    setActiveStudyPdf(null);
     if (canGoBack) { goBack(); return; }
     onFileChange?.(undefined, { replace: true });
   };

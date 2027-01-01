@@ -43,56 +43,58 @@ export function SubjectQuickLinksModal({
         <p className="eyebrow">{board} · Class {grade}</p>
         <ModalTitle asChild><h2>{subject}</h2></ModalTitle>
 
-        <div className="dialog-path-group">
-          <p className="dialog-path-label">{t('hub.detail.classesLabel')}</p>
-          <DoxxmarksLink
-            entry="class-hub"
-            board={board}
-            classSlug={classSlug}
-            subject={subject}
-            className="dialog-path-card tone-orange"
-            onClick={onClose}
-          >
-            <span className="subject-icon"><MonitorPlay size={22} /></span>
-            <span className="dialog-path-copy">
-              <strong>{t('hub.detail.classesTitle')}</strong>
-              <span>{t('hub.detail.classesText')}</span>
-            </span>
-            <ArrowRight size={18} />
-          </DoxxmarksLink>
+        <div className="dialog-panes">
+          <div className="dialog-path-group">
+            <p className="dialog-path-label">{t('hub.detail.classesLabel')}</p>
+            <DoxxmarksLink
+              entry="class-hub"
+              board={board}
+              classSlug={classSlug}
+              subject={subject}
+              className="dialog-path-card tone-orange"
+              onClick={onClose}
+            >
+              <span className="subject-icon"><MonitorPlay size={22} /></span>
+              <span className="dialog-path-copy">
+                <strong>{t('hub.detail.classesTitle')}</strong>
+                <span>{t('hub.detail.classesText')}</span>
+              </span>
+              <ArrowRight size={18} />
+            </DoxxmarksLink>
+          </div>
+
+          <div className="dialog-path-group">
+            <p className="dialog-path-label">{t('hub.detail.resourcesLabel')}</p>
+            <Link
+              to="/resources/community"
+              search={{ class: classSlug, subject, stream }}
+              className="dialog-path-card tone-green"
+              onClick={onClose}
+            >
+              <span className="subject-icon"><UsersRound size={22} /></span>
+              <span className="dialog-path-copy">
+                <strong>{t('hub.detail.communityTitle')}</strong>
+                <span>{t('hub.detail.communityText')}</span>
+              </span>
+              <ArrowRight size={18} />
+            </Link>
+            <Link
+              to="/resources/cisce"
+              search={{ class: classSlug, subject, stream }}
+              className="dialog-path-card tone-blue"
+              onClick={onClose}
+            >
+              <span className="subject-icon"><ShieldCheck size={22} /></span>
+              <span className="dialog-path-copy">
+                <strong>{t('hub.detail.cisceTitle')}</strong>
+                <span>{t('hub.detail.cisceText')}</span>
+              </span>
+              <ArrowRight size={18} />
+            </Link>
+          </div>
         </div>
 
-        <div className="dialog-path-group">
-          <p className="dialog-path-label">{t('hub.detail.resourcesLabel')}</p>
-          <Link
-            to="/resources/community"
-            search={{ class: classSlug, subject, stream }}
-            className="dialog-path-card tone-green"
-            onClick={onClose}
-          >
-            <span className="subject-icon"><UsersRound size={22} /></span>
-            <span className="dialog-path-copy">
-              <strong>{t('hub.detail.communityTitle')}</strong>
-              <span>{t('hub.detail.communityText')}</span>
-            </span>
-            <ArrowRight size={18} />
-          </Link>
-          <Link
-            to="/resources/cisce"
-            search={{ class: classSlug, subject, stream }}
-            className="dialog-path-card tone-blue"
-            onClick={onClose}
-          >
-            <span className="subject-icon"><ShieldCheck size={22} /></span>
-            <span className="dialog-path-copy">
-              <strong>{t('hub.detail.cisceTitle')}</strong>
-              <span>{t('hub.detail.cisceText')}</span>
-            </span>
-            <ArrowRight size={18} />
-          </Link>
-        </div>
-
-        <div className="dialog-path-group dialog-path-group-subtle">
+        <div className="dialog-path-group dialog-path-group-subtle dialog-footer-row">
           <Link
             to="/classes/$classId/$subjectSlug"
             params={{ classId: classSlug, subjectSlug: slugify(subject) }}
@@ -106,11 +108,11 @@ export function SubjectQuickLinksModal({
             </span>
             <ArrowRight size={17} strokeWidth={1.6} />
           </Link>
-        </div>
 
-        <Button variant="outline" className="dialog-back-btn" onClick={onClose}>
-          <ArrowLeft /> {backLabel ?? t('hub.backToSubjects')}
-        </Button>
+          <Button variant="outline" className="dialog-back-btn" onClick={onClose}>
+            <ArrowLeft /> {backLabel ?? t('hub.backToSubjects')}
+          </Button>
+        </div>
       </ModalSurface>
     </ModalRoot>
   );

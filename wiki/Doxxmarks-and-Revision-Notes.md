@@ -27,6 +27,14 @@ https://doxxmarks.pages.dev/?board=ICSE&class=icse-11&subject=Computer+Science&u
 
 All three open with `target="_blank"` and `rel="noopener noreferrer"`.
 
+## Fliky topic-level deep links (Classes 9–12)
+
+Fliky-Talkie also resolves specific chapter topics directly using a compact indexed subset of Classes 9–12 ICSE/ISC topics (`src/data/doxxmarks-topics.json`, 2,345 topics matched by `src/lib/doxxmarks-topics.ts`, **server-only** so client bundle size is unchanged):
+
+- URL format: `https://doxxmarks.pages.dev/?class=<slug>&subject=<Subject>&chapter=<chapterIndex>&topic=<topicIndex>`
+- `topic` is the **0-based index** of that topic inside its `(slug, subject, chapter)` group.
+- Verified example (Ohm's Law): `https://doxxmarks.pages.dev/?class=icse-10&subject=Physics&chapter=7&topic=3`
+
 ## Counting the exits
 
 `DoxxmarksLink` records the click before the browser leaves, so the panel can answer "how many students did we send there, and from where?" — see [Admin-and-Analytics](Admin-and-Analytics#doxxmarks-exits--what-the-hand-off-sends-and-where-it-went) for the reading side.

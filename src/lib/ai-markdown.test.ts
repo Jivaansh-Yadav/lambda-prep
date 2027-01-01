@@ -45,6 +45,19 @@ describe('ai-markdown helpers', () => {
     expect(fixed).toContain('\n\n| A | B |');
   });
 
+  it('unwraps backtick-wrapped display and inline LaTeX outside fenced code blocks', () => {
+    const raw = [
+      '- Ohm law: `$$ V = IR $$`',
+      '- Inline: `$ P = VI $`',
+      '- Parallel: `$$ \\dfrac{1}{R_P} = \\dfrac{1}{R_1}',
+    ].join('\n');
+    const fixed = normalizeAssistantMarkdown(raw);
+    expect(fixed).toContain('$$\nV = IR\n$$');
+    expect(fixed).toContain('$P = VI$');
+    expect(fixed).toContain('$$\n\\dfrac{1}{R_P} = \\dfrac{1}{R_1}\n$$');
+    expect(fixed).not.toContain('`$$');
+  });
+
   it('blocks unsafe markdown URLs and invalid image data URLs', () => {
     expect(sanitizeMarkdownUrl('javascript:alert(1)')).toBeNull();
     expect(sanitizeMarkdownUrl('data:text/html,<script>alert(1)</script>')).toBeNull();

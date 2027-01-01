@@ -110,6 +110,13 @@ export function hourBucketIso(date: Date = new Date()): string {
   return bucket.toISOString();
 }
 
+/** UTC 2-hour bucket key ('YYYY-MM-DDTHH:00:00.000Z' with even hours 00..22) to halve resource-time D1 writes. */
+export function twoHourBucketIso(date: Date = new Date()): string {
+  const bucket = new Date(date.getTime());
+  bucket.setUTCHours(Math.floor(bucket.getUTCHours() / 2) * 2, 0, 0, 0);
+  return bucket.toISOString();
+}
+
 const IST_DAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Kolkata",
   year: "numeric",

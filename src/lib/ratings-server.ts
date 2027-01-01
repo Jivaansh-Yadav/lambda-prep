@@ -64,14 +64,49 @@ export type ResourceRatingSummary = {
   myRating: number | null;
 };
 
-async function fetchSummary(fileId: string, voterId: string | undefined): Promise<ResourceRatingSummary> {
+const RATINGS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const RATINGS_ENTRY_CACHE_MAX = 1000;
+const ratingSummaryCache = new Map<string, { average: number | null; count: number; expiresAt: number }>();
+
+function getCachedRatingAgg(fileId: string): { average: number | null; count: number } | null {
+  const hit = ratingSummaryCache.get(fileId);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    ratingSummaryCache.delete(fileId);
+    return null;
+  }
+  return { average: hit.average, count: hit.count };
+}
+
+function setCachedRatingAgg(fileId: string, average: number | null, count: number): void {
+  if (ratingSummaryCache.size >= RATINGS_ENTRY_CACHE_MAX && !ratingSummaryCache.has(fileId)) {
+    const oldest = ratingSummaryCache.keys().next().value;
+    if (oldest !== undefined) ratingSummaryCache.delete(oldest);
+  }
+  ratingSummaryCache.set(fileId, { average, count, expiresAt: Date.now() + RATINGS_CACHE_TTL_MS });
+}
+
+async function fetchSummary(fileId: string, voterId: string | undefined, bypassCache = false): Promise<ResourceRatingSummary> {
   const db = getDb();
   if (!db) return { average: null, count: 0, myRating: null };
 
-  const agg = await db
-    .prepare(`SELECT AVG(rating) AS average, COUNT(*) AS count FROM resource_ratings WHERE file_id = ?`)
-    .bind(fileId)
-    .first<{ average: number | null; count: number }>();
+  let agg = bypassCache ? null : getCachedRatingAgg(fileId);
+  if (!agg && !bypassCache && ratingsIndexCache && ratingsIndexCache.expiresAt > Date.now()) {
+    const idxEntry = ratingsIndexCache.value[fileId];
+    agg = idxEntry ? { average: idxEntry.average, count: idxEntry.count } : { average: null, count: 0 };
+    setCachedRatingAgg(fileId, agg.average, agg.count);
+  }
+  if (!agg) {
+    const row = await db
+      .prepare(`SELECT AVG(rating) AS average, COUNT(*) AS count FROM resource_ratings WHERE file_id = ?`)
+      .bind(fileId)
+      .first<{ average: number | null; count: number }>();
+    agg = {
+      average: row?.average !== undefined && row?.average !== null ? Number(row.average) : null,
+      count: Number(row?.count ?? 0),
+    };
+    setCachedRatingAgg(fileId, agg.average, agg.count);
+  }
 
   let myRating: number | null = null;
   if (voterId) {
@@ -83,8 +118,8 @@ async function fetchSummary(fileId: string, voterId: string | undefined): Promis
   }
 
   return {
-    average: agg?.average !== undefined && agg?.average !== null ? Number(agg.average) : null,
-    count: Number(agg?.count ?? 0),
+    average: agg.average,
+    count: agg.count,
     myRating,
   };
 }
@@ -112,7 +147,7 @@ export type FileRatingIndex = Record<string, FileRatingEntry>;
 // so in practice this stays in the hundreds; the cap is just a guard
 // against an unbounded payload if the table ever grows unexpectedly.
 const MAX_INDEX_FILES = 5000;
-const RATINGS_INDEX_CACHE_TTL_MS = 60_000;
+const RATINGS_INDEX_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 let ratingsIndexCache: { value: FileRatingIndex; expiresAt: number } | null = null;
 
 /** Every file that has at least one rating, keyed by Google Drive file id,
@@ -121,7 +156,7 @@ let ratingsIndexCache: { value: FileRatingIndex; expiresAt: number } | null = nu
  * mean re-querying on every scroll/expand of a virtualized grid, whereas the
  * whole rated set is tiny (only rated files appear in it) and can be fetched
  * once per page load. Shaped like getResourceRatingsBatch's result so the
- * two are interchangeable on the client. Cached 60s per isolate to slash
+ * two are interchangeable on the client. Cached 1 hour per isolate to slash
  * repeated D1 full-table aggregation scans. */
 export const getResourceRatingsIndex = createServerFn({ method: "POST" })
   .handler(async (): Promise<FileRatingIndex> => {
@@ -161,7 +196,25 @@ export const getResourceRatingsBatch = createServerFn({ method: "POST" })
     const db = getDb();
     if (!db || data.fileIds.length === 0) return {};
     const out: Record<string, { average: number; count: number }> = {};
-    for (const chunk of chunkArray(data.fileIds)) {
+    if (ratingsIndexCache && ratingsIndexCache.expiresAt > Date.now()) {
+      for (const id of data.fileIds) {
+        const hit = ratingsIndexCache.value[id];
+        if (hit) out[id] = hit;
+      }
+      return out;
+    }
+    const missing: string[] = [];
+    for (const id of data.fileIds) {
+      const cached = getCachedRatingAgg(id);
+      if (cached) {
+        if (cached.count > 0 && cached.average !== null) {
+          out[id] = { average: cached.average, count: cached.count };
+        }
+      } else {
+        missing.push(id);
+      }
+    }
+    for (const chunk of chunkArray(missing)) {
       const result = await db
         .prepare(
           `SELECT file_id, AVG(rating) AS average, COUNT(*) AS count
@@ -169,8 +222,15 @@ export const getResourceRatingsBatch = createServerFn({ method: "POST" })
         )
         .bind(...chunk)
         .all<{ file_id: string; average: number; count: number }>();
+      const seen = new Set<string>();
       for (const row of result.results) {
-        out[row.file_id] = { average: Number(row.average), count: Number(row.count) };
+        const entry = { average: Number(row.average), count: Number(row.count) };
+        out[row.file_id] = entry;
+        setCachedRatingAgg(row.file_id, entry.average, entry.count);
+        seen.add(row.file_id);
+      }
+      for (const id of chunk) {
+        if (!seen.has(id)) setCachedRatingAgg(id, null, 0);
       }
     }
     return out;
@@ -216,5 +276,6 @@ export const submitResourceRating = createServerFn({ method: "POST" })
       .run();
 
     ratingsIndexCache = null;
-    return fetchSummary(data.fileId, data.voterId);
+    ratingSummaryCache.delete(data.fileId);
+    return fetchSummary(data.fileId, data.voterId, true);
   });

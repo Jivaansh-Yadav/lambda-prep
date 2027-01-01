@@ -1,5 +1,5 @@
 /**
- * Formats HTTP / upstream / proxy AI errors in Flicky's voice, highlighting
+ * Formats HTTP / upstream / proxy AI errors in Fliky's voice, highlighting
  * specifically the HTTP status number (e.g. "429 429 429", "502 502 502",
  * "503 503 503") and never leaking raw HTML gateway pages into chat.
  */
@@ -18,7 +18,7 @@ function normalizeHttpStatus(status: number): number {
 }
 
 /**
- * Formats a known HTTP status code into Flicky's panic response featuring the
+ * Formats a known HTTP status code into Fliky's panic response featuring the
  * HTTP number explicitly (never wrapping it in HTML or nginx noise).
  */
 export function formatFlickyHttpError(status: number): string {
@@ -26,21 +26,21 @@ export function formatFlickyHttpError(status: number): string {
   const triple = `${code} ${code} ${code}`;
 
   if (code === 429) {
-    return `Panik Panik!! Flicky opened its mouth and said ${triple}!! Too many requests right now — wait a moment and try again!`;
+    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Too many requests right now — wait a moment and try again!`;
   }
   if (code === 502) {
-    return `Panik Panik!! Flicky opened its mouth and said ${triple}!! Bad gateway on the wire — try again in a moment!`;
+    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Bad gateway on the wire — try again in a moment!`;
   }
   if (code === 503) {
-    return `Panik Panik!! Flicky opened its mouth and said ${triple}!! Service is momentarily busy — try again in a few seconds!`;
+    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Service is momentarily busy — try again in a few seconds!`;
   }
   if (code === 504) {
-    return `Panik Panik!! Flicky opened its mouth and said ${triple}!! Timed out waiting — try again in a moment!`;
+    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Timed out waiting — try again in a moment!`;
   }
   if (code === 401 || code === 403) {
-    return `Panik Panik!! Flicky opened its mouth and said ${triple}!! Access was turned away at the gate — please check the server key.`;
+    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Access was turned away at the gate — please check the server key.`;
   }
-  return `Panik Panik!! Flicky opened its mouth and said ${triple}!! Something tripped on the way back — try again in a moment!`;
+  return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Something tripped on the way back — try again in a moment!`;
 }
 
 /**
@@ -99,7 +99,7 @@ export function extractHttpStatusCode(input: unknown): number | null {
 /**
  * Sanitizes client-caught RPC/network errors before rendering in chat bubbles.
  * Converts raw nginx/HTML error pages (`<html><head><title>502 Bad Gateway...`)
- * and transport exceptions into a clean Flicky HTTP-number panic sentence.
+ * and transport exceptions into a clean Fliky HTTP-number panic sentence.
  */
 export function formatClientAiError(err: unknown): string {
   const status = extractHttpStatusCode(err);
@@ -139,7 +139,7 @@ export function formatClientAiError(err: unknown): string {
 }
 
 /**
- * Formats Admin AI client errors WITHOUT Flicky's "Panik Panik!!" wrapper,
+ * Formats Admin AI client errors WITHOUT Fliky's "Panik Panik!!" wrapper,
  * preserving exact upstream/server error messages and cleanly summarizing raw
  * gateway HTML responses (such as nginx 502/503 pages).
  */

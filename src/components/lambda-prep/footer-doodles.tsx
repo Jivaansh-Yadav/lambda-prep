@@ -697,18 +697,36 @@ export function FooterDoodles() {
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('mouseleave', onPointerLeave);
 
+    const isFooterUncovered = (): boolean => {
+      if (
+        document.querySelector('.footer-statement.is-covered') ||
+        document.querySelector('.site-content.is-statement-covered')
+      ) {
+        return false;
+      }
+      const statement = rail.closest('.footer-statement') ?? document.querySelector('.footer-statement');
+      if (statement) {
+        const sRect = statement.getBoundingClientRect();
+        return sRect.height > 0 && sRect.top < window.innerHeight - 24 && sRect.bottom > 24;
+      }
+      const railRect = rail.getBoundingClientRect();
+      return railRect.bottom > 0 && railRect.top < window.innerHeight - 16;
+    };
+
     const onAllWild = () => {
       if (!simRef.current || isDoodleQuietEnvironment()) return;
       triggerAllWild(simRef.current);
-      voice.unlock();
+      if (isFooterUncovered()) voice.unlock();
       syncSnapshots();
     };
     const onSpawnProps = () => {
       if (!simRef.current || isDoodleQuietEnvironment()) return;
       spawnProp(simRef.current, 'trampoline');
       spawnProp(simRef.current, 'ramp');
-      voice.unlock();
-      voice.playPropPoof();
+      if (isFooterUncovered()) {
+        voice.unlock();
+        voice.playPropPoof();
+      }
       syncSnapshots();
     };
     window.addEventListener(DOODLES_ALL_WILD_EVENT, onAllWild);
@@ -724,14 +742,6 @@ export function FooterDoodles() {
 
     let rafId = 0;
     let lastTs = performance.now();
-
-    const isFooterUncovered = (): boolean => {
-      const docH = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
-      const distFromBottom = docH - (window.scrollY + window.innerHeight);
-      const railRect = rail.getBoundingClientRect();
-      // Reveal audio & rAF only when the user actually scrolled down near the success card!
-      return distFromBottom < Math.max(520, window.innerHeight * 0.72) && railRect.bottom > 0 && railRect.top < window.innerHeight + 120;
-    };
 
     const tick = (ts: number) => {
       rafId = 0;

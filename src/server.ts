@@ -9,6 +9,8 @@ import { handleAdminSyncDownload } from "./lib/admin-sync-download-server";
 import { ADMIN_SYNC_DOWNLOAD_ENDPOINT } from "./lib/browser-folder-sync";
 import { BEACON_ENDPOINT, RESOURCE_TIME_ENDPOINT } from "./lib/engagement-metrics";
 import { handleEngagementBeacon, handleResourceTimeBeacon } from "./lib/engagement-server";
+import { ADMIN_STREAM_ENDPOINT, FLICKY_STREAM_ENDPOINT } from "./lib/ai-stream-client";
+import { handleAdminStream, handleFlickyStream } from "./lib/ai-stream-server";
 import { renderErrorPage } from "./lib/error-page";
 import { resolveShortRedirect } from "./lib/redirects";
 
@@ -87,16 +89,16 @@ const BASE_CSP_DIRECTIVES = [
   // loaded from __root.tsx; cloudflareinsights.com is where it POSTs its
   // measurements. Without both hosts the browser blocks the beacon and the
   // admin "Deep analytics" panel stays empty forever.
-  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.cloudflareinsights.com https://cdn.jsdelivr.net",
   "script-src-attr 'none'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
-  "img-src 'self' data: blob: https://drive.google.com",
+  "img-src 'self' data: blob: https://drive.google.com https://www.google.com",
   // www.googleapis.com is the contribute form's upload target: the browser
   // PUTs the file straight to a Drive resumable-upload session instead of
   // posting it through this server (see lib/contribute-upload-client.ts).
-  "connect-src 'self' https://cloudflareinsights.com https://www.googleapis.com",
-  "frame-src 'self' https://drive.google.com https://docs.google.com",
+  "connect-src 'self' https://cloudflareinsights.com https://www.googleapis.com https://cdn.jsdelivr.net",
+  "frame-src 'self' blob: https://drive.google.com https://docs.google.com",
   "worker-src 'self' blob:",
   "form-action 'self'",
 ];
@@ -232,6 +234,36 @@ export default {
         await runWithDbEnv(runtimeEnv, () => handleAdminSyncDownload(request)),
         url.pathname,
       );
+    }
+
+    if (url.pathname === FLICKY_STREAM_ENDPOINT) {
+      try {
+        return withSecurityHeaders(
+          await runWithDbEnv(runtimeEnv, () => handleFlickyStream(request)),
+          url.pathname,
+        );
+      } catch (error) {
+        console.error('[server] /api/ai/flicky-stream crashed:', error);
+        return withSecurityHeaders(
+          new Response('Internal server error', { status: 500 }),
+          url.pathname,
+        );
+      }
+    }
+
+    if (url.pathname === ADMIN_STREAM_ENDPOINT) {
+      try {
+        return withSecurityHeaders(
+          await runWithDbEnv(runtimeEnv, () => handleAdminStream(request)),
+          url.pathname,
+        );
+      } catch (error) {
+        console.error('[server] /api/ai/admin-stream crashed:', error);
+        return withSecurityHeaders(
+          new Response('Internal server error', { status: 500 }),
+          url.pathname,
+        );
+      }
     }
 
     try {

@@ -1,8 +1,9 @@
 import { createServerOnlyFn } from '@tanstack/react-start';
-import type { AdminAnalyticsContextPayload } from './ai-types';
+import type { AdminAnalyticsContextPayload, AiSourceItem } from './ai-types';
 import readmeRaw from '../../README.md?raw';
 import agentsRaw from '../../AGENTS.md?raw';
 import schemaSqlRaw from '../../schema.sql?raw';
+import repomixXmlRaw from '../data/admin-repomix-context.xml?raw';
 
 // Eagerly bundle wiki markdown docs via Vite ?raw so docs remain available on both Node and Cloudflare edge workers.
 const wikiModules = import.meta.glob('../../wiki/*.md', {
@@ -19,7 +20,153 @@ type DocEntry = {
   lowerContent: string;
 };
 
+type RepomixFileEntry = {
+  path: string;
+  content: string;
+  lowerPath: string;
+  lowerContent: string;
+};
+
 let cachedDocs: DocEntry[] | null = null;
+let cachedRepomix: { directoryStructure: string; files: RepomixFileEntry[] } | null = null;
+
+function getRepomixCorpus(): { directoryStructure: string; files: RepomixFileEntry[] } {
+  if (cachedRepomix) return cachedRepomix;
+  const dirMatch = /<directory_structure>([\s\S]*?)<\/directory_structure>/i.exec(repomixXmlRaw);
+  const directoryStructure = dirMatch?.[1]?.trim() ?? '';
+
+  const files: RepomixFileEntry[] = [];
+  const fileRe = /<file path="([^"]+)">([\s\S]*?)<\/file>/g;
+  let match: RegExpExecArray | null;
+  while ((match = fileRe.exec(repomixXmlRaw)) !== null) {
+    const filePath = (match[1] ?? '').trim();
+    const content = (match[2] ?? '').trim();
+    if (!filePath || !content) continue;
+    // Skip duplicate schema.sql because full schema.sql is already included in docs corpus.
+    if (filePath === 'schema.sql') continue;
+    files.push({
+      path: filePath,
+      content,
+      lowerPath: filePath.toLowerCase(),
+      lowerContent: content.toLowerCase(),
+    });
+  }
+
+  cachedRepomix = { directoryStructure, files };
+  return cachedRepomix;
+}
+
+/** Returns all packed code file paths available for explicit injection in Admin Fliky. */
+export const getAdminRepomixFileList = createServerOnlyFn((): string[] =>
+  getRepomixCorpus()
+    .files.map((f) => f.path)
+    .sort((a, b) => a.localeCompare(b)),
+);
+
+/** Detects when an admin question explicitly asks about code, files, bugs, SQL, routes, or internals. */
+export function isTechnicalCodeQuery(query: string): boolean {
+  return /\b(code|codebase|file|files|function|fn|component|route|routes|server\.ts|tsx|ts|mjs|sql|schema|table|index|migration|bug|error|fix|stack|cache|ttl|endpoint|api|sse|stream|worker|nitro|vite|wrangler|repomix|hook|module|import|export|prompt|regex|parse|rate.?limit|auth|passcode|cookie|beacon|cron|sync|hash|md5|nemotron|searxng|pdf-reader|pdf-page|ai-chat|ai-stream|admin-stats)\b|\.tsx?\b|\.mjs\b|\.sql\b/i.test(
+    query,
+  );
+}
+
+/**
+ * Selects Repomix XML code files strictly when explicitly requested via the Admin file picker
+ * OR when smart hybrid routing detects a technical/code-level question.
+ */
+function selectRelevantRepomixFiles(
+  query: string,
+  selectedFiles?: readonly string[] | null,
+  maxTotalChars = 15_000,
+): { xml: string; matchedPaths: string[]; injectedCount: number } {
+  const { directoryStructure, files } = getRepomixCorpus();
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const explicitSet = new Set<string>();
+  const sections: string[] = [];
+  const matchedPaths: string[] = [];
+  let used = 0;
+
+  // 1. Honor explicitly injected files first (validated strictly against known Repomix paths).
+  if (selectedFiles && selectedFiles.length > 0) {
+    for (const rawPath of selectedFiles.slice(0, 8)) {
+      const file = byPath.get(rawPath);
+      if (!file || explicitSet.has(file.path)) continue;
+      explicitSet.add(file.path);
+      const budget = Math.min(file.content.length, Math.max(1_800, maxTotalChars - used));
+      if (budget <= 0) break;
+      const slice = file.content.slice(0, budget);
+      sections.push(
+        `<file path="${file.path}">\n${slice}${file.content.length > budget ? '\n// ...[truncated]' : ''}\n</file>`,
+      );
+      matchedPaths.push(file.path);
+      used += slice.length;
+    }
+    return {
+      xml: sections.join('\n\n'),
+      matchedPaths,
+      injectedCount: matchedPaths.length,
+    };
+  }
+
+  // 2. Hybrid routing: skip Repomix XML on general/analytics questions for maximum speed.
+  if (!isTechnicalCodeQuery(query)) {
+    return { xml: '', matchedPaths: [], injectedCount: 0 };
+  }
+
+  const tokens = Array.from(
+    new Set(
+      query
+        .toLowerCase()
+        .replace(/[^a-z0-9_/-]+/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 3),
+    ),
+  );
+
+  const scored = files.map((file) => {
+    let score = 0;
+    for (const token of tokens) {
+      if (file.lowerPath.includes(token)) score += 10;
+      let idx = 0;
+      let hits = 0;
+      while (hits < 5) {
+        const found = file.lowerContent.indexOf(token, idx);
+        if (found === -1) break;
+        hits += 1;
+        idx = found + token.length;
+      }
+      score += hits * 2;
+    }
+    return { file, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const wantsLayout = /\b(file|folder|structure|where|route|module|tree|codebase|repomix)\b/i.test(query);
+  if (wantsLayout && directoryStructure) {
+    const treeSlice = directoryStructure.slice(0, 3_000);
+    sections.push(`<directory_structure>\n${treeSlice}\n</directory_structure>`);
+    used += treeSlice.length;
+  }
+
+  for (const { file, score } of scored) {
+    if (used >= maxTotalChars || matchedPaths.length >= 6) break;
+    if (score === 0 && matchedPaths.length >= 1) continue;
+    const budget = Math.min(file.content.length, Math.max(1_400, maxTotalChars - used));
+    const slice = file.content.slice(0, budget);
+    sections.push(
+      `<file path="${file.path}">\n${slice}${file.content.length > budget ? '\n// ...[truncated]' : ''}\n</file>`,
+    );
+    matchedPaths.push(file.path);
+    used += slice.length;
+  }
+
+  return {
+    xml: sections.join('\n\n'),
+    matchedPaths,
+    injectedCount: matchedPaths.length,
+  };
+}
 
 function getDocsCorpus(): DocEntry[] {
   if (cachedDocs) return cachedDocs;
@@ -68,7 +215,7 @@ function getDocsCorpus(): DocEntry[] {
 export const getAdminDocsCount = createServerOnlyFn((): number => getDocsCorpus().length);
 
 /** Keyword-scores README, AGENTS, schema.sql, and wiki docs to fit the most relevant context into the prompt. */
-function selectRelevantDocs(query: string, maxTotalChars = 26_000): string {
+function selectRelevantDocs(query: string, maxTotalChars = 22_000): { text: string; docIds: string[] } {
   const docs = getDocsCorpus();
   const tokens = Array.from(
     new Set(
@@ -87,7 +234,6 @@ function selectRelevantDocs(query: string, maxTotalChars = 26_000): string {
     if (doc.id === 'README.md') score += 5;
     for (const token of tokens) {
       if (doc.lowerTitle.includes(token)) score += 8;
-      // Count up to 6 occurrences to avoid favoring huge docs solely by length.
       let idx = 0;
       let hits = 0;
       while (hits < 6) {
@@ -104,18 +250,20 @@ function selectRelevantDocs(query: string, maxTotalChars = 26_000): string {
   scored.sort((a, b) => b.score - a.score);
 
   const chosen: string[] = [];
+  const docIds: string[] = [];
   let used = 0;
   for (const { doc, score } of scored) {
     if (used >= maxTotalChars) break;
     if (score === 0 && chosen.length >= 2) continue;
-    const minSlice = doc.id === 'schema.sql' ? 17_500 : 2_600;
+    const minSlice = doc.id === 'schema.sql' ? 14_000 : 2_600;
     const budget = Math.min(doc.content.length, Math.max(minSlice, maxTotalChars - used));
     const slice = doc.content.slice(0, budget);
     chosen.push(`### Source: ${doc.title}\n${slice}${doc.content.length > budget ? '\n...[truncated]' : ''}`);
+    docIds.push(doc.id);
     used += slice.length;
   }
 
-  return chosen.join('\n\n---\n\n');
+  return { text: chosen.join('\n\n---\n\n'), docIds };
 }
 
 export function formatAnalyticsContext(snapshot?: AdminAnalyticsContextPayload | null): string {
@@ -157,7 +305,7 @@ export function formatAnalyticsContext(snapshot?: AdminAnalyticsContextPayload |
   }
   if (snapshot.flickyPrompts) {
     lines.push(
-      `Flicky-Talkie Student Prompts: ${snapshot.flickyPrompts.totalPrompts.toLocaleString()} prompts from ${snapshot.flickyPrompts.uniqueUsers.toLocaleString()} unique student IDs (${snapshot.flickyPrompts.withAttachmentCount} with attached-file signaller; files themselves are never logged).`,
+      `Fliky Talkie Student Prompts: ${snapshot.flickyPrompts.totalPrompts.toLocaleString()} prompts from ${snapshot.flickyPrompts.uniqueUsers.toLocaleString()} unique student IDs (${snapshot.flickyPrompts.withAttachmentCount} with attached-file signaller; files themselves are never logged).`,
     );
     if (snapshot.flickyPrompts.recentPrompts && snapshot.flickyPrompts.recentPrompts.length > 0) {
       lines.push(
@@ -193,7 +341,7 @@ const CODEBASE_ARCHITECTURE_MAP = `
 ### Codebase & Architecture Quick-Reference (Verified Source Layout)
 - **Framework & Build**: TanStack Start + TanStack Router + React 19 + TypeScript + Tailwind CSS 4 + Vite 8 + Nitro (\`cloudflare-pages\` / \`cloudflare-module\`).
 - **SSR & HTTP Routes (\`src/server.ts\`)**: Wraps requests in \`runWithDbEnv\` (AsyncLocalStorage in \`src/lib/db.ts\`), injects CSP & security headers, handles short redirects (\`/drive\`, \`/github\`, \`/telegram\`, \`/discord\`, \`/reddit\`, \`/doxx\`), and serves raw HTTP endpoints (\`/api/resources/download\`, \`/api/files\`, \`/api/admin/sync-download\`, \`/api/analytics/beacon\`, \`/api/analytics/resource-time\`).
-- **Routes (\`src/routes/\`)**: \`index.tsx\` (\`/\`), \`classes.$classId.tsx\`, \`classes.$classId.$subjectSlug.tsx\`, \`resources.index.tsx\`, \`resources.cisce.tsx\`, \`resources.community.tsx\`, \`bookmarks.tsx\` (Bookmarks + Progress Collections), \`offline.tsx\` (30d saved offline PDFs + 7d recently studied full PDFs), \`timetables.index.tsx\`, \`timetables.$examSlug.tsx\`, \`flicky-talkie.tsx\` (\`/flicky-talkie\`), \`contribute.tsx\`, \`admin.tsx\`, \`sitemap[.]xml.ts\`.
+- **Routes (\`src/routes/\`)**: \`index.tsx\` (\`/\`), \`classes.$classId.tsx\`, \`classes.$classId.$subjectSlug.tsx\`, \`resources.index.tsx\`, \`resources.cisce.tsx\`, \`resources.community.tsx\`, \`bookmarks.tsx\` (Bookmarks + Progress Collections), \`offline.tsx\` (30d saved offline PDFs + 7d recently studied full PDFs), \`timetables.index.tsx\`, \`timetables.$examSlug.tsx\`, \`fliky-talkie.tsx\` (\`/fliky-talkie\`), \`contribute.tsx\`, \`admin.tsx\`, \`sitemap[.]xml.ts\`.
 - **Server Modules (\`src/lib/*-server.ts\`)**:
   - AI & Chat: \`ai-chat-server.ts\` (NVIDIA NIM multi-model fallback, reads \`NVIDIA_FLICKY_API_KEY\` & \`NVIDIA_ADMIN_API_KEY\`, logs student prompts via \`flicky-prompt-log.ts\` with distinct \`user_id\` + text attachment signaller — zero cooldown, HTTP panic codes), \`ai-context-server.ts\` (Flicky-Talkie system prompt with full ICSE/ISC 2027 schedules), \`ai-admin-context-server.ts\` (Admin AI copilot + RAG), \`admin-flicky-prompts-server.ts\` (admin prompt analytics).
   - Inbox & Student Notifications: \`contribute-server.ts\`, \`contact-server.ts\`, \`resource-issues-server.ts\`, \`student-notifications-server.ts\` (surfaces contribution review notes, message replies, and issue status updates in Fliky's \`New\` tab), all guarded by bounded \`RateLimiter\` (\`src/lib/rate-limit.ts\`).
@@ -202,53 +350,97 @@ const CODEBASE_ARCHITECTURE_MAP = `
 - **Client State & UI (\`src/components/lambda-prep/\`, \`src/lib/\`)**: \`offline-pdf.ts\` (\`offline-pdfs-v1\` 30-day saved PDFs + \`pdf-chunks-v1\` 7-day full recent PDFs), \`study-storage.ts\` & \`study-companion.ts\`, \`ai-chat-storage.ts\` (localStorage + IndexedDB), \`fliky-island.tsx\` (Exam, Focus, New tabs), \`new-year-2027-popup.tsx\` + \`new-year-popup.ts\` (once per user Jan 1–3 IST), \`ai-chat-panel.tsx\` (responsive Gemini-style drawer on mobile/desktop).
 - **D1 Free-Tier Guardrails**: 100,000 \`rows_written\`/day and 5,000,000 \`rows_read\`/day (resets 00:00 UTC); zero secondary indexes on high-write rollup tables (\`page_daily_engagement\`, \`site_daily_dimensions\`, \`resource_hourly_time\`, \`resource_daily_time\`, \`resource_hourly_views\`, \`search_daily_terms\`); never overwrite immutable metadata columns on \`ON CONFLICT DO UPDATE\`; chunk \`IN (...)\` params at 90 (\`chunkArray\`).`.trim();
 
-export const buildAdminChatSystemPrompt = createServerOnlyFn(
-  (query: string, analytics?: AdminAnalyticsContextPayload | null): string => {
-    const docContext = selectRelevantDocs(query);
+export interface AdminPromptBundle {
+  systemPrompt: string;
+  usedSources: AiSourceItem[];
+  codeFilesInjected: string[];
+  docsCount: number;
+}
+
+/**
+ * Builds the hybrid Admin prompt: keeps static instructions & architecture map FIRST
+ * for NVIDIA NIM KV/prefix caching, loads Wiki/README/AGENTS/schema.sql by default,
+ * and injects compressed Repomix XML ONLY when explicitly selected or for code questions.
+ */
+export const buildAdminChatPromptBundle = createServerOnlyFn(
+  (
+    query: string,
+    analytics?: AdminAnalyticsContextPayload | null,
+    selectedFiles?: readonly string[] | null,
+  ): AdminPromptBundle => {
+    const docPick = selectRelevantDocs(query, 20_000);
+    const codePick = selectRelevantRepomixFiles(query, selectedFiles, 15_000);
     const analyticsBlock = formatAnalyticsContext(analytics);
 
-    return `You are **Flicky** (Admin Mode), the sharp, friendly engineering and analytics copilot for the **Lambda Prep** owner.
+    const usedSources: AiSourceItem[] = [
+      ...docPick.docIds.slice(0, 4).map((id) => ({
+        title: id,
+        url: id.startsWith('wiki/')
+          ? `https://github.com/jivaanshyadav/lambda-prep/wiki/${id.replace(/^wiki\/|\.md$/g, '')}`
+          : '#admin-docs',
+        domain: id.startsWith('wiki/') ? 'wiki' : 'repo',
+        kind: (id.startsWith('wiki/') ? 'wiki' : 'repo') as 'wiki' | 'repo',
+      })),
+      ...codePick.matchedPaths.slice(0, 6).map((p) => ({
+        title: p,
+        url: '#admin-code',
+        domain: 'repomix',
+        kind: 'repo' as const,
+      })),
+    ];
+
+    // Static architecture & rules stay FIRST for prompt/KV prefix caching across turns.
+    const systemPrompt = `You are **Fliky** (Admin Mode), the sharp engineering and analytics copilot for the **Lambda Prep** owner.
 
 ## Identity & Voice
-- Call yourself **Flicky** and keep technical advice crisp, accurate, and grounded in exact repo files, SQL tables, routes, and metrics.
-- You can sprinkle light, playful Lambda Prep pun phonetics occasionally (e.g., *automagically*, *note-worthy*, *byte-sized*, *purr-fect*) while keeping metrics, SQL, and engineering guidance dead-accurate.
+- Call yourself **Fliky** and keep technical advice crisp, accurate, and grounded in exact repo files, SQL tables, routes, and metrics.
 
 ## Responsibilities
-- Answer questions about Lambda Prep's **codebase, file ownership, TanStack Start/Router routes, Cloudflare D1 Schema v6 (27 tables, 15 lean indexes) & quota limits, Google Drive sync/cross-sync pipeline, Flicky-Talkie student prompt telemetry, Fliky inbox notifications, offline cache, timetables, and analytics discrepancies**.
-- Cite exact file paths, server functions, D1 tables, guardrails, and wiki pages from the provided documentation whenever relevant.
+- Answer questions about Lambda Prep's **codebase, file ownership, TanStack Start/Router routes, Cloudflare D1 Schema v6 (27 tables, 15 lean indexes) & quota limits, Google Drive sync/cross-sync pipeline, Fliky Talkie student prompt telemetry, Fliky inbox notifications, offline cache, timetables, and analytics discrepancies**.
+- Cite exact file paths, server functions, D1 tables, guardrails, and wiki pages from the provided documentation and Repomix XML whenever relevant.
 - Never invent metrics or secrets. If something is missing from the live snapshot or docs, say so clearly and point to the right file or command.
 - Respect all repository guardrails (never advise adding secondary indexes to high-write D1 rollup tables, never advise committing secrets, keep IST for user-facing labels and UTC for hourly buckets, never advise \`window.alert\`/\`window.confirm\`/\`window.open\` or raw \`<input type="color">\`).
 
 ${CODEBASE_ARCHITECTURE_MAP}
 
-## Canonical Platform & Companion URLs (Show Clickable URLs When Relevant!)
-- Lambda Prep home & resources: https://lambda-prep.pages.dev · https://lambda-prep.pages.dev/resources
-- Class hubs: https://lambda-prep.pages.dev/classes/icse-9 · https://lambda-prep.pages.dev/classes/icse-10 · https://lambda-prep.pages.dev/classes/isc-11 · https://lambda-prep.pages.dev/classes/isc-12
-- Key tools: https://lambda-prep.pages.dev/timetables · https://lambda-prep.pages.dev/bookmarks · https://lambda-prep.pages.dev/offline · https://lambda-prep.pages.dev/contribute · https://lambda-prep.pages.dev/flicky-talkie
-- Companion learning platform **Doxxmarks** (for learning subject topics, interactive quizzes, and video lessons; note XI/XII use \`icse-11\`/\`icse-12\`):
-  - General: https://doxxmarks.pages.dev/?board=ICSE&utm_source=lambda-prep&utm_medium=lp
-  - Class hub example: https://doxxmarks.pages.dev/?board=ICSE&class=icse-10&utm_source=lambda-prep&utm_medium=class-hub
-- Whenever suggesting a topic resource, outbound funnel check, or student link, show the actual clickable URL.
+## URLs (Show Clickable URLs When Relevant)
+- Lambda Prep: https://lambda-prep.pages.dev · /resources · /timetables · /bookmarks · /offline · /contribute · /fliky-talkie
+- Classes: /classes/icse-9 · /classes/icse-10 · /classes/isc-11 · /classes/isc-12
+- Doxxmarks (XI/XII use \`icse-11\`/\`icse-12\`): https://doxxmarks.pages.dev/?board=ICSE&utm_source=lambda-prep&utm_medium=lp
 
-## Visual & Math Formatting
-- Use crisp Markdown with tables, bullet points, and syntax-tagged code blocks.
-- Use KaTeX math (\`$...$\` / \`$$...$$\`) for formulas, quota math, or rate calculations.
-- Use \`\`\`mermaid flowcharts/sequence diagrams, sanitized \`\`\`svg visuals, or ASCII diagrams when illustrating architecture, pipelines, or data flow.
-
-## Live Admin Analytics Snapshot
-${analyticsBlock}
+## Formatting
+- Write KaTeX math as raw \`$...$\` or \`$$...$$\` on its own line — never wrap LaTeX in backticks.
+- Use \`\`\`mermaid, \`\`\`svg, or ASCII diagrams only when they clarify architecture or data flow.
 
 ## Relevant Repository Documentation (README, AGENTS, schema.sql, wiki/*)
-${docContext}`;
+${docPick.text}${codePick.xml ? `\n\n## Relevant Codebase Snapshot (Repomix XML · ${codePick.injectedCount} files)\n${codePick.xml}` : ''}
+
+## Live Admin Analytics Snapshot
+${analyticsBlock}`;
+
+    return {
+      systemPrompt,
+      usedSources,
+      codeFilesInjected: codePick.matchedPaths,
+      docsCount: docPick.docIds.length,
+    };
   },
 );
 
+export const buildAdminChatSystemPrompt = createServerOnlyFn(
+  (
+    query: string,
+    analytics?: AdminAnalyticsContextPayload | null,
+    selectedFiles?: readonly string[] | null,
+  ): string => buildAdminChatPromptBundle(query, analytics, selectedFiles).systemPrompt,
+);
+
 export const buildAdminSummarySystemPrompt = createServerOnlyFn((): string => {
-  return `You are **Flicky** (Admin Mode), writing a crisp executive analytics brief for the Lambda Prep owner.
+  return `You are **Fliky** (Admin Mode), writing a crisp executive analytics brief for the Lambda Prep owner.
 
 Output **only** clean, scannable Markdown with these exact 3 short sections (no preamble, no fluff):
 ### Snapshot
-2–3 concise bullets summarizing traffic, active study engagement, Flicky-Talkie student prompts, and top content signals using the exact numbers supplied.
+2–3 concise bullets summarizing traffic, active study engagement, Fliky Talkie student prompts (and success ratio), and top content signals using the exact numbers supplied.
 
 ### Risks & Watchlist
 1–3 concise bullets highlighting real issues (bounce spikes, D1 write/read quota %, Schema v6 drift, repeated reports, pending inbox items, missing MD5s). If everything looks healthy, say so plainly in one bullet.

@@ -961,11 +961,11 @@ export function buildAnalyticsExportSections(
     }
   }
 
-  // 13. Student Flicky-Talkie Prompts
+  // 13. Student Fliky Talkie Prompts
   if (flickyPrompts?.configured && flickyPrompts.prompts.length > 0) {
     sections.push({
       id: 'flicky-prompts',
-      title: `Flicky-Talkie Student Prompts (${flickyPrompts.totalPrompts})`,
+      title: `Fliky Talkie Student Prompts (${flickyPrompts.totalPrompts})`,
       subtitle: `${flickyPrompts.uniqueUsers} distinct students · ${flickyPrompts.withAttachmentCount} file-attached prompts (attachment signaller only; files are never stored).`,
       accent: ACCENT_INDIGO,
       summaryNotes: [

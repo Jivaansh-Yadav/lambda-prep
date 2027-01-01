@@ -75,6 +75,14 @@ export function formatHourLabel(iso: string): string {
   return date ? hourFormatter.format(date) : "—";
 }
 
+/** "5:30 PM–7:30 PM" — tooltip/label for a 2-hour reading-time frame in IST. */
+export function formatTwoHourRangeLabel(iso: string): string {
+  const start = toDate(iso);
+  if (!start) return "—";
+  const end = new Date(start.getTime() + 2 * 60 * 60 * 1000);
+  return `${hourFormatter.format(start)}–${hourFormatter.format(end)}`;
+}
+
 /** "Nov 12" — axis tick for a calendar-day bucket. */
 export function formatDayLabel(iso: string): string {
   const date = toDate(iso);

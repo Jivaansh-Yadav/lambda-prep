@@ -1,4 +1,4 @@
-import { getDb, hourBucketIso, nowIso, todayIST, type D1PreparedStatement } from "./db";
+import { getDb, hourBucketIso, nowIso, todayIST, twoHourBucketIso, type D1PreparedStatement } from "./db";
 import {
   MAX_BEACON_BYTES,
   classifyDeviceType,
@@ -406,7 +406,7 @@ export async function handleResourceTimeBeacon(request: Request, env: unknown): 
   const nowDate = new Date();
   const now = nowIso(nowDate);
   const day = todayIST(nowDate);
-  const hour = hourBucketIso(nowDate);
+  const twoHour = twoHourBucketIso(nowDate);
   const sessionInc = payload.isSessionStart ? 1 : 0;
 
   const upsertDaily = db
@@ -440,7 +440,7 @@ export async function handleResourceTimeBeacon(request: Request, env: unknown): 
          sessions = resource_hourly_time.sessions + excluded.sessions,
          last_active_at = excluded.last_active_at`
     )
-    .bind(payload.fileId, hour, payload.activeMs, sessionInc, now);
+    .bind(payload.fileId, twoHour, payload.activeMs, sessionInc, now);
 
   try {
     await db.batch([upsertDaily, upsertHourly]);

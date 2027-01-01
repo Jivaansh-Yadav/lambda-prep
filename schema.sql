@@ -299,13 +299,15 @@ CREATE TABLE IF NOT EXISTS resource_issues (
   admin_reply TEXT
 );
 
--- Student Flicky-Talkie prompt logs (stores prompt text + file attached signaller only — never files)
+-- Student Fliky Talkie prompt logs (stores prompt text, file badge signal, and response status — never files)
 CREATE TABLE IF NOT EXISTS flicky_student_prompts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id TEXT NOT NULL,
   prompt TEXT NOT NULL DEFAULT '',
   has_attachment INTEGER NOT NULL DEFAULT 0 CHECK (has_attachment IN (0, 1)),
   attachment_signal TEXT,
+  responded INTEGER NOT NULL DEFAULT 1 CHECK (responded IN (0, 1)),
+  http_status INTEGER,
   day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

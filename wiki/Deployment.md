@@ -53,7 +53,15 @@ Notes that have bitten before:
   # Fresh database only:
   npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
   ```
-- **`public/_headers` and `public/_redirects` are copied into `dist` by Nitro**, then Pages applies them at the edge. Nitro also appends a fallback rule to `_headers` for unmatched routes.
+- **`public/_headers` and `public/_redirects` are copied into `dist` by Nitro**, then Pages applies them at the edge. Nitro also appends a fallback rule to `_headers` for unmatched routes. CSP allows `https://cdn.jsdelivr.net` + `'wasm-unsafe-eval'` (and `blob:` in `frame-src`) so Fliky's lazy-loaded **Pyodide** PDF generator runs cleanly in production.
+- **Apply Cloudflare WAF edge rate limiting on `/api/ai/flicky-stream`:**
+  ```bash
+  # Preview rule JSON:
+  node scripts/setup-cf-waf-rate-limit.mjs --dry-run
+
+  # Apply globally (Free-tier compatible: 5 req / 10s, 10s block):
+  CLOUDFLARE_ZONE_ID=... CLOUDFLARE_API_TOKEN=... node scripts/setup-cf-waf-rate-limit.mjs
+  ```
 - **Do not add Netlify's `!` force syntax to `_redirects`.** Cloudflare Pages does not understand a trailing `!`; plain `302` is correct here.
 - **Bun is not available in the Pages build image.** Install with `npm`; `bun.lock` is for local development, and npm resolves the same versions from `package.json`.
 

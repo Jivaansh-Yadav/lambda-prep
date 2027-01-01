@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDb, hourBucketIso, todayIST } from "./db";
+import { getDb, hourBucketIso, todayIST, twoHourBucketIso } from "./db";
 import {
   ADMIN_DEFAULT_RANGE,
   analyticsDayBounds,
@@ -159,6 +159,12 @@ export type AdminResourceTimeRow = {
   lastActiveAt: string | null;
 };
 
+export type ResourceTimeTwoHourPoint = {
+  bucket: string;
+  activeMs: number;
+  sessions: number;
+};
+
 export type AdminResourceStatsResult =
   | {
       configured: true;
@@ -168,11 +174,25 @@ export type AdminResourceStatsResult =
       views: AdminViewRow[];
       shares: AdminShareRow[];
       time: AdminResourceTimeRow[];
+      /** Aggregated 2-hour reading-time frames (UTC even-hour starts, rendered in IST). */
+      timeSeries2h: ResourceTimeTwoHourPoint[];
       allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares" | "time", number>;
     }
   | { configured: false; reason: string };
 
 const COMMENT_ROW_LIMIT = 200;
+const ADMIN_ALL_TIME_VIEWS_TTL_MS = 5 * 60 * 1000;
+const ADMIN_ROLLUP_COUNTS_TTL_MS = 10 * 60 * 1000;
+
+let adminAllTimeViewsCache: {
+  value: Map<string, { count: number; lastViewedAt: string | null }>;
+  expiresAt: number;
+} | null = null;
+let adminTimeFilesCountCache: { value: number; expiresAt: number } | null = null;
+let adminAllTimeRowCache: {
+  value: { ratings: number; comments: number; views: number; shares: number };
+  expiresAt: number;
+} | null = null;
 
 function driveFileUrl(fileId: string): string {
   return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
@@ -272,15 +292,21 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
           .all<{ file_id: string; view_count: number; last_day: string }>();
         viewRows = viewResult.results;
       }
-      const allTimeViewResult = await db
-        .prepare(`SELECT file_id, view_count, last_viewed_at FROM resource_views`)
-        .all<{ file_id: string; view_count: number; last_viewed_at: string | null }>();
-      const allTimeViews = new Map<string, { count: number; lastViewedAt: string | null }>(
-        allTimeViewResult.results.map((r) => [
-          r.file_id,
-          { count: Number(r.view_count), lastViewedAt: r.last_viewed_at },
-        ])
-      );
+      let allTimeViews: Map<string, { count: number; lastViewedAt: string | null }>;
+      if (adminAllTimeViewsCache && adminAllTimeViewsCache.expiresAt > Date.now()) {
+        allTimeViews = adminAllTimeViewsCache.value;
+      } else {
+        const allTimeViewResult = await db
+          .prepare(`SELECT file_id, view_count, last_viewed_at FROM resource_views`)
+          .all<{ file_id: string; view_count: number; last_viewed_at: string | null }>();
+        allTimeViews = new Map<string, { count: number; lastViewedAt: string | null }>(
+          allTimeViewResult.results.map((r) => [
+            r.file_id,
+            { count: Number(r.view_count), lastViewedAt: r.last_viewed_at },
+          ])
+        );
+        adminAllTimeViewsCache = { value: allTimeViews, expiresAt: Date.now() + ADMIN_ALL_TIME_VIEWS_TTL_MS };
+      }
       const shareResult = await db
         .prepare(
           `SELECT file_id, share_count, last_shared_at
@@ -298,28 +324,41 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         last_active_on: string;
         last_active_at: string | null;
       }> = [];
+      let timeSeries2h: ResourceTimeTwoHourPoint[] = [];
       let allTimeTimeFiles = 0;
       try {
         if (useHourlyBuckets) {
-          const sinceHour = hourBucketIso(data.window.since);
-          const untilHour = hourBucketIso(data.window.until);
-          const hourlyTime = await db
-            .prepare(
-              `SELECT file_id, SUM(active_ms) AS active_ms, SUM(sessions) AS sessions,
-                      MAX(hour) AS last_hour, MAX(last_active_at) AS last_active_at
-               FROM resource_hourly_time
-               WHERE hour >= ? AND hour <= ?
-               GROUP BY file_id
-               ORDER BY active_ms DESC, last_active_at DESC`
-            )
-            .bind(sinceHour, untilHour)
-            .all<{
-              file_id: string;
-              active_ms: number;
-              sessions: number;
-              last_hour: string;
-              last_active_at: string | null;
-            }>();
+          const sinceTwoHour = twoHourBucketIso(data.window.since);
+          const untilTwoHour = twoHourBucketIso(data.window.until);
+          const [hourlyTime, seriesRows] = await Promise.all([
+            db
+              .prepare(
+                `SELECT file_id, SUM(active_ms) AS active_ms, SUM(sessions) AS sessions,
+                        MAX(hour) AS last_hour, MAX(last_active_at) AS last_active_at
+                 FROM resource_hourly_time
+                 WHERE hour >= ? AND hour <= ?
+                 GROUP BY file_id
+                 ORDER BY active_ms DESC, last_active_at DESC`
+              )
+              .bind(sinceTwoHour, untilTwoHour)
+              .all<{
+                file_id: string;
+                active_ms: number;
+                sessions: number;
+                last_hour: string;
+                last_active_at: string | null;
+              }>(),
+            db
+              .prepare(
+                `SELECT hour, SUM(active_ms) AS active_ms, SUM(sessions) AS sessions
+                 FROM resource_hourly_time
+                 WHERE hour >= ? AND hour <= ?
+                 GROUP BY hour
+                 ORDER BY hour ASC`
+              )
+              .bind(sinceTwoHour, untilTwoHour)
+              .all<{ hour: string; active_ms: number; sessions: number }>(),
+          ]);
           timeRowsRaw = hourlyTime.results.map((r) => ({
             file_id: r.file_id,
             active_ms: Number(r.active_ms ?? 0),
@@ -327,6 +366,19 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
             last_active_on: todayIST(new Date(r.last_hour)),
             last_active_at: r.last_active_at ?? null,
           }));
+
+          // Fold legacy 1-hour rows + new 2-hour rows cleanly into even 2-hour UTC frames.
+          const buckets = new Map<string, ResourceTimeTwoHourPoint>();
+          for (const row of seriesRows.results) {
+            const parsed = new Date(row.hour);
+            if (Number.isNaN(parsed.getTime())) continue;
+            const key = twoHourBucketIso(parsed);
+            const cur = buckets.get(key) ?? { bucket: key, activeMs: 0, sessions: 0 };
+            cur.activeMs += Number(row.active_ms ?? 0);
+            cur.sessions += Number(row.sessions ?? 0);
+            buckets.set(key, cur);
+          }
+          timeSeries2h = [...buckets.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
         } else {
           const dailyTime = await db
             .prepare(
@@ -353,10 +405,18 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
             last_active_at: r.last_active_at ?? null,
           }));
         }
-        const timeCountRow = await db
-          .prepare(`SELECT COUNT(DISTINCT file_id) AS count FROM resource_daily_time WHERE active_ms > 0`)
-          .first<{ count?: number }>();
-        allTimeTimeFiles = Number(timeCountRow?.count ?? 0);
+        if (adminTimeFilesCountCache && adminTimeFilesCountCache.expiresAt > Date.now()) {
+          allTimeTimeFiles = adminTimeFilesCountCache.value;
+        } else {
+          const timeCountRow = await db
+            .prepare(`SELECT COUNT(DISTINCT file_id) AS count FROM resource_daily_time WHERE active_ms > 0`)
+            .first<{ count?: number }>();
+          allTimeTimeFiles = Number(timeCountRow?.count ?? 0);
+          adminTimeFilesCountCache = {
+            value: allTimeTimeFiles,
+            expiresAt: Date.now() + ADMIN_ROLLUP_COUNTS_TTL_MS,
+          };
+        }
       } catch (timeError) {
         const msg = timeError instanceof Error ? timeError.message : String(timeError);
         if (!/no such table/i.test(msg)) {
@@ -587,24 +647,36 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
         };
       });
 
-      const allTimeRow = await db
-        .prepare(
-          `SELECT
-             (SELECT COUNT(DISTINCT file_id) FROM resource_ratings) AS ratings,
-             (SELECT COUNT(DISTINCT file_id) FROM resource_comments) AS comments,
-             (SELECT COUNT(*) FROM resource_views WHERE view_count > 0) AS views,
-             (SELECT COUNT(*) FROM resource_shares WHERE share_count > 0) AS shares`
-        )
-        .first<{ ratings?: number; comments?: number; views?: number; shares?: number }>();
+      let allTimeCounts: { ratings: number; comments: number; views: number; shares: number };
+      if (adminAllTimeRowCache && adminAllTimeRowCache.expiresAt > Date.now()) {
+        allTimeCounts = adminAllTimeRowCache.value;
+      } else {
+        const allTimeRow = await db
+          .prepare(
+            `SELECT
+               (SELECT COUNT(DISTINCT file_id) FROM resource_ratings) AS ratings,
+               (SELECT COUNT(DISTINCT file_id) FROM resource_comments) AS comments,
+               (SELECT COUNT(*) FROM resource_views WHERE view_count > 0) AS views,
+               (SELECT COUNT(*) FROM resource_shares WHERE share_count > 0) AS shares`
+          )
+          .first<{ ratings?: number; comments?: number; views?: number; shares?: number }>();
+        allTimeCounts = {
+          ratings: Number(allTimeRow?.ratings ?? 0),
+          comments: Number(allTimeRow?.comments ?? 0),
+          views: Number(allTimeRow?.views ?? 0),
+          shares: Number(allTimeRow?.shares ?? 0),
+        };
+        adminAllTimeRowCache = {
+          value: allTimeCounts,
+          expiresAt: Date.now() + ADMIN_ROLLUP_COUNTS_TTL_MS,
+        };
+      }
       const allTimeFileCounts: Record<"ratings" | "comments" | "views" | "shares" | "time", number> = {
-        ratings: Number(allTimeRow?.ratings ?? 0),
-        comments: Number(allTimeRow?.comments ?? 0),
-        views: Number(allTimeRow?.views ?? 0),
-        shares: Number(allTimeRow?.shares ?? 0),
+        ...allTimeCounts,
         time: allTimeTimeFiles,
       };
 
-      return { configured: true, range: data.range, ratings, comments, views, shares, time, allTimeFileCounts };
+      return { configured: true, range: data.range, ratings, comments, views, shares, time, timeSeries2h, allTimeFileCounts };
     } catch (error) {
       return {
         configured: false,

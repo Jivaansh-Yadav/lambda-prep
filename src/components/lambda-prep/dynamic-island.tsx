@@ -15,8 +15,15 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { AiChatPanel, type AiChatStarter } from '@/components/lambda-prep/ai-chat-panel';
+import { AiChatPanel, type AiChatIncomingAction, type AiChatStarter } from '@/components/lambda-prep/ai-chat-panel';
 import { askFlickyTalkie, getFlickyTalkieStatus } from '@/lib/ai-chat-server';
+import { FLICKY_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
+import {
+  FLIKY_OPEN_CHAT_EVENT,
+  buildAiPageContext,
+  getActiveStudyPdf,
+  type FlikyOpenChatDetail,
+} from '@/lib/active-pdf-context';
 import {
   getOrCreateFlickyUserId,
   hasStudentInboxActivity,
@@ -63,8 +70,9 @@ import {
   formatCountdownMmSs,
   formatLocalDayKey,
   formatStudyDurationShort,
-  isRecentlyUpdated,
+  groupRecentCrawlUpdates,
   loadIslandPosition,
+  type CrawlUpdateGroup,
   loadSelectedTimetableSubjects,
   loadStudyCompanion,
   saveIslandPosition,
@@ -173,6 +181,8 @@ export function DynamicIsland() {
   const [pos, setPos] = useState<IslandEdgePosition>({ side: 'right', topPct: 86 });
   const [expanded, setExpanded] = useState(false);
   const [mode, setMode] = useState<IslandMode>('chat');
+  const [autoImportSignal, setAutoImportSignal] = useState(0);
+  const [incomingChatAction, setIncomingChatAction] = useState<AiChatIncomingAction | null>(null);
   const [talkieConfigured, setTalkieConfigured] = useState<boolean | null>(null);
   const [dragging, setDragging] = useState(false);
   const [dragCoords, setDragCoords] = useState<{ x: number; y: number } | null>(null);
@@ -193,8 +203,9 @@ export function DynamicIsland() {
   const [quietEnv, setQuietEnv] = useState(false);
   const [nowMs, setNowMs] = useState<number>(0);
 
-  // Recent crawl notifications + applicable user's personal inbox updates
+  // Recent crawl notifications (last 2 updates) + applicable user's personal inbox updates
   const [recentFiles, setRecentFiles] = useState<ResourceSearchHit[]>([]);
+  const [crawlGroups, setCrawlGroups] = useState<CrawlUpdateGroup<ResourceSearchHit>[]>([]);
   const [lastResourceUpdateIso, setLastResourceUpdateIso] = useState<string | null>(null);
   const [inboxNotifs, setInboxNotifs] = useState<StudentInboxNotification[]>([]);
   const [notifReadAt, setNotifReadAt] = useState<number>(0);
@@ -271,10 +282,14 @@ export function DynamicIsland() {
           const newestIso =
             fresh[0]?.item.modifiedTime || fresh[0]?.item.createdTime || null;
           setLastResourceUpdateIso(newestIso);
-          const withinWeek = fresh.filter((h) =>
-            isRecentlyUpdated(h.item.modifiedTime || h.item.createdTime),
+          const groups = groupRecentCrawlUpdates(
+            fresh,
+            (h) => h.item.modifiedTime || h.item.createdTime,
+            { maxUpdates: 2, maxPerUpdate: 10 },
           );
-          setRecentFiles((withinWeek.length > 0 ? withinWeek : fresh).slice(0, 14));
+          setCrawlGroups(groups);
+          const flattened = groups.flatMap((g) => g.items);
+          setRecentFiles(flattened.length > 0 ? flattened : fresh.slice(0, 14));
         })
         .catch(() => {
           // Non-fatal; keep notifications empty when offline
@@ -396,6 +411,28 @@ export function DynamicIsland() {
       window.clearTimeout(laserTimer);
     };
   }, [isAdmin]);
+
+  // Allow PDF viewer buttons ("Ask Fliky", text explain, region snip) & action tools to expand chat.
+  useEffect(() => {
+    const onOpenChat = (ev: Event) => {
+      const detail = (ev as CustomEvent<FlikyOpenChatDetail>).detail;
+      setMode('chat');
+      setExpanded(true);
+      if (detail?.importActivePdf) {
+        setAutoImportSignal((n) => n + 1);
+      }
+      if (detail?.prefillPrompt || detail?.attachFiles?.length || detail?.openPdfPicker) {
+        setIncomingChatAction({
+          nonce: Date.now() + Math.random(),
+          prefillPrompt: detail.prefillPrompt,
+          attachFiles: detail.attachFiles,
+          openPdfPicker: detail.openPdfPicker,
+        });
+      }
+    };
+    window.addEventListener(FLIKY_OPEN_CHAT_EVENT, onOpenChat);
+    return () => window.removeEventListener(FLIKY_OPEN_CHAT_EVENT, onOpenChat);
+  }, []);
 
   const scoldActive = scoldState.active && doodlesEnabled && !quietEnv && !isAdmin;
 
@@ -873,16 +910,36 @@ export function DynamicIsland() {
               <AiChatPanel
                 scope="flicky"
                 variant="compact"
-                title="Flicky-Talkie"
-                placeholder="Ask a doubt or + import…"
+                title="Fliky Talkie"
+                placeholder="Ask Fliky a doubt"
                 starters={COMPACT_TALKIE_STARTERS}
                 configured={talkieConfigured}
-                unconfiguredHint="Set NVIDIA_FLICKY_API_KEY in server secrets to enable Flicky-Talkie."
-                expandTo="/flicky-talkie"
+                unconfiguredHint="Set NVIDIA_FLICKY_API_KEY in server secrets to enable Fliky Talkie."
+                expandTo="/fliky-talkie"
                 onExpandNavigate={() => setExpanded(false)}
+                autoImportSignal={autoImportSignal}
+                incomingAction={incomingChatAction}
                 sendMessage={(messages, meta) =>
                   askFlickyTalkie({
-                    data: { messages, userId: meta?.userId ?? getOrCreateFlickyUserId() },
+                    data: {
+                      messages,
+                      userId: meta?.userId ?? getOrCreateFlickyUserId(),
+                      pageContext: buildAiPageContext(pathname, getActiveStudyPdf()),
+                    },
+                  })
+                }
+                streamMessage={(messages, onUpdate, meta) =>
+                  streamAiChatRequest({
+                    endpoint: FLICKY_STREAM_ENDPOINT,
+                    body: {
+                      messages,
+                      userId: meta?.userId ?? getOrCreateFlickyUserId(),
+                      pageContext: buildAiPageContext(pathname, getActiveStudyPdf()),
+                    },
+                    onUpdate,
+                    onStatus: meta?.onStatus,
+                    onSources: meta?.onSources,
+                    timeoutMs: 32_000,
                   })
                 }
               />
@@ -1099,11 +1156,70 @@ export function DynamicIsland() {
 
                 <p className="text-xs font-semibold leading-snug text-muted-foreground">
                   {lastResourceUpdateIso
-                    ? `New resources since Last Update - ${formatMomentLabel(lastResourceUpdateIso)}`
-                    : 'New resources since Last Update'}
+                    ? `Last 2 Drive updates · latest ${formatMomentLabel(lastResourceUpdateIso)}`
+                    : 'Last 2 Drive crawl updates'}
                 </p>
 
-                {recentFiles.length > 0 ? (
+                {crawlGroups.length > 0 ? (
+                  crawlGroups.map((group, gIdx) => (
+                    <div
+                      key={group.dayKey}
+                      className={gIdx > 0 ? 'mt-2.5 space-y-1.5 border-t border-border/60 pt-2' : 'space-y-1.5'}
+                      role="group"
+                      aria-label={`Crawl update ${formatDayLabel(group.latestIso)}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                        <span>
+                          {gIdx === 0 ? 'Latest update' : 'Previous update'} · {formatDayLabel(group.latestIso)}
+                        </span>
+                        <span className="tabular-nums text-primary">
+                          {group.totalCount} file{group.totalCount === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      {group.items.map((hit) => {
+                        const cls = classes.find((c) => c.slug === hit.classSlug);
+                        const classLabel = cls ? `${cls.board} ${cls.grade}` : hit.classSlug;
+                        const metaLine = [classLabel, hit.subject].filter(Boolean).join(' · ');
+                        const targetPath =
+                          hit.source === 'cisce' ? '/resources/cisce' : '/resources/community';
+                        return (
+                          <Link
+                            key={`${group.dayKey}-${hit.source ?? 'community'}-${hit.classSlug}-${hit.item.id}`}
+                            to={targetPath}
+                            search={{
+                              class: hit.classSlug,
+                              subject: hit.subject,
+                              md5: hit.item.md5Checksum,
+                              file: hit.item.id,
+                            }}
+                            className="lp-island-notif-item"
+                            role="listitem"
+                            onClick={() => setExpanded(false)}
+                          >
+                            <FileText size={14} className="mt-0.5 shrink-0 text-primary" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-xs font-semibold text-foreground">
+                                {hit.item.name}
+                              </span>
+                              <span className="block text-[11px] text-muted-foreground">
+                                {metaLine}
+                              </span>
+                            </span>
+                          </Link>
+                        );
+                      })}
+                      {group.totalCount > group.items.length && (
+                        <Link
+                          to="/resources"
+                          className="block px-2 py-1 text-[11px] font-semibold text-primary hover:underline"
+                          onClick={() => setExpanded(false)}
+                        >
+                          View all {group.totalCount} files from {formatDayLabel(group.latestIso)} →
+                        </Link>
+                      )}
+                    </div>
+                  ))
+                ) : recentFiles.length > 0 ? (
                   recentFiles.map((hit) => {
                     const updatedIso = hit.item.modifiedTime || hit.item.createdTime;
                     const dateLabel = updatedIso ? formatDayLabel(updatedIso) : '';

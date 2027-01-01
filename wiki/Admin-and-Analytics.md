@@ -8,7 +8,7 @@
 | :--- | :--- | :--- |
 | `overview` | **Overview** | Hero trend curve, 5 KPI tiles with period deltas, anomaly alerts, most-studied files, audience snapshot, latest commit, and the **Reports** summary card |
 | `analytics` | **Deep analytics** | `Summary` & `Detailed` views merging Cloudflare Edge, RUM, D1 engagement, campaigns, Doxxmarks exits, **Flicky Prompts**, and **Class × Subject** breakdown |
-| `ai-chat` | **Admin Flicky** | Copilot chat workspace grounded in `README.md`, `AGENTS.md`, full `schema.sql`, `wiki/*`, and live analytics (`NVIDIA_ADMIN_API_KEY`) |
+| `ai-chat` | **Admin Fliky** | Copilot chat workspace grounded in `README.md`, `AGENTS.md`, full `schema.sql`, `wiki/*`, hybrid **Repomix XML** context, and live analytics (`NVIDIA_ADMIN_API_KEY`); runs with **no 45s timeout** (`timeoutMs: 0`) and caches the executive **AI Analytics Brief** for **5 minutes** server-side |
 | `stats` | **Resource stats** | Sortable tables for file views, reading time, ratings, comments, and shares |
 | `manage` | **Manage resources** | Live Google Drive library browser, GitHub Actions pipeline tracker & **Diff viewer**, plus the 3-section **[Sync resources & Cross-Sync](Admin-Sync-and-Cross-Sync)** panel (OAuth live tree, RFC 1321 MD5 verification, `<Lambda Prep>/sync/` dated artifacts & auto-save) |
 | `contributions` | **Contributions** | Review student-submitted notes/papers (`approve` / `reject`) with optional review notes pushed to Fliky's inbox |

@@ -1,13 +1,18 @@
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import {
+  ArrowUpRight,
+  BookOpen,
   Check,
   CloudOff,
+  Code2,
   Copy,
   Download,
   FileText,
   Film,
+  Globe,
   HardDrive,
   Image as ImageIcon,
+  Loader2,
   Maximize2,
   MessageSquarePlus,
   PanelLeft,
@@ -36,10 +41,27 @@ import type {
   AiChatScope,
   AiConversation,
   AiMessage,
+  AiSourceItem,
+  AiStatusEventPayload,
 } from '@/lib/ai-types';
 import { formatClientAiError, formatExactAdminAiError } from '@/lib/ai-error-format';
+import {
+  buildActivePdfPath,
+  getActiveStudyPdf,
+  loadStudyPdfAsFile,
+  subscribeActiveStudyPdf,
+  type ActiveStudyPdf,
+} from '@/lib/active-pdf-context';
 import { getOrCreateFlickyUserId } from '@/lib/flicky-prompt-log';
-import { CHAT_FILE_ACCEPT, extractChatAttachment } from '@/lib/chat-attachments';
+import {
+  CHAT_FILE_ACCEPT,
+  MAX_PDF_AUTO_IMPORT_PAGES,
+  extractChatAttachment,
+  stripHistoryAttachmentImages,
+} from '@/lib/chat-attachments';
+import { logDevEvent, logSilentError } from '@/lib/dev-console';
+import { classes } from '@/lib/lambda-prep';
+import { loadAllLibraryFiles, type ResourceSearchHit } from '@/lib/resources-data';
 import {
   checkChatStorageHealth,
   clearAllConversations,
@@ -61,6 +83,13 @@ export interface AiChatStarter {
   prompt: string;
 }
 
+export interface AiChatIncomingAction {
+  nonce: number;
+  prefillPrompt?: string | undefined;
+  attachFiles?: File[] | undefined;
+  openPdfPicker?: boolean | undefined;
+}
+
 export interface AiChatPanelProps {
   scope: AiChatScope;
   variant: 'compact' | 'full';
@@ -72,7 +101,21 @@ export interface AiChatPanelProps {
   unconfiguredHint?: string | undefined;
   expandTo?: string | undefined;
   onExpandNavigate?: (() => void) | undefined;
+  autoImportSignal?: number | undefined;
+  incomingAction?: AiChatIncomingAction | null | undefined;
+  availableContextFiles?: readonly string[] | undefined;
+  selectedContextFiles?: readonly string[] | undefined;
+  onChangeSelectedContextFiles?: ((next: string[]) => void) | undefined;
   sendMessage: (messages: AiMessage[], meta?: { userId: string }) => Promise<AiChatResponse>;
+  streamMessage?: (
+    messages: AiMessage[],
+    onUpdate: (fullText: string) => void,
+    meta?: {
+      userId: string;
+      onStatus?: (status: AiStatusEventPayload) => void;
+      onSources?: (items: AiSourceItem[]) => void;
+    },
+  ) => Promise<AiChatResponse>;
 }
 
 function makeMessageId(): string {
@@ -93,25 +136,202 @@ function AttachmentIcon({ kind }: { kind: AiAttachment['kind'] }) {
   return <FileText size={12} />;
 }
 
+/** Mini stage-synced hand-drawn doodle icon shown inside Fliky's live status pill. */
+function FlikyStatusDoodle({ step }: { step: string }) {
+  if (step === 'library' || step === 'searching_book') {
+    return (
+      <svg className="lp-ai-mini-doodle is-book" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M10 4.5C7.6 3.1 4.5 3 2.5 3.6V15.5C4.5 14.9 7.6 15 10 16.4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+        <path className="lp-ai-doodle-page-flip" d="M10 4.5C12.4 3.1 15.5 3 17.5 3.6V15.5C15.5 14.9 12.4 15 10 16.4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M10 4.5V16.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (step === 'searching_web' || step === 'reading_sources') {
+    return (
+      <svg className="lp-ai-mini-doodle is-plane" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M17.5 3.5L2.5 9.4L8.6 11.4L10.6 17.5L17.5 3.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+        <path d="M17.5 3.5L8.6 11.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (step === 'chapter' || step === 'docs' || step === 'repomix') {
+    return (
+      <svg className="lp-ai-mini-doodle is-magnifier" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="8.8" cy="8.8" r="5" stroke="currentColor" strokeWidth="1.7" />
+        <path d="M12.6 12.6L16.8 16.8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        <path d="M6.8 7.5C7.3 6.5 8.5 6 9.6 6.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" opacity="0.65" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="lp-ai-mini-doodle is-pencil" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path d="M13.8 3.2L16.8 6.2L7.3 15.7L3.2 16.8L4.3 12.7L13.8 3.2Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="M11.6 5.4L14.6 8.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** Playful hand-drawn doodle ribbon that animates while a response is generating or streaming. */
+function FlikyStreamDoodles({ step, streaming }: { step?: string; streaming: boolean }) {
+  return (
+    <div className={`lp-ai-doodle-stage${streaming ? ' is-writing' : ' is-thinking'}`} aria-hidden="true">
+      <svg className="lp-ai-doodle-wave" viewBox="0 0 120 16" fill="none">
+        <path
+          d="M2 10C12 3 22 15 32 8C42 1 52 14 62 8C72 2 82 14 92 8C102 2 110 12 118 7"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+      <span className="lp-ai-doodle-float is-lambda">λ</span>
+      <svg className="lp-ai-doodle-float is-spark-a" width="12" height="12" viewBox="0 0 14 14" fill="none">
+        <path d="M7 1L8.5 5.5L13 7L8.5 8.5L7 13L5.5 8.5L1 7L5.5 5.5L7 1Z" fill="currentColor" />
+      </svg>
+      <svg className="lp-ai-doodle-float is-spark-b" width="9" height="9" viewBox="0 0 14 14" fill="none">
+        <path d="M7 1L8.5 5.5L13 7L8.5 8.5L7 13L5.5 8.5L1 7L5.5 5.5L7 1Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      </svg>
+      {step === 'searching_web' ? (
+        <span className="lp-ai-doodle-float is-dot-orbit" />
+      ) : (
+        <svg className="lp-ai-doodle-float is-scribble-pencil" width="16" height="16" viewBox="0 0 20 20" fill="none">
+          <path d="M13.5 3L17 6.5L7.5 16L3 17L4 12.5L13.5 3Z" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+          <path d="M11.4 5.1L14.9 8.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      )}
+    </div>
+  );
+}
+
+/** Brief celebratory sparkle pop when a streamed reply finishes cleanly. */
+function FlikySettleSparkles() {
+  return (
+    <span className="lp-ai-settle-sparkles" aria-hidden="true">
+      <svg className="is-s1" width="11" height="11" viewBox="0 0 14 14" fill="none">
+        <path d="M7 1L8.4 5.6L13 7L8.4 8.4L7 13L5.6 8.4L1 7L5.6 5.6L7 1Z" fill="currentColor" />
+      </svg>
+      <svg className="is-s2" width="8" height="8" viewBox="0 0 14 14" fill="none">
+        <path d="M7 1L8.4 5.6L13 7L8.4 8.4L7 13L5.6 8.4L1 7L5.6 5.6L7 1Z" fill="currentColor" />
+      </svg>
+      <span className="is-s3">λ</span>
+    </span>
+  );
+}
+
+function AiSourcesStrip({
+  sources,
+  compact,
+  onNavigateInternal,
+}: {
+  sources: readonly AiSourceItem[];
+  compact: boolean;
+  onNavigateInternal: (href: string) => void;
+}) {
+  if (!sources || sources.length === 0) return null;
+  return (
+    <div
+      className={`lp-ai-sources-strip${compact ? ' is-compact' : ''}`}
+      aria-label="Cited sources"
+      data-testid="ai-sources-strip"
+    >
+      <span className="lp-ai-sources-label">Sources</span>
+      <div className="lp-ai-sources-scroll">
+        {sources.map((src, idx) => {
+          const isExternal = src.url.startsWith('http://') || src.url.startsWith('https://');
+          const isInternal = src.url.startsWith('/') && !src.url.startsWith('//');
+          const icon =
+            src.kind === 'web' && src.domain ? (
+              <img
+                src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(src.domain)}&sz=32`}
+                alt=""
+                width={13}
+                height={13}
+                loading="lazy"
+                className="lp-ai-source-favicon"
+              />
+            ) : src.kind === 'library' ? (
+              <BookOpen size={11} className="shrink-0" aria-hidden="true" />
+            ) : src.kind === 'wiki' ? (
+              <Globe size={11} className="shrink-0" aria-hidden="true" />
+            ) : (
+              <Code2 size={11} className="shrink-0" aria-hidden="true" />
+            );
+
+          if (isExternal) {
+            return (
+              <a
+                key={`${src.url}-${idx}`}
+                href={src.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="lp-ai-source-pill"
+                title={src.title}
+              >
+                {icon}
+                <span className="lp-ai-source-text">{src.kind === 'web' ? src.domain : src.title}</span>
+                <ArrowUpRight size={10} className="shrink-0 opacity-65" aria-hidden="true" />
+              </a>
+            );
+          }
+          if (isInternal) {
+            return (
+              <button
+                key={`${src.url}-${idx}`}
+                type="button"
+                className="lp-ai-source-pill"
+                title={src.title}
+                onClick={() => onNavigateInternal(src.url)}
+              >
+                {icon}
+                <span className="lp-ai-source-text">{src.title}</span>
+              </button>
+            );
+          }
+          return (
+            <span key={`${src.title}-${idx}`} className="lp-ai-source-pill is-static" title={src.title}>
+              {icon}
+              <span className="lp-ai-source-text">{src.title}</span>
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function AiChatPanel({
   scope,
   variant,
   title,
   subtitle,
-  placeholder = 'Ask anything, drop a screenshot, PDF, or video…',
+  placeholder = 'Ask Fliky a doubt',
   starters = [],
   configured = null,
   unconfiguredHint,
   expandTo,
   onExpandNavigate,
+  autoImportSignal = 0,
+  incomingAction = null,
+  availableContextFiles = [],
+  selectedContextFiles = [],
+  onChangeSelectedContextFiles,
   sendMessage,
+  streamMessage,
 }: AiChatPanelProps) {
+  const navigate = useNavigate();
   const [conversations, setConversations] = useState<AiConversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [sending, setSending] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingStatus, setStreamingStatus] = useState<AiStatusEventPayload | null>(null);
+  const [streamingSources, setStreamingSources] = useState<AiSourceItem[]>([]);
+  const [settledMsgId, setSettledMsgId] = useState<string | null>(null);
+  const [codePickerOpen, setCodePickerOpen] = useState(false);
+  const [codePickerQuery, setCodePickerQuery] = useState('');
   const [attachError, setAttachError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -123,17 +343,28 @@ export function AiChatPanel({
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
   const [sidebarOpenDesktop, setSidebarOpenDesktop] = useState(true);
   const [historyOpenMobile, setHistoryOpenMobile] = useState(false);
+  const [activePdf, setActivePdf] = useState<ActiveStudyPdf | null>(() =>
+    scope === 'flicky' ? getActiveStudyPdf() : null,
+  );
+  const [importingPdfId, setImportingPdfId] = useState<string | null>(null);
+  const [pdfPickerOpen, setPdfPickerOpen] = useState(false);
+  const [pdfPickerQuery, setPdfPickerQuery] = useState('');
+  const [libraryHits, setLibraryHits] = useState<ResourceSearchHit[] | null>(null);
+  const [libraryLoading, setLibraryLoading] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const importJsonRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
+  const lastAutoImportRef = useRef(0);
+  const lastIncomingNonceRef = useRef(0);
   const attachmentsRef = useRef<AiAttachment[]>([]);
   const dragDepthRef = useRef(0);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
   const cancelledRenameRef = useRef(false);
   attachmentsRef.current = attachments;
 
@@ -141,6 +372,7 @@ export function AiChatPanel({
     return () => {
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
     };
   }, []);
 
@@ -230,7 +462,7 @@ export function AiChatPanel({
     }, 3200);
   };
 
-  const handleFiles = useCallback(async (fileList: FileList | File[]) => {
+  const handleFiles = useCallback(async (fileList: FileList | File[], options?: { maxPdfPages?: number }) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
     setAttachError(null);
@@ -247,18 +479,157 @@ export function AiChatPanel({
       }
       const next: AiAttachment[] = [];
       for (const file of files.slice(0, room)) {
-        const extracted = await extractChatAttachment(file);
+        const extracted = await extractChatAttachment(file, options);
         next.push(extracted);
       }
       if (next.length > 0) {
         setAttachments((prev) => [...prev, ...next].slice(0, MAX_ATTACHMENTS_PER_MESSAGE));
       }
     } catch (err) {
+      logSilentError('ai', 'Failed reading attached file', err);
       setAttachError(err instanceof Error ? err.message : 'Could not read that file.');
     } finally {
       setExtracting(false);
     }
   }, []);
+
+  // Track the active PDF viewed elsewhere in the app (zero D1 reads/writes).
+  useEffect(() => {
+    if (scope !== 'flicky') return;
+    setActivePdf(getActiveStudyPdf());
+    return subscribeActiveStudyPdf(() => setActivePdf(getActiveStudyPdf()));
+  }, [scope]);
+
+  const handleImportStudyPdf = useCallback(
+    async (
+      pdf: Pick<ActiveStudyPdf, 'fileId' | 'name' | 'md5Checksum' | 'mimeType' | 'sizeBytes'>,
+    ) => {
+      if (attachmentsRef.current.some((a) => a.name === pdf.name)) {
+        textareaRef.current?.focus();
+        return;
+      }
+      setAttachError(null);
+      setImportingPdfId(pdf.fileId);
+      try {
+        const file = await loadStudyPdfAsFile(pdf);
+        await handleFiles([file], { maxPdfPages: MAX_PDF_AUTO_IMPORT_PAGES });
+        setPdfPickerOpen(false);
+        textareaRef.current?.focus();
+      } catch (err) {
+        logSilentError('ai', `Failed auto-importing study PDF "${pdf.name}"`, err);
+        setAttachError(err instanceof Error ? err.message : 'Could not import that PDF.');
+      } finally {
+        setImportingPdfId(null);
+      }
+    },
+    [handleFiles],
+  );
+
+  // Trigger auto-import when the PDF viewer's "Ask Fliky" button expands the chat.
+  useEffect(() => {
+    if (scope !== 'flicky' || !autoImportSignal || autoImportSignal === lastAutoImportRef.current) {
+      return;
+    }
+    const pdf = getActiveStudyPdf();
+    if (!pdf) return;
+    lastAutoImportRef.current = autoImportSignal;
+    void handleImportStudyPdf(pdf);
+  }, [scope, autoImportSignal, handleImportStudyPdf]);
+
+  // Lazily load the client-side library catalog JSON only when "Find PDF" is opened (0 D1 reads).
+  const openPdfPickerPanel = useCallback(() => {
+    setPdfPickerOpen(true);
+    if (libraryHits === null && !libraryLoading) {
+      setLibraryLoading(true);
+      void loadAllLibraryFiles(classes.map((c) => c.slug))
+        .then((hits) => setLibraryHits(hits))
+        .catch((err) => {
+          logSilentError('ai', 'Failed loading library catalog for PDF picker', err);
+          setLibraryHits([]);
+        })
+        .finally(() => setLibraryLoading(false));
+    }
+  }, [libraryHits, libraryLoading]);
+
+  const handleTogglePdfPicker = useCallback(() => {
+    setPdfPickerOpen((prev) => {
+      const next = !prev;
+      if (next && libraryHits === null && !libraryLoading) {
+        setLibraryLoading(true);
+        void loadAllLibraryFiles(classes.map((c) => c.slug))
+          .then((hits) => setLibraryHits(hits))
+          .catch((err) => {
+            logSilentError('ai', 'Failed loading library catalog for PDF picker', err);
+            setLibraryHits([]);
+          })
+          .finally(() => setLibraryLoading(false));
+      }
+      return next;
+    });
+  }, [libraryHits, libraryLoading]);
+
+  // Handle incoming PDF text explain, region snip screenshots, or action tool triggers.
+  useEffect(() => {
+    if (!incomingAction || incomingAction.nonce === lastIncomingNonceRef.current) return;
+    lastIncomingNonceRef.current = incomingAction.nonce;
+
+    if (typeof incomingAction.prefillPrompt === 'string' && incomingAction.prefillPrompt.trim()) {
+      setDraft(incomingAction.prefillPrompt);
+      window.setTimeout(() => textareaRef.current?.focus(), 60);
+    }
+    if (incomingAction.attachFiles && incomingAction.attachFiles.length > 0) {
+      void handleFiles(incomingAction.attachFiles);
+    }
+    if (incomingAction.openPdfPicker) {
+      openPdfPickerPanel();
+    }
+  }, [incomingAction, handleFiles, openPdfPickerPanel]);
+
+  const filteredPdfHits = useMemo(() => {
+    if (!libraryHits) return [];
+    const tokens = pdfPickerQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    const list =
+      tokens.length === 0
+        ? libraryHits
+        : libraryHits.filter((h) => {
+            const hay = `${h.item.name} ${h.subject} ${h.classSlug} ${h.source}`.toLowerCase();
+            return tokens.every((tk) => hay.includes(tk));
+          });
+    return list.slice(0, variant === 'compact' ? 5 : 8);
+  }, [libraryHits, pdfPickerQuery, variant]);
+
+  const filteredContextFiles = useMemo(() => {
+    const q = codePickerQuery.trim().toLowerCase();
+    const list = !q
+      ? availableContextFiles
+      : availableContextFiles.filter((f) => f.toLowerCase().includes(q));
+    return list.slice(0, 40);
+  }, [availableContextFiles, codePickerQuery]);
+
+  const toggleContextFile = useCallback(
+    (filePath: string) => {
+      if (!onChangeSelectedContextFiles) return;
+      if (selectedContextFiles.includes(filePath)) {
+        onChangeSelectedContextFiles(selectedContextFiles.filter((f) => f !== filePath));
+      } else if (selectedContextFiles.length < 8) {
+        onChangeSelectedContextFiles([...selectedContextFiles, filePath]);
+      }
+    },
+    [onChangeSelectedContextFiles, selectedContextFiles],
+  );
+
+  const handleOpenResourceHit = useCallback(
+    (url: string) => {
+      setPdfPickerOpen(false);
+      onExpandNavigate?.();
+      void navigate({ href: url });
+    },
+    [navigate, onExpandNavigate],
+  );
 
   const handleDragEnter = (e: React.DragEvent) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -344,21 +715,46 @@ export function AiChatPanel({
     setDraft('');
     setAttachments([]);
     setSending(true);
+    setStreamingMsgId(null);
+    setStreamingText('');
+    setStreamingStatus(null);
+    setStreamingSources([]);
 
     const formatErr = scope === 'admin' ? formatExactAdminAiError : formatClientAiError;
+    const assistantMsgId = makeMessageId();
+    const userId = getOrCreateFlickyUserId();
+
+    const outboundMessages = stripHistoryAttachmentImages(convWithUser.messages);
+    logDevEvent('ai', `Dispatching ${scope} turn`, {
+      level: 'info',
+      detail: `${outboundMessages.length} msg${outboundMessages.length === 1 ? '' : 's'} · ${attachedToSend.length} attachment${attachedToSend.length === 1 ? '' : 's'}`,
+    });
 
     try {
-      const response = await sendMessage(convWithUser.messages, {
-        userId: getOrCreateFlickyUserId(),
-      });
+      const response = streamMessage
+        ? await streamMessage(
+            outboundMessages,
+            (fullText) => {
+              setStreamingMsgId(assistantMsgId);
+              setStreamingText(fullText);
+            },
+            {
+              userId,
+              onStatus: (st) => setStreamingStatus(st),
+              onSources: (items) => setStreamingSources(items),
+            },
+          )
+        : await sendMessage(outboundMessages, { userId });
+
       const replyText = response.ok && response.reply
         ? response.reply
         : formatErr(response.errorMessage ?? 'Could not get a response right now. Please try again.');
       const assistantMsg: AiMessage = {
-        id: makeMessageId(),
+        id: assistantMsgId,
         role: 'assistant',
         content: replyText,
         createdAt: new Date().toISOString(),
+        sources: response.sources,
         isError: !response.ok,
       };
       const convWithReply: AiConversation = {
@@ -367,9 +763,19 @@ export function AiChatPanel({
         messages: [...convWithUser.messages, assistantMsg],
       };
       setConversations(upsertConversation(scope, convWithReply));
+
+      if (response.ok) {
+        if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
+        setSettledMsgId(assistantMsgId);
+        settleTimerRef.current = window.setTimeout(() => {
+          setSettledMsgId((cur) => (cur === assistantMsgId ? null : cur));
+          settleTimerRef.current = null;
+        }, 1250);
+      }
     } catch (err) {
+      logSilentError('ai', `Chat turn failed (${scope})`, err);
       const assistantMsg: AiMessage = {
-        id: makeMessageId(),
+        id: assistantMsgId,
         role: 'assistant',
         content: formatErr(err),
         createdAt: new Date().toISOString(),
@@ -383,6 +789,10 @@ export function AiChatPanel({
         }),
       );
     } finally {
+      setStreamingMsgId(null);
+      setStreamingText('');
+      setStreamingStatus(null);
+      setStreamingSources([]);
       setSending(false);
     }
   };
@@ -401,14 +811,19 @@ export function AiChatPanel({
   };
 
   const handleCopyMessage = (msg: AiMessage) => {
-    void navigator.clipboard?.writeText(msg.content).then(() => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      setCopiedMsgId(msg.id);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
-        copyTimerRef.current = null;
-      }, 1600);
-    });
+    void navigator.clipboard
+      ?.writeText(msg.content)
+      .then(() => {
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        setCopiedMsgId(msg.id);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+          copyTimerRef.current = null;
+        }, 1600);
+      })
+      .catch((err) => {
+        logSilentError('ai', 'Failed copying message to clipboard', err);
+      });
   };
 
   const handleEnablePersistence = async () => {
@@ -451,7 +866,8 @@ export function AiChatPanel({
       setConversations(next);
       setActiveId(next[0]?.id ?? null);
       flashNotice(`Imported ${res.imported} chat${res.imported === 1 ? '' : 's'} (${res.total} total).`);
-    } catch {
+    } catch (err) {
+      logSilentError('ai', 'Failed importing chat backup file', err);
       flashNotice('Could not import backup file.');
     }
   };
@@ -475,10 +891,128 @@ export function AiChatPanel({
     setEditingTitle('');
   };
 
+  const activePdfAlreadyAttached = Boolean(
+    activePdf && attachments.some((a) => a.name === activePdf.name),
+  );
+
   const composerBar = (
     <div
       className={`lp-ai-composer${variant === 'compact' ? ' is-compact' : ''}${dragOver ? ' is-drag-over' : ''}`}
     >
+      {scope === 'flicky' && activePdf && !activePdfAlreadyAttached && (
+        <div className="lp-ai-active-pdf-bar">
+          <FileText size={12} className="shrink-0 text-primary" />
+          <span className="min-w-0 flex-1 truncate">{activePdf.name}</span>
+          <button
+            type="button"
+            className="lp-ai-active-pdf-btn is-primary"
+            disabled={extracting || sending || importingPdfId === activePdf.fileId}
+            onClick={() => void handleImportStudyPdf(activePdf)}
+            title="Import the open PDF into this chat"
+          >
+            {importingPdfId === activePdf.fileId ? (
+              <Loader2 size={11} className="animate-spin" />
+            ) : (
+              <Download size={11} />
+            )}
+            <span>Import</span>
+          </button>
+          <button
+            type="button"
+            className="lp-ai-active-pdf-btn"
+            onClick={() => handleOpenResourceHit(activePdf.url)}
+            title="Open this PDF"
+          >
+            <ArrowUpRight size={11} />
+            <span>Open</span>
+          </button>
+        </div>
+      )}
+
+      {scope === 'flicky' && pdfPickerOpen && (
+        <div className="lp-ai-pdf-picker">
+          <div className="lp-ai-pdf-picker-head">
+            <Search size={12} className="shrink-0 text-muted-foreground" />
+            <input
+              type="search"
+              value={pdfPickerQuery}
+              onChange={(e) => setPdfPickerQuery(e.target.value)}
+              placeholder="Search PDFs or notes to open / attach…"
+              aria-label="Search library PDFs"
+              autoFocus
+            />
+            <button
+              type="button"
+              className="lp-ai-attach-remove"
+              onClick={() => setPdfPickerOpen(false)}
+              aria-label="Close PDF picker"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <div className="lp-ai-pdf-picker-list">
+            {libraryLoading ? (
+              <p className="lp-ai-pdf-picker-empty">
+                <Loader2 size={12} className="animate-spin" /> Loading library…
+              </p>
+            ) : filteredPdfHits.length === 0 ? (
+              <p className="lp-ai-pdf-picker-empty">No matching files.</p>
+            ) : (
+              filteredPdfHits.map((hit) => {
+                const srcPath: '/resources/cisce' | '/resources/community' =
+                  hit.source === 'cisce' ? '/resources/cisce' : '/resources/community';
+                const href = buildActivePdfPath({
+                  sourcePath: srcPath,
+                  classSlug: hit.classSlug,
+                  subject: hit.subject,
+                  item: hit.item,
+                });
+                const sizeRaw = hit.item.size == null ? null : Number(hit.item.size);
+                return (
+                  <div key={`${hit.source}-${hit.item.id}`} className="lp-ai-pdf-picker-row">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11px] font-semibold text-foreground">
+                        {hit.item.name}
+                      </p>
+                      <p className="truncate text-[10px] text-muted-foreground">
+                        {hit.classSlug.toUpperCase()} · {hit.subject}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="lp-ai-active-pdf-btn is-primary"
+                      disabled={extracting || sending || importingPdfId === hit.item.id}
+                      onClick={() =>
+                        void handleImportStudyPdf({
+                          fileId: hit.item.id,
+                          name: hit.item.name,
+                          md5Checksum: hit.item.md5Checksum,
+                          mimeType: hit.item.mimeType,
+                          sizeBytes: sizeRaw !== null && Number.isFinite(sizeRaw) ? sizeRaw : null,
+                        })
+                      }
+                    >
+                      {importingPdfId === hit.item.id ? (
+                        <Loader2 size={10} className="animate-spin" />
+                      ) : (
+                        'Attach'
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="lp-ai-active-pdf-btn"
+                      onClick={() => handleOpenResourceHit(href)}
+                    >
+                      Open
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       {attachError && <p className="lp-ai-attach-error">{attachError}</p>}
       {(attachments.length > 0 || extracting) && (
         <div className="lp-ai-attach-tray">
@@ -510,6 +1044,82 @@ export function AiChatPanel({
         </div>
       )}
 
+      {scope === 'admin' && codePickerOpen && availableContextFiles.length > 0 && (
+        <div className="lp-ai-pdf-picker">
+          <div className="lp-ai-pdf-picker-head">
+            <Code2 size={12} className="shrink-0 text-muted-foreground" />
+            <input
+              type="search"
+              value={codePickerQuery}
+              onChange={(e) => setCodePickerQuery(e.target.value)}
+              placeholder="Select Repomix files to inject (max 8; empty = Auto hybrid)…"
+              aria-label="Filter Repomix codebase files"
+              autoFocus
+            />
+            {selectedContextFiles.length > 0 && (
+              <button
+                type="button"
+                className="lp-ai-active-pdf-btn"
+                onClick={() => onChangeSelectedContextFiles?.([])}
+              >
+                Auto
+              </button>
+            )}
+            <button
+              type="button"
+              className="lp-ai-attach-remove"
+              onClick={() => setCodePickerOpen(false)}
+              aria-label="Close code file picker"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <div className="lp-ai-pdf-picker-list">
+            {filteredContextFiles.length === 0 ? (
+              <p className="lp-ai-pdf-picker-empty">No matching code files.</p>
+            ) : (
+              filteredContextFiles.map((filePath) => {
+                const checked = selectedContextFiles.includes(filePath);
+                return (
+                  <button
+                    key={filePath}
+                    type="button"
+                    className={`lp-ai-code-pick-row${checked ? ' is-selected' : ''}`}
+                    onClick={() => toggleContextFile(filePath)}
+                  >
+                    <span className="lp-ai-code-pick-check" aria-hidden="true">
+                      {checked && <Check size={10} />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{filePath}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {scope === 'admin' && selectedContextFiles.length > 0 && (
+        <div className="lp-ai-attach-tray">
+          {selectedContextFiles.map((filePath) => (
+            <div key={filePath} className="lp-ai-attach-chip">
+              <Code2 size={11} className="shrink-0 text-primary" />
+              <span className="min-w-0 truncate font-mono text-[10.5px]">
+                {filePath.split('/').pop()}
+              </span>
+              <button
+                type="button"
+                className="lp-ai-attach-remove"
+                aria-label={`Remove ${filePath}`}
+                onClick={() => toggleContextFile(filePath)}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="lp-ai-composer-row">
         <input
           ref={fileInputRef}
@@ -527,11 +1137,42 @@ export function AiChatPanel({
           className="lp-ai-plus-btn"
           onClick={() => fileInputRef.current?.click()}
           disabled={extracting || sending}
-          aria-label="Import images, PDFs, videos, or text files"
-          title="Import or drop multiple images, PDFs, videos, or notes"
+          aria-label="Attach files"
+          title="Attach files"
         >
           <Plus size={variant === 'compact' ? 15 : 17} strokeWidth={2.3} />
         </button>
+
+        {scope === 'flicky' && (
+          <button
+            type="button"
+            className={`lp-ai-plus-btn${pdfPickerOpen ? ' is-active' : ''}`}
+            onClick={handleTogglePdfPicker}
+            disabled={sending}
+            aria-label="Find library PDF"
+            title="Find & open or attach a library PDF"
+          >
+            <BookOpen size={variant === 'compact' ? 13 : 15} />
+          </button>
+        )}
+
+        {scope === 'admin' && availableContextFiles.length > 0 && (
+          <button
+            type="button"
+            className={`lp-ai-plus-btn${codePickerOpen || selectedContextFiles.length > 0 ? ' is-active' : ''}`}
+            onClick={() => setCodePickerOpen((o) => !o)}
+            disabled={sending}
+            aria-label="Inject codebase files"
+            title={
+              selectedContextFiles.length > 0
+                ? `${selectedContextFiles.length} code file(s) pinned`
+                : 'Inject Repomix files (Auto hybrid by default)'
+            }
+            data-testid="admin-inject-files-btn"
+          >
+            <Code2 size={15} />
+          </button>
+        )}
 
         <textarea
           ref={textareaRef}
@@ -587,7 +1228,7 @@ export function AiChatPanel({
             </div>
           )}
           <p className="lp-ai-empty-title">
-            {variant === 'compact' ? 'Hey! Ask Flicky anything.' : title}
+            {variant === 'compact' ? 'Ask Fliky a doubt' : title}
           </p>
           {subtitle && variant === 'full' && (
             <p className="lp-ai-empty-sub">{subtitle}</p>
@@ -612,7 +1253,7 @@ export function AiChatPanel({
         activeConversation.messages.map((msg) => (
           <article
             key={msg.id}
-            className={`lp-ai-msg is-${msg.role}${msg.isError ? ' is-error' : ''}${variant === 'compact' ? ' is-compact' : ''}`}
+            className={`lp-ai-msg is-${msg.role}${msg.isError ? ' is-error' : ''}${settledMsgId === msg.id ? ' is-stream-done' : ''}${variant === 'compact' ? ' is-compact' : ''}`}
           >
             {msg.role === 'assistant' && variant === 'full' && (
               <div className="lp-ai-msg-avatar" aria-hidden="true">
@@ -620,6 +1261,9 @@ export function AiChatPanel({
               </div>
             )}
             <div className="lp-ai-msg-body">
+              {settledMsgId === msg.id && msg.role === 'assistant' && !msg.isError && (
+                <FlikySettleSparkles />
+              )}
               {msg.attachments && msg.attachments.length > 0 && (
                 <div className="lp-ai-msg-attachments">
                   {msg.attachments.map((att) => (
@@ -639,7 +1283,16 @@ export function AiChatPanel({
               )}
 
               {msg.role === 'assistant' ? (
-                <AiMarkdown content={msg.content} compact={variant === 'compact'} />
+                <>
+                  <AiMarkdown content={msg.content} compact={variant === 'compact'} />
+                  {msg.sources && msg.sources.length > 0 && (
+                    <AiSourcesStrip
+                      sources={msg.sources}
+                      compact={variant === 'compact'}
+                      onNavigateInternal={handleOpenResourceHit}
+                    />
+                  )}
+                </>
               ) : (
                 <p className="lp-ai-user-text">{msg.content}</p>
               )}
@@ -672,7 +1325,45 @@ export function AiChatPanel({
         ))
       )}
 
-      {sending && (
+      {sending && streamingMsgId && streamingText && (
+        <article
+          key={streamingMsgId}
+          className={`lp-ai-msg is-assistant is-streaming${variant === 'compact' ? ' is-compact' : ''}`}
+          aria-live="polite"
+        >
+          {variant === 'full' && (
+            <div className="lp-ai-msg-avatar" aria-hidden="true">
+              <LambdaMascot size={24} mood="focus" />
+            </div>
+          )}
+          <div className="lp-ai-msg-body">
+            <div className="lp-ai-stream-head">
+              {streamingStatus && (
+                <div className="lp-ai-status-pill" data-testid="ai-status-pill">
+                  <FlikyStatusDoodle step={streamingStatus.step} />
+                  <span>{streamingStatus.message}</span>
+                </div>
+              )}
+              <FlikyStreamDoodles step={streamingStatus?.step} streaming />
+            </div>
+            <AiMarkdown content={streamingText} compact={variant === 'compact'} />
+            <span className="lp-ai-stream-caret is-nib" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
+                <path d="M13.8 2.8L17.2 6.2L7.2 16.2L2.8 17.2L3.8 12.8L13.8 2.8Z" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
+              </svg>
+            </span>
+            {streamingSources.length > 0 && (
+              <AiSourcesStrip
+                sources={streamingSources}
+                compact={variant === 'compact'}
+                onNavigateInternal={handleOpenResourceHit}
+              />
+            )}
+          </div>
+        </article>
+      )}
+
+      {sending && !(streamingMsgId && streamingText) && (
         <div className={`lp-ai-msg is-assistant${variant === 'compact' ? ' is-compact' : ''}`}>
           {variant === 'full' && (
             <div className="lp-ai-msg-avatar" aria-hidden="true">
@@ -680,11 +1371,27 @@ export function AiChatPanel({
             </div>
           )}
           <div className="lp-ai-msg-body">
+            <div className="lp-ai-stream-head">
+              {streamingStatus && (
+                <div className="lp-ai-status-pill" data-testid="ai-status-pill">
+                  <FlikyStatusDoodle step={streamingStatus.step} />
+                  <span>{streamingStatus.message}</span>
+                </div>
+              )}
+              <FlikyStreamDoodles step={streamingStatus?.step} streaming={false} />
+            </div>
             <AiGhostLoader
-              label="Thinking…"
+              label={streamingStatus ? 'Preparing reply…' : 'Thinking…'}
               lines={variant === 'compact' ? 2 : 4}
               compact={variant === 'compact'}
             />
+            {streamingSources.length > 0 && (
+              <AiSourcesStrip
+                sources={streamingSources}
+                compact={variant === 'compact'}
+                onNavigateInternal={handleOpenResourceHit}
+              />
+            )}
           </div>
         </div>
       )}
@@ -706,7 +1413,7 @@ export function AiChatPanel({
         {dragOver && (
           <div className="lp-ai-drop-overlay is-compact" aria-hidden="true">
             <Upload size={18} />
-            <span>Drop files for Flicky</span>
+            <span>Drop files</span>
           </div>
         )}
         <div className="lp-ai-compact-bar">
@@ -724,8 +1431,8 @@ export function AiChatPanel({
               to={expandTo}
               onClick={onExpandNavigate}
               className="lp-ai-compact-expand"
-              aria-label="Expand Flicky-Talkie to full page"
-              title="Open full Flicky-Talkie page"
+              aria-label="Open Fliky Talkie full page"
+              title="Open Fliky Talkie"
             >
               <Maximize2 size={12} />
               Expand
@@ -988,10 +1695,7 @@ export function AiChatPanel({
         <div className="lp-ai-drop-overlay" aria-hidden="true">
           <div className="lp-ai-drop-card">
             <Upload size={26} />
-            <p className="text-base font-bold">Drop files right here</p>
-            <p className="text-xs text-muted-foreground">
-              Upload multiple images, PDFs, videos, or text notes at once
-            </p>
+            <p className="text-base font-bold">Drop files here</p>
           </div>
         </div>
       )}

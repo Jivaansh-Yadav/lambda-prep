@@ -1,11 +1,10 @@
 import { Database, RefreshCw } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Table,
   TableBody,
   TableCell,
-  TableHead,
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
@@ -15,9 +14,10 @@ import {
   D1_FREE_DAILY_WRITES_LIMIT,
   computeQuotaPct,
 } from '@/lib/d1-usage-categories';
+import { SortableHead, useSortState } from './admin-table-sort';
 import { ADMIN_TONE_STYLES, AdminPanel } from './admin-ui';
 
-type SortField = 'rowsWritten' | 'rowsRead' | 'queryCount' | 'avgWritesPerCall';
+type SortField = 'label' | 'queryCount' | 'rowsWritten' | 'writeSharePct' | 'avgWritesPerCall' | 'rowsRead' | 'readSharePct';
 
 function barTone(pct: number) {
   if (pct >= 75) return ADMIN_TONE_STYLES.rose;
@@ -36,12 +36,19 @@ export function D1UsagePanel({
   fallbackWritesEstimate: number;
   onRefresh?: () => void;
 }) {
-  const [sortBy, setSortBy] = useState<SortField>('rowsWritten');
+  const [sort, onSort] = useSortState<SortField>('rowsWritten', {
+    textKeys: ['label'],
+    initialDir: 'desc',
+  });
 
   const sortedCategories = useMemo(() => {
     if (!d1Usage?.configured) return [];
-    return [...d1Usage.categories].sort((a, b) => b[sortBy] - a[sortBy] || b.rowsWritten - a.rowsWritten);
-  }, [d1Usage, sortBy]);
+    const mult = sort.dir === 'desc' ? -1 : 1;
+    return [...d1Usage.categories].sort((a, b) => {
+      if (sort.key === 'label') return a.label.localeCompare(b.label) * mult;
+      return ((a[sort.key] - b[sort.key]) || (b.rowsWritten - a.rowsWritten)) * (sort.key === 'rowsWritten' && a.rowsWritten === b.rowsWritten ? 1 : mult);
+    });
+  }, [d1Usage, sort]);
 
   const writesUsed = d1Usage?.configured ? d1Usage.rowsWritten : fallbackWritesEstimate;
   const writesLimit = d1Usage?.writesLimit ?? D1_FREE_DAILY_WRITES_LIMIT;
@@ -133,47 +140,22 @@ export function D1UsagePanel({
       )}
 
       {d1Usage?.configured && sortedCategories.length > 0 && (
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Usage by feature category
-            </p>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              {(
-                [
-                  ['rowsWritten', 'Writes'],
-                  ['rowsRead', 'Reads'],
-                  ['queryCount', 'Queries'],
-                  ['avgWritesPerCall', 'Writes/call'],
-                ] as const
-              ).map(([field, label]) => (
-                <button
-                  key={field}
-                  type="button"
-                  onClick={() => setSortBy(field)}
-                  className={`rounded-md border px-2 py-1 font-medium transition-colors ${
-                    sortBy === field
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Usage by feature category
+          </p>
 
           <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/50">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="px-3 py-2 text-xs">Category</TableHead>
-                  <TableHead className="px-3 py-2 text-right text-xs">Queries</TableHead>
-                  <TableHead className="px-3 py-2 text-right text-xs">Rows written</TableHead>
-                  <TableHead className="px-3 py-2 text-right text-xs">Write %</TableHead>
-                  <TableHead className="px-3 py-2 text-right text-xs">Writes/call</TableHead>
-                  <TableHead className="px-3 py-2 text-right text-xs">Rows read</TableHead>
-                  <TableHead className="px-3 py-2 text-right text-xs">Read %</TableHead>
+                  <SortableHead label="Category" column="label" sort={sort} onSort={onSort} className="px-3 py-2 text-xs" />
+                  <SortableHead label="Queries" column="queryCount" sort={sort} onSort={onSort} className="px-3 py-2 text-right text-xs" />
+                  <SortableHead label="Rows written" column="rowsWritten" sort={sort} onSort={onSort} className="px-3 py-2 text-right text-xs" />
+                  <SortableHead label="Write %" column="writeSharePct" sort={sort} onSort={onSort} className="px-3 py-2 text-right text-xs" />
+                  <SortableHead label="Writes/call" column="avgWritesPerCall" sort={sort} onSort={onSort} className="px-3 py-2 text-right text-xs" />
+                  <SortableHead label="Rows read" column="rowsRead" sort={sort} onSort={onSort} className="px-3 py-2 text-right text-xs" />
+                  <SortableHead label="Read %" column="readSharePct" sort={sort} onSort={onSort} className="px-3 py-2 text-right text-xs" />
                 </TableRow>
               </TableHeader>
               <TableBody>

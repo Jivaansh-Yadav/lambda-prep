@@ -19,8 +19,32 @@ import { isBotUserAgent } from "./engagement-metrics";
 
 export type ResourceViewSummary = { count: number };
 
-/** Current lifetime count for one file (0 when unknown or unconfigured). */
+const VIEW_COUNT_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const VIEW_COUNT_CACHE_MAX = 1000;
+const viewCountCache = new Map<string, { count: number; expiresAt: number }>();
+
+function getCachedViewCount(fileId: string): number | null {
+  const hit = viewCountCache.get(fileId);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    viewCountCache.delete(fileId);
+    return null;
+  }
+  return hit.count;
+}
+
+function setCachedViewCount(fileId: string, count: number): void {
+  if (viewCountCache.size >= VIEW_COUNT_CACHE_MAX && !viewCountCache.has(fileId)) {
+    const oldest = viewCountCache.keys().next().value;
+    if (oldest !== undefined) viewCountCache.delete(oldest);
+  }
+  viewCountCache.set(fileId, { count, expiresAt: Date.now() + VIEW_COUNT_CACHE_TTL_MS });
+}
+
+/** Current lifetime count for one file (0 when unknown or unconfigured). Cached 1h in memory. */
 async function readViewCount(fileId: string): Promise<number> {
+  const cached = getCachedViewCount(fileId);
+  if (cached !== null) return cached;
   const db = getDb();
   if (!db) return 0;
   try {
@@ -28,7 +52,9 @@ async function readViewCount(fileId: string): Promise<number> {
       .prepare(`SELECT view_count FROM resource_views WHERE file_id = ?`)
       .bind(fileId)
       .first<{ view_count: number }>();
-    return Number(row?.view_count ?? 0);
+    const count = Number(row?.view_count ?? 0);
+    setCachedViewCount(fileId, count);
+    return count;
   } catch {
     return 0;
   }
@@ -136,19 +162,25 @@ export const recordResourceView = createServerFn({ method: "POST" })
         upsertDaily,
         upsertHourly,
       ]);
-      return { count: Number(viewsResult?.results[0]?.view_count ?? 0) };
+      const nextCount = Number(viewsResult?.results[0]?.view_count ?? 0);
+      setCachedViewCount(data.fileId, nextCount);
+      return { count: nextCount };
     } catch (error) {
       // Fallback if resource_hourly_views hasn't been created in D1 yet.
       try {
         const [viewsResult] = await db.batch<{ view_count: number }>([upsertLifetime, upsertDaily]);
-        return { count: Number(viewsResult?.results[0]?.view_count ?? 0) };
+        const nextCount = Number(viewsResult?.results[0]?.view_count ?? 0);
+        setCachedViewCount(data.fileId, nextCount);
+        return { count: nextCount };
       } catch (dailyError) {
         // Trending is a nice-to-have; fall back to recording the lifetime counter alone
         // if the daily bucket write fails unexpectedly.
         console.error("[resource-views] batch write failed, retrying lifetime view only", error, dailyError);
         try {
           const row = await upsertLifetime.first<{ view_count: number }>();
-          return { count: Number(row?.view_count ?? 0) };
+          const nextCount = Number(row?.view_count ?? 0);
+          setCachedViewCount(data.fileId, nextCount);
+          return { count: nextCount };
         } catch (fallbackError) {
           console.error("[resource-views] failed to record view", fallbackError);
           return { count: 0 };
@@ -164,7 +196,7 @@ export const recordResourceView = createServerFn({ method: "POST" })
  * can never claim more than "the last 7 days". */
 const TRENDING_MAX_DAYS = 7;
 const TRENDING_DEFAULT_LIMIT = 5;
-const TRENDING_CACHE_TTL_MS = 120_000;
+const TRENDING_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const TRENDING_CACHE_MAX = 100;
 const trendingCache = new Map<string, { value: TrendingResult; expiresAt: number }>();
 
@@ -289,19 +321,12 @@ export const getResourceViewCount = createServerFn({ method: "POST" })
     return { fileId: d.fileId };
   })
   .handler(async ({ data }): Promise<ResourceViewSummary> => {
-    const db = getDb();
-    if (!db) return { count: 0 };
-    const row = await db
-      .prepare(`SELECT view_count FROM resource_views WHERE file_id = ?`)
-      .bind(data.fileId)
-      .first<{ view_count: number }>();
-    return { count: Number(row?.view_count ?? 0) };
+    return { count: await readViewCount(data.fileId) };
   });
 
 /** Batch view-count lookup for a set of file ids, mirroring
- * getResourceRatingsBatch — used if file cards/sidebars ever want to show
- * view counts without one request per card. Missing ids simply have 0
- * views. */
+ * getResourceRatingsBatch — served from 1-hour memory cache first so
+ * repeated grid/sidebar loads avoid unnecessary D1 reads. */
 export const getResourceViewsBatch = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
     const d = data as { fileIds?: unknown };
@@ -312,15 +337,31 @@ export const getResourceViewsBatch = createServerFn({ method: "POST" })
     const db = getDb();
     if (!db || data.fileIds.length === 0) return {};
     const out: Record<string, number> = {};
-    for (const chunk of chunkArray(data.fileIds)) {
+    const missing: string[] = [];
+    for (const id of data.fileIds) {
+      const cached = getCachedViewCount(id);
+      if (cached !== null) {
+        if (cached > 0) out[id] = cached;
+      } else {
+        missing.push(id);
+      }
+    }
+    for (const chunk of chunkArray(missing)) {
       const result = await db
         .prepare(
           `SELECT file_id, view_count FROM resource_views WHERE file_id IN (${placeholders(chunk.length)})`
         )
         .bind(...chunk)
         .all<{ file_id: string; view_count: number }>();
+      const seen = new Set<string>();
       for (const row of result.results) {
-        out[row.file_id] = Number(row.view_count);
+        const count = Number(row.view_count);
+        out[row.file_id] = count;
+        setCachedViewCount(row.file_id, count);
+        seen.add(row.file_id);
+      }
+      for (const id of chunk) {
+        if (!seen.has(id)) setCachedViewCount(id, 0);
       }
     }
     return out;

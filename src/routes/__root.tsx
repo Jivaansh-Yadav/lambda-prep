@@ -29,7 +29,13 @@ import { captureCampaignTouch } from "../lib/campaign-tracking";
 import { trackEngagementRoute } from "../lib/engagement-tracker";
 import { resolveBeaconToken } from "../lib/cf-beacon";
 import { ThemeProvider, themeBootstrapScript } from "../lib/theme";
-import { logDevBootBanner, logDevEvent, registerDevStatusHelper } from "../lib/dev-console";
+import {
+  installGlobalErrorConsoleLogger,
+  logDevBootBanner,
+  logDevEvent,
+  logSilentError,
+  registerDevStatusHelper,
+} from "../lib/dev-console";
 import {
   OFFLINE_PDF_TTL_MS,
   getOfflineStorageUsedBytes,
@@ -189,7 +195,8 @@ function tryReloadOnceForStaleChunk(): boolean {
     window.sessionStorage.setItem(STALE_CHUNK_RELOAD_KEY, "1");
     window.location.reload();
     return true;
-  } catch {
+  } catch (err) {
+    logSilentError("storage", "Could not access sessionStorage for stale-chunk reload", err);
     return false;
   }
 }
@@ -386,12 +393,17 @@ function RootComponent() {
   // Recover seamlessly once per session if a deploy replaced hashed JS/CSS chunks.
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const uninstallErrorLogger = installGlobalErrorConsoleLogger();
     const onPreloadError = (event: Event) => {
+      logSilentError("router", "Vite preload error; attempting single reload", event);
       event.preventDefault();
       tryReloadOnceForStaleChunk();
     };
     window.addEventListener("vite:preloadError", onPreloadError);
-    return () => window.removeEventListener("vite:preloadError", onPreloadError);
+    return () => {
+      uninstallErrorLogger();
+      window.removeEventListener("vite:preloadError", onPreloadError);
+    };
   }, []);
 
   // Boot DevTools diagnostics banner + live `__lambdaStatus()` inspector.
@@ -409,7 +421,8 @@ function RootComponent() {
         try {
           const cache = await window.caches.open(PDF_CACHE_NAME);
           chunkCacheEntries = (await cache.keys()).length;
-        } catch {
+        } catch (err) {
+          logSilentError("cache", "Failed reading PDF chunk cache entries", err);
           chunkCacheEntries = 0;
         }
       }
@@ -459,8 +472,8 @@ function RootComponent() {
           onceKey: "sw:init",
         });
       })
-      .catch(() => {
-        // Ignore SW registration errors on restricted preview iframes.
+      .catch((err) => {
+        logSilentError("sw", "Service worker registration failed", err);
       });
   }, []);
 
@@ -495,6 +508,10 @@ function RootComponent() {
   // Accumulates in memory and flushes once per route change/hide via sendBeacon.
   useEffect(() => {
     trackEngagementRoute(pathname);
+    logDevEvent("router", `Navigated to ${pathname}`, {
+      level: "info",
+      detail: "shell persistent · content swapped",
+    });
   }, [pathname]);
 
   return (
@@ -511,8 +528,10 @@ function RootComponent() {
                 reader on the page's own <main>; tabIndex={-1} makes a non-form
                 element an accepted focus target. */}
             <div id="main-content" tabIndex={-1} className="outline-none">
-              {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-              <Outlet />
+              <div key={pathname} className="lp-page-transition">
+                {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+                <Outlet />
+              </div>
             </div>
           </div>
           <Footer />

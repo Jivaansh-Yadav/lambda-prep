@@ -34,7 +34,7 @@ export interface EdgeCacheLike {
 
 const FILES_LIST_WINDOW_MS = 10 * 60 * 1000;
 const MAX_LIST_REQUESTS_PER_IP = 60;
-const FILES_LIST_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=600";
+const FILES_LIST_CACHE_CONTROL = "public, max-age=120, s-maxage=900, stale-while-revalidate=3600";
 const filesListLimiter = new RateLimiter();
 
 export interface PublicDriveFileItem {

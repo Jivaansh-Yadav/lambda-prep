@@ -27,6 +27,7 @@ import type {
   AnalyticsRange,
 } from '@/lib/admin-server';
 import { formatDurationMs } from '@/lib/engagement-metrics';
+import { formatHourLabel, formatTwoHourRangeLabel } from '@/lib/time-labels';
 import { ResourceStatsSkeleton } from '@/components/lambda-prep/admin-analytics/admin-skeleton';
 import {
   ADMIN_TONE_STYLES,
@@ -140,12 +141,12 @@ export function ResourceStatsCard({
               Activity summary — {rangeLabel}
             </h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              {range === '24h' ? 'Rolling hourly buckets' : 'IST calendar day buckets'} · Click any card to inspect its searchable, exportable table
+              {range === '24h' ? 'Rolling 2-hour buckets' : 'IST calendar day buckets'} · Click any card to inspect its searchable, exportable table
             </p>
           </div>
           <AdminCardInfo title="Resource activity summary">
             <AdminInfoNote lead="Five signals tracked per resource file.">
-              Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling hourly buckets so views and reading time align across midnight; Today uses the current IST calendar day.
+              Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling 2-hour frames for reading time (halving D1 writes) and hourly buckets for views; Today uses the current IST calendar day.
             </AdminInfoNote>
             <AdminInfoNote lead="Time spent measures visible reading time.">
               Flushes on tab switch, page hide, or closing the preview (even inside the cross-origin Drive PDF iframe).
@@ -222,6 +223,60 @@ export function ResourceStatsCard({
           </div>
         )}
       </AdminPanel>
+
+      {state?.configured && range === '24h' && state.timeSeries2h.length > 0 && (
+        <AdminPanel tone="teal">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-foreground">
+                <span className={`flex h-9 w-9 items-center justify-center rounded-2xl ${ADMIN_TONE_STYLES.teal.iconBg}`}>
+                  <Clock size={18} />
+                </span>
+                Reading time (2-hour frames)
+              </h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Visible PDF study minutes grouped in 2-hour windows — {rangeLabel} (IST)
+              </p>
+            </div>
+            <AdminCardInfo title="2-hour reading time frames">
+              <AdminInfoNote lead="Each bar covers a 2-hour UTC window displayed in IST.">
+                Batching reading time into 2-hour frames halves D1 row writes while keeping the daily study curve readable.
+              </AdminInfoNote>
+            </AdminCardInfo>
+          </div>
+          <div className="h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={state.timeSeries2h.map((p) => ({
+                  bucket: p.bucket,
+                  label: formatHourLabel(p.bucket),
+                  rangeLabel: formatTwoHourRangeLabel(p.bucket),
+                  minutes: Number((p.activeMs / 60000).toFixed(2)),
+                  activeMs: p.activeMs,
+                  sessions: p.sessions,
+                }))}
+                margin={{ left: 0, right: 12, top: 6, bottom: 4 }}
+              >
+                <CartesianGrid strokeDasharray="4 4" vertical={false} className="stroke-border/60" />
+                <XAxis dataKey="label" tick={{ fontSize: 12 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 12 }} axisLine={false} tickLine={false} unit="m" />
+                <Tooltip
+                  content={
+                    <AdminChartTooltip
+                      labelFormatter={(v) => {
+                        const hit = state.timeSeries2h.find((p) => formatHourLabel(p.bucket) === v);
+                        return hit ? `${formatTwoHourRangeLabel(hit.bucket)} IST` : v;
+                      }}
+                      valueFormatter={(val) => `${val} min`}
+                    />
+                  }
+                />
+                <Bar dataKey="minutes" name="Reading time" fill="#14b8a6" radius={[6, 6, 0, 0]} maxBarSize={38} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </AdminPanel>
+      )}
 
       {state?.configured && (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">

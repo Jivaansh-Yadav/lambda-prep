@@ -173,7 +173,7 @@ export function DeepAnalyticsView({
     if (resourceStats?.configured) list.push('Resource Stats');
     if (sources.hasCampaign) list.push('UTM Campaigns');
     if (sources.hasDoxx) list.push('Doxxmarks Exits');
-    if (flickyPrompts?.configured) list.push('Flicky Prompts');
+    if (flickyPrompts?.configured) list.push('Fliky Prompts');
     return list;
   }, [sources, resourceStats, flickyPrompts]);
 
@@ -1574,7 +1574,7 @@ export function DeepAnalyticsView({
       {/* Top search queries with isolated filter + CSV export */}
       <SearchQueriesPanel searchTerms={merged.searchTerms} rangeLabel={rangeLabel} />
 
-      {/* Per-user student Flicky-Talkie prompt logs */}
+      {/* Per-user student Fliky Talkie prompt summary */}
       <FlickyPromptsPanel
         result={flickyPrompts}
         loading={flickyPromptsLoading}

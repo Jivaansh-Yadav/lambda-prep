@@ -66,6 +66,24 @@ export function normalizeAssistantMarkdown(raw: string): string {
 
     let s = segment;
 
+    // Unwrap display math wrapped in single backticks: `$$ ... $$` -> display block.
+    s = s.replace(/`\s*\$\$([\s\S]*?)\$\$\s*`/g, (_match, inner: string) => {
+      const trimmed = inner.trim();
+      return trimmed ? `\n\n$$\n${trimmed}\n$$\n\n` : '';
+    });
+
+    // Unwrap inline math wrapped in single backticks: `$ ... $` -> $...$.
+    s = s.replace(/`\s*\$([^$\n]+?)\$\s*`/g, (_match, inner: string) => {
+      const trimmed = inner.trim();
+      return trimmed ? `$${trimmed}$` : '';
+    });
+
+    // If a response was truncated right inside an opening `$$ ... backtick-math line, drop the dangling backtick.
+    s = s.replace(/`\s*\$\$([^\n`$]*)$/, (_match, inner: string) => {
+      const trimmed = inner.trim();
+      return trimmed ? `\n\n$$\n${trimmed}\n$$\n\n` : '';
+    });
+
     // Convert LaTeX display brackets \[ ... \] to $$ ... $$ on their own lines.
     s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_match, inner: string) => {
       const trimmed = inner.trim();

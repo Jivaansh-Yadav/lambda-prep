@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Sparkles, X } from "lucide-react";
+import { dispatchOpenFlikyChat } from "@/lib/active-pdf-context";
 import { PdfPage } from "@/components/lambda-prep/pdf-page";
 import { PdfThumbnailSidebar } from "@/components/lambda-prep/pdf-thumbnail-sidebar";
 import { FloatingScratchpad } from "@/components/lambda-prep/scratchpad-floating";
@@ -223,6 +224,10 @@ export function PdfReader({
   const [cursorMode, setCursorMode] = useState<CursorToolMode>("select");
   const [isPageTurning, setIsPageTurning] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [snipActive, setSnipActive] = useState(false);
+  const [snipDrag, setSnipDrag] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const snipStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const [explainSel, setExplainSel] = useState<{ text: string; top: number; left: number } | null>(null);
   const [loadingTip, setLoadingTip] = useState<PdfStudyTip | null>(null);
 
   useEffect(() => {
@@ -1615,6 +1620,7 @@ export function PdfReader({
       inverted={inverted}
       isCurrentPage={currentPage === pageNum}
       drawActive={drawActive}
+      textLayerEnabled={status === "ready" && !drawActive && !snipActive && cursorMode === "select"}
       inkTool={inkTool}
       inkColor={inkColor}
       penWidth={widthPreset.penWidth}
@@ -1645,6 +1651,166 @@ export function PdfReader({
       onStrokesReplace={handleStrokesReplace}
       registerPageElement={registerPageElement}
     />
+  );
+
+  // Track text selections inside the PDF viewport to show a compact "Explain with Fliky" button.
+  useEffect(() => {
+    if (status !== "ready" || drawActive || snipActive || cursorMode !== "select") {
+      setExplainSel(null);
+      return;
+    }
+
+    let timer: number | null = null;
+
+    const updateSelection = () => {
+      const container = scrollRef.current;
+      const sel = window.getSelection();
+      if (!container || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+        setExplainSel(null);
+        return;
+      }
+      const anchor = sel.anchorNode;
+      const focus = sel.focusNode;
+      const inside =
+        (anchor && container.contains(anchor)) || (focus && container.contains(focus));
+      if (!inside) {
+        setExplainSel(null);
+        return;
+      }
+      const text = sel.toString().replace(/\s+/g, " ").trim().slice(0, 600);
+      if (text.length < 2) {
+        setExplainSel(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setExplainSel(null);
+        return;
+      }
+      const left = Math.min(window.innerWidth - 96, Math.max(96, rect.left + rect.width / 2));
+      const top = rect.top > 56 ? rect.top - 40 : Math.min(window.innerHeight - 52, rect.bottom + 10);
+      setExplainSel({ text, top, left });
+    };
+
+    const scheduleUpdate = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(updateSelection, 120);
+    };
+    const clearChip = () => setExplainSel(null);
+    const scrollEl = scrollRef.current;
+
+    document.addEventListener("selectionchange", scheduleUpdate);
+    document.addEventListener("mouseup", scheduleUpdate);
+    document.addEventListener("touchend", scheduleUpdate, { passive: true });
+    scrollEl?.addEventListener("scroll", clearChip, { passive: true });
+
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("selectionchange", scheduleUpdate);
+      document.removeEventListener("mouseup", scheduleUpdate);
+      document.removeEventListener("touchend", scheduleUpdate);
+      scrollEl?.removeEventListener("scroll", clearChip);
+    };
+  }, [cursorMode, drawActive, snipActive, status]);
+
+  // Allow Escape to cancel Fliky region screenshot selection cleanly.
+  useEffect(() => {
+    if (!snipActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        snipStartRef.current = null;
+        setSnipDrag(null);
+        setSnipActive(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [snipActive]);
+
+  const captureSnipRegion = useCallback(
+    (box: { x: number; y: number; w: number; h: number }) => {
+      const viewport = scrollRef.current;
+      if (!viewport || box.w < 14 || box.h < 14) return;
+
+      const canvases = Array.from(viewport.querySelectorAll<HTMLCanvasElement>("canvas.pdf-page-canvas"));
+      if (canvases.length === 0) return;
+
+      const maxDim = 1600;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const scale = Math.min(dpr, maxDim / Math.max(box.w, box.h));
+      const out = document.createElement("canvas");
+      out.width = Math.max(1, Math.round(box.w * scale));
+      out.height = Math.max(1, Math.round(box.h * scale));
+      const ctx = out.getContext("2d", { alpha: false });
+      if (!ctx) return;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, out.width, out.height);
+
+      let drewAny = false;
+      for (const canvas of canvases) {
+        if (canvas.width === 0 || canvas.height === 0) continue;
+        const r = canvas.getBoundingClientRect();
+        const ix1 = Math.max(box.x, r.left);
+        const iy1 = Math.max(box.y, r.top);
+        const ix2 = Math.min(box.x + box.w, r.right);
+        const iy2 = Math.min(box.y + box.h, r.bottom);
+        if (ix2 <= ix1 || iy2 <= iy1) continue;
+
+        const sx = ((ix1 - r.left) / r.width) * canvas.width;
+        const sy = ((iy1 - r.top) / r.height) * canvas.height;
+        const sw = ((ix2 - ix1) / r.width) * canvas.width;
+        const sh = ((iy2 - iy1) / r.height) * canvas.height;
+        const dx = (ix1 - box.x) * scale;
+        const dy = (iy1 - box.y) * scale;
+        const dw = (ix2 - ix1) * scale;
+        const dh = (iy2 - iy1) * scale;
+
+        ctx.drawImage(canvas, sx, sy, sw, sh, dx, dy, dw, dh);
+        drewAny = true;
+      }
+
+      if (!drewAny) return;
+      const openWithFile = (file: File) => {
+        dispatchOpenFlikyChat({
+          attachFiles: [file],
+          prefillPrompt: `Explain this selected part from page ${currentPage} of "${title}".`,
+        });
+      };
+
+      const fallbackDataUrl = () => {
+        try {
+          const dataUrl = out.toDataURL("image/jpeg", 0.85);
+          const comma = dataUrl.indexOf(",");
+          if (comma === -1) return;
+          const binary = atob(dataUrl.slice(comma + 1));
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+          openWithFile(new File([bytes], `fliky-snip-p${currentPage}.jpg`, { type: "image/jpeg" }));
+        } catch (err) {
+          console.error("[pdf-reader] Failed converting snip canvas to image:", err);
+        }
+      };
+
+      try {
+        out.toBlob(
+          (blob) => {
+            if (!blob) {
+              fallbackDataUrl();
+              return;
+            }
+            openWithFile(new File([blob], `fliky-snip-p${currentPage}.jpg`, { type: "image/jpeg" }));
+          },
+          "image/jpeg",
+          0.86,
+        );
+      } catch (err) {
+        console.error("[pdf-reader] toBlob threw during region snip:", err);
+        fallbackDataUrl();
+      }
+    },
+    [currentPage, title],
   );
 
   return (
@@ -1713,8 +1879,26 @@ export function PdfReader({
           }}
           drawActive={drawActive}
           onToggleDraw={() => {
-            setDrawActive((on) => !on);
+            setDrawActive((on) => {
+              const next = !on;
+              if (next) setSnipActive(false);
+              return next;
+            });
             setConfirmClearAll(false);
+          }}
+          snipActive={snipActive}
+          onToggleSnip={() => {
+            setSnipActive((on) => {
+              const next = !on;
+              if (next) {
+                setDrawActive(false);
+                setExplainSel(null);
+              } else {
+                setSnipDrag(null);
+                snipStartRef.current = null;
+              }
+              return next;
+            });
           }}
           scratchpadOpen={scratchpadOpen}
           onToggleScratchpad={() => setScratchpadOpen((o) => !o)}
@@ -1736,7 +1920,10 @@ export function PdfReader({
           cursorMode={cursorMode}
           onSelectCursorMode={(mode) => {
             setCursorMode(mode);
-            if (mode === "hand") setDrawActive(false);
+            if (mode === "hand") {
+              setDrawActive(false);
+              setSnipActive(false);
+            }
           }}
           layoutPrefs={layoutPrefs}
           onUpdateLayoutPrefs={updateLayoutPrefs}
@@ -2066,6 +2253,100 @@ export function PdfReader({
         title={title}
         onClose={() => setPipOpen(false)}
       />
+
+      {explainSel && !snipActive && !drawActive && (
+        <button
+          type="button"
+          className="pdf-explain-float"
+          style={{ top: `${explainSel.top}px`, left: `${explainSel.left}px` }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const snippet = explainSel.text;
+            setExplainSel(null);
+            window.getSelection()?.removeAllRanges();
+            dispatchOpenFlikyChat({
+              prefillPrompt: `Explain this snippet from "${title}" (page ${currentPage}):\n\n"${snippet}"`,
+            });
+          }}
+          data-testid="pdf-explain-fliky-btn"
+        >
+          <Sparkles size={13} aria-hidden="true" />
+          <span>Explain with Fliky</span>
+        </button>
+      )}
+
+      {snipActive && (
+        <div
+          className="pdf-snip-overlay"
+          role="region"
+          aria-label="Drag to select a PDF region for Fliky"
+          onPointerDown={(e) => {
+            const target = e.target instanceof Element ? e.target : null;
+            if (target?.closest(".pdf-snip-hud")) return;
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            snipStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+            setSnipDrag({ x: e.clientX, y: e.clientY, w: 0, h: 0 });
+          }}
+          onPointerMove={(e) => {
+            const start = snipStartRef.current;
+            if (!start || start.pointerId !== e.pointerId) return;
+            const x = Math.min(start.x, e.clientX);
+            const y = Math.min(start.y, e.clientY);
+            const w = Math.abs(e.clientX - start.x);
+            const h = Math.abs(e.clientY - start.y);
+            setSnipDrag({ x, y, w, h });
+          }}
+          onPointerUp={(e) => {
+            const start = snipStartRef.current;
+            if (!start || start.pointerId !== e.pointerId) return;
+            const box = {
+              x: Math.min(start.x, e.clientX),
+              y: Math.min(start.y, e.clientY),
+              w: Math.abs(e.clientX - start.x),
+              h: Math.abs(e.clientY - start.y),
+            };
+            snipStartRef.current = null;
+            setSnipDrag(null);
+            if (box.w >= 14 && box.h >= 14) {
+              setSnipActive(false);
+              captureSnipRegion(box);
+            }
+          }}
+          onPointerCancel={() => {
+            snipStartRef.current = null;
+            setSnipDrag(null);
+          }}
+        >
+          <div className="pdf-snip-hud">
+            <Sparkles size={13} aria-hidden="true" />
+            <span>Drag a box to send to Fliky</span>
+            <button
+              type="button"
+              className="pdf-snip-cancel"
+              onClick={() => {
+                snipStartRef.current = null;
+                setSnipDrag(null);
+                setSnipActive(false);
+              }}
+              aria-label="Cancel region capture"
+            >
+              <X size={12} /> Cancel
+            </button>
+          </div>
+          {snipDrag && snipDrag.w > 2 && snipDrag.h > 2 && (
+            <div
+              className="pdf-snip-rect"
+              style={{
+                left: `${snipDrag.x}px`,
+                top: `${snipDrag.y}px`,
+                width: `${snipDrag.w}px`,
+                height: `${snipDrag.h}px`,
+              }}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

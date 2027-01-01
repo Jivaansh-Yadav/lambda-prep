@@ -1,0 +1,23 @@
+{
+  "description": "Cloudflare WAF Rate Limiting rule for POST /api/ai/flicky-stream (compatible with Cloudflare Free tier: 10s window, 10s mitigation timeout, cf.colo.id + ip.src characteristics).",
+  "phase": "http_ratelimit",
+  "rule": {
+    "description": "Limit Fliky AI stream endpoint globally per IP",
+    "enabled": true,
+    "expression": "(http.request.uri.path eq \"/api/ai/flicky-stream\" and http.request.method eq \"POST\")",
+    "action": "block",
+    "action_parameters": {
+      "response": {
+        "status_code": 429,
+        "content_type": "text/plain; charset=utf-8",
+        "content": "Whoa, too many Fliky requests right now! Please wait 10 seconds and try again."
+      }
+    },
+    "ratelimit": {
+      "characteristics": ["cf.colo.id", "ip.src"],
+      "period": 10,
+      "requests_per_period": 5,
+      "mitigation_timeout": 10
+    }
+  }
+}

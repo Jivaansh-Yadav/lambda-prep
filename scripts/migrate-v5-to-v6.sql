@@ -29,13 +29,15 @@ ALTER TABLE contact_messages ADD COLUMN replied_at TEXT;
 ALTER TABLE resource_issues ADD COLUMN user_id TEXT;
 ALTER TABLE resource_issues ADD COLUMN admin_reply TEXT;
 
--- 2. Create Flicky-Talkie student prompt telemetry table
+-- 2. Create Fliky Talkie student prompt telemetry table
 CREATE TABLE IF NOT EXISTS flicky_student_prompts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id TEXT NOT NULL,
   prompt TEXT NOT NULL DEFAULT '',
   has_attachment INTEGER NOT NULL DEFAULT 0 CHECK (has_attachment IN (0, 1)),
   attachment_signal TEXT,
+  responded INTEGER NOT NULL DEFAULT 1 CHECK (responded IN (0, 1)),
+  http_status INTEGER,
   day TEXT NOT NULL, -- 'YYYY-MM-DD' in IST
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

@@ -16,12 +16,25 @@ export interface AiAttachment {
 
 export type AiRole = 'user' | 'assistant';
 
+export interface AiSourceItem {
+  title: string;
+  url: string;
+  domain: string;
+  kind?: 'web' | 'library' | 'repo' | 'wiki' | undefined;
+}
+
+export interface AiStatusEventPayload {
+  step: string;
+  message: string;
+}
+
 export interface AiMessage {
   id: string;
   role: AiRole;
   content: string;
   createdAt: string;
   attachments?: AiAttachment[] | undefined;
+  sources?: AiSourceItem[] | undefined;
   /** True when the turn failed and can be retried. */
   isError?: boolean | undefined;
 }
@@ -97,6 +110,8 @@ export interface AdminAnalyticsContextPayload {
 export interface AiChatResponse {
   ok: boolean;
   reply?: string | undefined;
+  sources?: AiSourceItem[] | undefined;
+  httpStatus?: number | undefined;
   errorCode?: 'missing_key' | 'rate_limited' | 'unauthorized' | 'upstream' | 'invalid_input' | undefined;
   errorMessage?: string | undefined;
 }
@@ -104,4 +119,5 @@ export interface AiChatResponse {
 export interface AiStatusResponse {
   configured: boolean;
   docCount?: number | undefined;
+  availableContextFiles?: string[] | undefined;
 }

@@ -1133,9 +1133,16 @@ export const getAdminCampaignSources = createServerFn({ method: "POST" })
           sessions: number;
           last_seen_at: string;
         }>();
-      const allTime = await db
-        .prepare(`SELECT COUNT(*) AS all_time FROM campaign_visits`)
-        .first<{ all_time?: number }>();
+      let allTimeTotal: number;
+      if (campaignAllTimeCache && campaignAllTimeCache.expiresAt > Date.now()) {
+        allTimeTotal = campaignAllTimeCache.value;
+      } else {
+        const allTime = await db
+          .prepare(`SELECT COUNT(*) AS all_time FROM campaign_visits`)
+          .first<{ all_time?: number }>();
+        allTimeTotal = Number(allTime?.all_time) || 0;
+        campaignAllTimeCache = { value: allTimeTotal, expiresAt: Date.now() + ADMIN_ATTRIBUTION_COUNT_TTL_MS };
+      }
 
       const mapped: AdminCampaignRow[] = result.results.map((row) => ({
         source: String(row.source),
@@ -1149,7 +1156,7 @@ export const getAdminCampaignSources = createServerFn({ method: "POST" })
         configured: true,
         rows: mapped,
         total: mapped.reduce((sum, row) => sum + row.sessions, 0),
-        allTimeTotal: Number(allTime?.all_time) || 0,
+        allTimeTotal,
       };
     } catch (error) {
       return {
@@ -1158,6 +1165,10 @@ export const getAdminCampaignSources = createServerFn({ method: "POST" })
       };
     }
   });
+
+const ADMIN_ATTRIBUTION_COUNT_TTL_MS = 10 * 60 * 1000;
+let campaignAllTimeCache: { value: number; expiresAt: number } | null = null;
+let outboundAllTimeCache: { value: number; expiresAt: number } | null = null;
 
 export type AdminOutboundRow = {
   entry: string;
@@ -1215,9 +1226,16 @@ export const getAdminDoxxmarksExits = createServerFn({ method: "POST" })
           last_seen_at: string;
         }>();
 
-      const totals = await db
-        .prepare(`SELECT COUNT(*) AS all_time FROM outbound_clicks WHERE destination = 'doxxmarks'`)
-        .first<{ all_time?: number }>();
+      let allTimeTotal: number;
+      if (outboundAllTimeCache && outboundAllTimeCache.expiresAt > Date.now()) {
+        allTimeTotal = outboundAllTimeCache.value;
+      } else {
+        const totals = await db
+          .prepare(`SELECT COUNT(*) AS all_time FROM outbound_clicks WHERE destination = 'doxxmarks'`)
+          .first<{ all_time?: number }>();
+        allTimeTotal = Number(totals?.all_time) || 0;
+        outboundAllTimeCache = { value: allTimeTotal, expiresAt: Date.now() + ADMIN_ATTRIBUTION_COUNT_TTL_MS };
+      }
 
       const mapped: AdminOutboundRow[] = result.results.map((row) => ({
         entry: row.entry,
@@ -1232,7 +1250,7 @@ export const getAdminDoxxmarksExits = createServerFn({ method: "POST" })
         configured: true,
         rows: mapped,
         total: mapped.reduce((sum, row) => sum + row.clicks, 0),
-        allTimeTotal: Number(totals?.all_time) || 0,
+        allTimeTotal,
       };
     } catch (error) {
       return {

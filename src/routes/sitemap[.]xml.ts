@@ -19,7 +19,7 @@ const STATIC_ENTRIES: readonly SitemapEntry[] = [
   { path: '/resources', priority: '0.9', lastmod: '2026-12-31' },
   { path: '/resources/cisce', priority: '0.7', lastmod: '2026-10-22' },
   { path: '/resources/community', priority: '0.7', lastmod: '2026-10-23' },
-  { path: '/flicky-talkie', priority: '0.8', lastmod: '2026-12-31' },
+  { path: '/fliky-talkie', priority: '0.8', lastmod: '2027-01-01' },
   { path: '/timetables', priority: '0.9', lastmod: '2026-12-31' },
   { path: '/timetables/icse-2027', priority: '0.9', lastmod: '2026-12-31' },
   { path: '/timetables/isc-2027', priority: '0.9', lastmod: '2026-12-31' },

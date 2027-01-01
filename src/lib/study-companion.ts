@@ -380,6 +380,69 @@ export function isRecentlyUpdated(
   return age >= -86_400_000 && age <= RECENTLY_UPDATED_MAX_AGE_MS;
 }
 
+export interface CrawlUpdateGroup<T> {
+  /** IST calendar day key (YYYY-MM-DD). */
+  dayKey: string;
+  /** Newest timestamp ISO string inside this crawl update batch. */
+  latestIso: string;
+  /** Total number of matching files crawled/updated in this batch. */
+  totalCount: number;
+  /** Capped list of files displayed inside Fliky's New tab. */
+  items: T[];
+}
+
+function toIstDayKey(isoDate: string): string {
+  const ms = Date.parse(isoDate);
+  if (!Number.isFinite(ms)) return '';
+  // Format strictly in IST (Asia/Kolkata = UTC+05:30).
+  const ist = new Date(ms + 5.5 * 60 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
+/**
+ * Groups catalogue hits by IST update day and returns the latest `maxUpdates`
+ * (default 2) distinct Drive crawl update batches so students never miss quick updates.
+ */
+export function groupRecentCrawlUpdates<T>(
+  entries: readonly T[],
+  getIso: (item: T) => string | null | undefined,
+  options?: { maxUpdates?: number; maxPerUpdate?: number },
+): CrawlUpdateGroup<T>[] {
+  const maxUpdates = options?.maxUpdates ?? 2;
+  const maxPerUpdate = options?.maxPerUpdate ?? 10;
+
+  const dated: Array<{ item: T; iso: string; ms: number; dayKey: string }> = [];
+  for (const item of entries) {
+    const iso = getIso(item);
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) continue;
+    const dayKey = toIstDayKey(iso);
+    if (!dayKey) continue;
+    dated.push({ item, iso, ms, dayKey });
+  }
+
+  dated.sort((a, b) => b.ms - a.ms);
+
+  const grouped = new Map<string, { latestIso: string; items: T[] }>();
+  for (const row of dated) {
+    let bucket = grouped.get(row.dayKey);
+    if (!bucket) {
+      if (grouped.size >= maxUpdates) continue;
+      bucket = { latestIso: row.iso, items: [] };
+      grouped.set(row.dayKey, bucket);
+    }
+    bucket.items.push(row.item);
+  }
+
+  return Array.from(grouped.entries()).map(([dayKey, bucket]) => ({
+    dayKey,
+    latestIso: bucket.latestIso,
+    totalCount: bucket.items.length,
+    items: bucket.items.slice(0, maxPerUpdate),
+  }));
+}
+
 export function formatStudyDurationShort(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const h = Math.floor(safe / 3600);

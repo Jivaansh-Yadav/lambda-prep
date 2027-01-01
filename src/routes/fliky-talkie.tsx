@@ -5,40 +5,42 @@ import { AiChatPanel, type AiChatStarter } from '@/components/lambda-prep/ai-cha
 import { BackLink } from '@/components/lambda-prep/back-link';
 import { DoxxmarksLink } from '@/components/lambda-prep/doxxmarks-link';
 import { Button } from '@/components/ui/button';
+import { buildAiPageContext, getActiveStudyPdf } from '@/lib/active-pdf-context';
 import { askFlickyTalkie, getFlickyTalkieStatus } from '@/lib/ai-chat-server';
+import { FLICKY_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
 import { getOrCreateFlickyUserId } from '@/lib/flicky-prompt-log';
 import { pageHead } from '@/lib/lambda-prep';
 
-export const Route = createFileRoute('/flicky-talkie')({
+export const Route = createFileRoute('/fliky-talkie')({
   head: () =>
     pageHead(
-      'Flicky-Talkie',
-      'Ask Flicky ICSE & ISC study questions, drag and drop PDFs, screenshots, or videos, and render LaTeX and diagrams — saved automagically on this device.',
-      '/flicky-talkie',
+      'Fliky Talkie',
+      'Ask Fliky ICSE & ISC doubts with LaTeX, diagrams, and file attachments.',
+      '/fliky-talkie',
     ),
-  component: FlickyTalkiePage,
+  component: FlikyTalkiePage,
 });
 
 const STUDENT_STARTERS: readonly AiChatStarter[] = [
   {
     label: 'Explain Ohm’s Law with formula & diagram',
-    prompt: 'Explain Ohm’s Law for ICSE Class 10 Physics with the LaTeX formula, a simple circuit diagram, a worked numerical, and where to practice it on Doxxmarks & Lambda Prep.',
+    prompt: 'Explain Ohm’s Law for ICSE Class 10 Physics with the LaTeX formula, a simple circuit diagram, a worked numerical, and Doxxmarks/Lambda Prep links.',
   },
   {
     label: 'Draw Photosynthesis flowchart',
-    prompt: 'Create a clear Mermaid flowchart explaining Photosynthesis (light & dark reactions) with the balanced chemical equation in LaTeX and helpful study links.',
-  },
-  {
-    label: 'Compare ICSE vs ISC 2027 dates',
-    prompt: 'Summarize the upcoming ICSE and ISC 2027 exam timetable highlights and suggest a smart revision strategy with clickable Lambda Prep timetable links.',
+    prompt: 'Create a Mermaid flowchart for Photosynthesis (light & dark reactions) with the balanced chemical equation in LaTeX.',
   },
   {
     label: 'Find papers & videos for Class 10',
-    prompt: 'What subjects and resources are available on Lambda Prep for ICSE Class 10, how do I save PDFs offline for 30 days, and which Doxxmarks URL should I visit to learn topics?',
+    prompt: 'Where can I find ICSE Class 10 papers on Lambda Prep and videos/quizzes on Doxxmarks?',
+  },
+  {
+    label: 'Quick revision checklist',
+    prompt: 'Give me a short, high-yield board exam revision checklist with Lambda Prep and Doxxmarks links.',
   },
 ];
 
-function FlickyTalkiePage() {
+function FlikyTalkiePage() {
   const [configured, setConfigured] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -63,11 +65,8 @@ function FlickyTalkiePage() {
         <div>
           <BackLink to="/" label="Back to home" />
           <h1 className="mt-0.5 text-xl font-bold tracking-tight text-foreground sm:mt-1 sm:text-3xl">
-            Flicky-Talkie<span className="text-primary">.</span>
+            Fliky Talkie<span className="text-primary">.</span>
           </h1>
-          <p className="mt-0.5 hidden text-sm text-muted-foreground md:block">
-            Chat with Flicky — drag &amp; drop multiple images, PDFs, videos, or notes for instant LaTeX and diagram help.
-          </p>
         </div>
 
         <div className="hidden flex-wrap items-center gap-2 md:flex">
@@ -87,14 +86,33 @@ function FlickyTalkiePage() {
       <AiChatPanel
         scope="flicky"
         variant="full"
-        title="Flicky"
-        subtitle="ICSE & ISC study mascot · drag & drop multiple files anytime"
-        placeholder="Ask Flicky a doubt, paste a screenshot (Ctrl+V), or drag & drop PDFs, images, or videos…"
+        title="Fliky"
+        placeholder="Ask Fliky a doubt"
         starters={STUDENT_STARTERS}
         configured={configured}
-        unconfiguredHint="Add NVIDIA_FLICKY_API_KEY in your server environment secrets to wake Flicky up."
+        unconfiguredHint="Add NVIDIA_FLICKY_API_KEY in server secrets to wake Fliky up."
         sendMessage={(messages, meta) =>
-          askFlickyTalkie({ data: { messages, userId: meta?.userId ?? getOrCreateFlickyUserId() } })
+          askFlickyTalkie({
+            data: {
+              messages,
+              userId: meta?.userId ?? getOrCreateFlickyUserId(),
+              pageContext: buildAiPageContext('/fliky-talkie', getActiveStudyPdf()),
+            },
+          })
+        }
+        streamMessage={(messages, onUpdate, meta) =>
+          streamAiChatRequest({
+            endpoint: FLICKY_STREAM_ENDPOINT,
+            body: {
+              messages,
+              userId: meta?.userId ?? getOrCreateFlickyUserId(),
+              pageContext: buildAiPageContext('/fliky-talkie', getActiveStudyPdf()),
+            },
+            onUpdate,
+            onStatus: meta?.onStatus,
+            onSources: meta?.onSources,
+            timeoutMs: 32_000,
+          })
         }
       />
     </main>

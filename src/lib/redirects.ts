@@ -12,6 +12,7 @@ export const REPO_URL = "https://github.com/Jivaansh-Yadav/lambda-prep";
 export const SHORT_REDIRECTS: Record<string, string> = {
   "/drive": DRIVE_ROOT_URL,
   "/github": REPO_URL,
+  "/flicky-talkie": "/fliky-talkie",
 };
 
 /**

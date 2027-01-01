@@ -12,7 +12,7 @@ describe('ai-error-format', () => {
       '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx/1.22.1</center></body></html><!-- a padding to disable MSIE and Chrome friendly error page -->';
     expect(extractHttpStatusCode(html502)).toBe(502);
     const formatted = formatClientAiError(new Error(html502));
-    expect(formatted).toContain('Flicky opened its mouth and said 502 502 502');
+    expect(formatted).toContain('Fliky opened its mouth and said 502 502 502');
     expect(formatted).not.toContain('<html');
     expect(formatted).not.toContain('nginx');
   });
@@ -24,7 +24,7 @@ describe('ai-error-format', () => {
     expect(extractHttpStatusCode('Regular validation message without status')).toBeNull();
   });
 
-  it('formats Flicky panic messages with the specific HTTP status code number', () => {
+  it('formats Fliky panic messages with the specific HTTP status code number', () => {
     expect(formatFlickyHttpError(429)).toContain('429 429 429');
     expect(formatFlickyHttpError(503)).toContain('503 503 503');
     expect(formatFlickyHttpError(500)).toContain('500 500 500');
@@ -42,12 +42,13 @@ describe('ai-error-format', () => {
     );
   });
 
-  it('preserves exact technical errors for Admin AI without Flicky panic wrapping', () => {
+  it('preserves exact technical errors for Admin AI without Fliky panic wrapping', () => {
     const html502 =
       '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx/1.22.1</center></body></html>';
     const adminHtmlErr = formatExactAdminAiError(new Error(html502));
     expect(adminHtmlErr).toContain('HTTP 502: 502 Bad Gateway');
     expect(adminHtmlErr).not.toContain('Panik');
+    expect(adminHtmlErr).not.toContain('Fliky');
     expect(adminHtmlErr).not.toContain('Flicky');
 
     const diagnostic =

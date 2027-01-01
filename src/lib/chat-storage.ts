@@ -6,6 +6,7 @@
 //    while preserving filenames, attachment kinds, metadata, and extracted text summaries.
 
 import type { AiAttachment, AiChatScope, AiConversation, AiMessage } from './ai-types';
+import { logSilentError } from './dev-console';
 
 export type ChatStoragePersistenceState = 'persisted' | 'best-effort' | 'blocked' | 'unsupported';
 
@@ -132,7 +133,8 @@ function parseEnvelope(raw: string | null): PersistedEnvelope | null {
       };
     }
     return { v: 1, updatedAt: '', conversations: sanitizeConversations(parsed) };
-  } catch {
+  } catch (err) {
+    logSilentError('storage', 'Failed parsing persisted chat envelope', err);
     return null;
   }
 }
@@ -149,8 +151,12 @@ function openIdb(): Promise<IDBDatabase | null> {
         }
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
+      req.onerror = () => {
+        logSilentError('storage', 'IndexedDB open failed for chat storage', req.error);
+        resolve(null);
+      };
+    } catch (err) {
+      logSilentError('storage', 'IndexedDB open threw for chat storage', err);
       resolve(null);
     }
   });
@@ -172,8 +178,12 @@ async function idbGet(key: string): Promise<PersistedEnvelope | null> {
         if (typeof val === 'string') resolve(parseEnvelope(val));
         else resolve(parseEnvelope(JSON.stringify(val)));
       };
-      req.onerror = () => resolve(null);
-    } catch {
+      req.onerror = () => {
+        logSilentError('storage', `IndexedDB read failed (${key})`, req.error);
+        resolve(null);
+      };
+    } catch (err) {
+      logSilentError('storage', `IndexedDB read threw (${key})`, err);
       resolve(null);
     }
   });
@@ -187,8 +197,12 @@ async function idbSet(key: string, envelope: PersistedEnvelope): Promise<boolean
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).put(envelope, key);
       tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    } catch {
+      tx.onerror = () => {
+        logSilentError('storage', `IndexedDB write failed (${key})`, tx.error);
+        resolve(false);
+      };
+    } catch (err) {
+      logSilentError('storage', `IndexedDB write threw (${key})`, err);
       resolve(false);
     }
   });
@@ -226,8 +240,9 @@ function persistEnvelope(scope: AiChatScope, conversations: AiConversation[]): v
   };
   try {
     window.localStorage.setItem(SCOPE_CONFIG[scope].localKey, JSON.stringify(envelope));
-  } catch {
+  } catch (err) {
     // Fallback to IndexedDB mirror even if localStorage quota is full.
+    logSilentError('storage', `localStorage write failed for ${scope} chats (using IndexedDB mirror)`, err);
   }
   void idbSet(SCOPE_CONFIG[scope].idbKey, envelope);
   emitChange(scope);
@@ -349,7 +364,8 @@ export function importConversationsJson(
       .slice(0, MAX_CONVERSATIONS);
     persistEnvelope(scope, merged);
     return { imported, total: merged.length };
-  } catch {
+  } catch (err) {
+    logSilentError('storage', `Failed importing ${scope} chat backup JSON`, err);
     return null;
   }
 }
@@ -427,7 +443,7 @@ export function saveCachedAdminSummary(rangeKey: string, text: string): void {
       `${ADMIN_SUMMARY_KEY_PREFIX}${rangeKey}`,
       JSON.stringify({ text, createdAt: new Date().toISOString() }),
     );
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    logSilentError('storage', `Failed saving cached admin summary (${rangeKey})`, err);
   }
 }

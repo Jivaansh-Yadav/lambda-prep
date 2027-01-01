@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, FileText, Flag, Image as ImageIcon, Loader2, MessageSquare, Share2, Star } from 'lucide-react';
+import { ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, FileText, Flag, Image as ImageIcon, Loader2, MessageSquare, Share2, Sparkles, Star } from 'lucide-react';
+import { dispatchOpenFlikyChat } from '@/lib/active-pdf-context';
 import { useFullscreen } from '@/hooks/use-fullscreen';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 import { useI18n } from '@/lib/i18n';
@@ -837,6 +838,18 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
             classLabel={getGroupLabel(active.group)}
             onShare={handleShare}
           />
+          <button
+            type="button"
+            onClick={() => {
+              playPopSound('soft');
+              dispatchOpenFlikyChat({ importActivePdf: true });
+            }}
+            className="resource-watch-action-btn is-ask-fliky"
+            title="Import this file into Fliky"
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            <span>Ask Fliky</span>
+          </button>
         </div>
         <div data-tour="watch-ratings">
           <ResourceRatingControl key={active.id} fileId={active.id} />

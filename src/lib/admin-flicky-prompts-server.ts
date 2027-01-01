@@ -10,9 +10,9 @@ import { getDb } from './db';
 import { ensureV6PromptAndInboxSchema } from './schema-compat-server';
 
 // ---------------------------------------------------------------------
-// Admin reader for logged student Flicky-Talkie prompts (passcode-gated).
+// Admin reader for logged student Fliky Talkie prompts (passcode-gated).
 // Privacy-preserving: stores/returns ONLY user_id, prompt text, attachment
-// text signaller (e.g. "File attached (PDF)"), IST day, and UTC created_at.
+// signal, response status + HTTP code, IST day, and UTC created_at.
 // Never contains file bytes, filenames, or extracted file contents.
 // ---------------------------------------------------------------------
 
@@ -20,6 +20,7 @@ export type FlickyPromptUserSummary = {
   userId: string;
   promptCount: number;
   attachmentCount: number;
+  respondedCount: number;
   firstPromptAt: string;
   lastPromptAt: string;
 };
@@ -30,6 +31,8 @@ export type FlickyPromptLogRow = {
   prompt: string;
   hasAttachment: boolean;
   attachmentSignal: string | null;
+  responded: boolean;
+  httpStatus: number | null;
   day: string;
   createdAt: string;
 };
@@ -40,12 +43,15 @@ export type AdminFlickyPromptsResult =
       totalPrompts: number;
       uniqueUsers: number;
       withAttachmentCount: number;
+      respondedCount: number;
+      failedCount: number;
+      successRatePct: number;
       users: FlickyPromptUserSummary[];
       prompts: FlickyPromptLogRow[];
     }
   | { configured: false; reason: string };
 
-/** Reads per-user student Flicky-Talkie prompt logs from D1 for the selected analytics window. */
+/** Reads per-user student Fliky Talkie prompt logs from D1 for the selected analytics window. */
 export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
   .validator((data: unknown) => {
     const d = (data && typeof data === 'object' ? data : {}) as {
@@ -93,7 +99,8 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
         `SELECT
            COUNT(*) AS total_prompts,
            COUNT(DISTINCT user_id) AS unique_users,
-           COALESCE(SUM(has_attachment), 0) AS with_attachment_count
+           COALESCE(SUM(has_attachment), 0) AS with_attachment_count,
+           COALESCE(SUM(CASE WHEN COALESCE(responded, 1) = 1 THEN 1 ELSE 0 END), 0) AS responded_count
          FROM flicky_student_prompts
          ${whereClause}`,
       );
@@ -102,6 +109,7 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
            user_id,
            COUNT(*) AS prompt_count,
            COALESCE(SUM(has_attachment), 0) AS attachment_count,
+           COALESCE(SUM(CASE WHEN COALESCE(responded, 1) = 1 THEN 1 ELSE 0 END), 0) AS responded_count,
            MIN(created_at) AS first_prompt_at,
            MAX(created_at) AS last_prompt_at
          FROM flicky_student_prompts
@@ -111,7 +119,7 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
          LIMIT 200`,
       );
       const promptsStmt = db.prepare(
-        `SELECT id, user_id, prompt, has_attachment, attachment_signal, day, created_at
+        `SELECT id, user_id, prompt, has_attachment, attachment_signal, responded, http_status, day, created_at
          FROM flicky_student_prompts
          ${whereClause}
          ORDER BY created_at DESC, id DESC
@@ -123,11 +131,13 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
           total_prompts?: number;
           unique_users?: number;
           with_attachment_count?: number;
+          responded_count?: number;
         }>(),
         (bindArgs.length > 0 ? usersStmt.bind(...bindArgs) : usersStmt).all<{
           user_id: string;
           prompt_count: number;
           attachment_count: number;
+          responded_count: number;
           first_prompt_at: string;
           last_prompt_at: string;
         }>(),
@@ -137,32 +147,50 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
           prompt: string;
           has_attachment: number;
           attachment_signal: string | null;
+          responded: number | null;
+          http_status: number | null;
           day: string;
           created_at: string;
         }>(),
       ]);
 
+      const totalPrompts = Number(summaryRow?.total_prompts ?? 0);
+      const respondedCount = Number(summaryRow?.responded_count ?? 0);
+      const failedCount = Math.max(0, totalPrompts - respondedCount);
+      const successRatePct =
+        totalPrompts > 0 ? Math.round((respondedCount / totalPrompts) * 1000) / 10 : 0;
+
       return {
         configured: true,
-        totalPrompts: Number(summaryRow?.total_prompts ?? 0),
+        totalPrompts,
         uniqueUsers: Number(summaryRow?.unique_users ?? 0),
         withAttachmentCount: Number(summaryRow?.with_attachment_count ?? 0),
+        respondedCount,
+        failedCount,
+        successRatePct,
         users: usersRes.results.map((u) => ({
           userId: String(u.user_id),
           promptCount: Number(u.prompt_count ?? 0),
           attachmentCount: Number(u.attachment_count ?? 0),
+          respondedCount: Number(u.responded_count ?? 0),
           firstPromptAt: String(u.first_prompt_at ?? ''),
           lastPromptAt: String(u.last_prompt_at ?? ''),
         })),
-        prompts: promptsRes.results.map((p) => ({
-          id: Number(p.id),
-          userId: String(p.user_id),
-          prompt: String(p.prompt ?? ''),
-          hasAttachment: Number(p.has_attachment ?? 0) === 1,
-          attachmentSignal: p.attachment_signal ? String(p.attachment_signal) : null,
-          day: String(p.day ?? ''),
-          createdAt: String(p.created_at ?? ''),
-        })),
+        prompts: promptsRes.results.map((p) => {
+          const responded = Number(p.responded ?? 1) === 1;
+          const statusRaw = p.http_status == null ? null : Number(p.http_status);
+          return {
+            id: Number(p.id),
+            userId: String(p.user_id),
+            prompt: String(p.prompt ?? ''),
+            hasAttachment: Number(p.has_attachment ?? 0) === 1,
+            attachmentSignal: p.attachment_signal ? String(p.attachment_signal) : null,
+            responded,
+            httpStatus: statusRaw !== null && Number.isFinite(statusRaw) ? Math.trunc(statusRaw) : null,
+            day: String(p.day ?? ''),
+            createdAt: String(p.created_at ?? ''),
+          };
+        }),
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -170,12 +198,12 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
         return {
           configured: false,
           reason:
-            "Student Flicky prompt table isn't created yet. Run the updated schema.sql (v6) against D1 to view student prompt logs.",
+            "Student Fliky prompt table isn't created yet. Run node scripts/d1-migrate-v6.mjs --remote to enable logs.",
         };
       }
       return {
         configured: false,
-        reason: `Could not load student Flicky prompts from D1: ${msg}`,
+        reason: `Could not load Fliky prompts from D1: ${msg}`,
       };
     }
   });

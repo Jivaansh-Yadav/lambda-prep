@@ -49,6 +49,8 @@ const REQUIRED_COLUMNS = [
   { table: "resource_contributions", column: "review_note", definition: "TEXT" },
   { table: "resource_issues", column: "user_id", definition: "TEXT" },
   { table: "resource_issues", column: "admin_reply", definition: "TEXT" },
+  { table: "flicky_student_prompts", column: "responded", definition: "INTEGER NOT NULL DEFAULT 1" },
+  { table: "flicky_student_prompts", column: "http_status", definition: "INTEGER" },
 ];
 
 function runWrangler(wranglerArgs) {

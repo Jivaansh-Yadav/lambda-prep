@@ -1,17 +1,21 @@
-// Client-side file extractor for Flicky-Talkie & Admin AI Chat:
+// Client-side file extractor for Fliky Talkie & Admin AI Chat:
 //  - Images: resized/compressed to compact JPEG data URLs for Nemotron Super VL
-//  - PDFs: extracts text via pdfjs-dist AND renders key pages (up to 3) as JPEG images
-//    so scanned papers, handwritten notes, and diagrams are understood too
+//  - PDFs: extracts text via pdfjs-dist AND renders key pages (1 for text-rich PDFs,
+//    up to 3 for scanned/image-heavy PDFs) so large files stay fast
 //  - Videos: extracts duration/resolution metadata and captures up to 3 JPEG keyframes
 //  - Text/code/markdown/CSV/JSON: reads UTF-8 text safely
 
 import { MAX_EXTRACTED_TEXT_CHARS } from './ai-markdown';
-import type { AiAttachment } from './ai-types';
+import type { AiAttachment, AiMessage } from './ai-types';
+import { logDevEvent } from './dev-console';
 
-const MAX_IMAGE_EDGE_PX = 1280;
-const IMAGE_JPEG_QUALITY = 0.82;
-const MAX_PDF_RENDER_PAGES = 3;
-const MAX_PDF_TEXT_PAGES = 12;
+export const MAX_PDF_AUTO_IMPORT_PAGES = 50;
+const MAX_IMAGE_EDGE_PX = 960;
+const IMAGE_JPEG_QUALITY = 0.66;
+const SCANNED_PDF_JPEG_QUALITY = 0.62;
+const MAX_PDF_RENDER_PAGES_SCANNED = 6;
+const MAX_PDF_RENDER_PAGES_TEXT = 1;
+const MAX_PDF_TEXT_PAGES = 50;
 const MAX_VIDEO_FRAMES = 3;
 const MAX_RAW_FILE_BYTES = 35 * 1024 * 1024; // 35 MB safety cap in browser
 
@@ -74,7 +78,7 @@ async function processImageFile(file: File): Promise<AiAttachment> {
   };
 }
 
-async function processPdfFile(file: File): Promise<AiAttachment> {
+async function processPdfFile(file: File, options?: { maxPages?: number }): Promise<AiAttachment> {
   const buffer = await file.arrayBuffer();
   const pdfjsLib = await import('pdfjs-dist');
   pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
@@ -83,68 +87,99 @@ async function processPdfFile(file: File): Promise<AiAttachment> {
   const pdf = await loadingTask.promise;
   const totalPages = pdf.numPages;
 
-  // 1) Extract text from up to MAX_PDF_TEXT_PAGES pages.
+  if (options?.maxPages && totalPages > options.maxPages) {
+    try {
+      await pdf.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
+    throw new Error(
+      `"${file.name}" has ${totalPages} pages. Auto PDF import supports up to ${options.maxPages} pages.`,
+    );
+  }
+
   const textChunks: string[] = [];
   let totalChars = 0;
-  const pagesToRead = Math.min(totalPages, MAX_PDF_TEXT_PAGES);
-
-  for (let p = 1; p <= pagesToRead; p += 1) {
-    if (totalChars >= MAX_EXTRACTED_TEXT_CHARS) break;
-    const page = await pdf.getPage(p);
-    const tc = await page.getTextContent();
-    const pageText = tc.items
-      .map((item) => ('str' in item ? item.str : ''))
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (pageText) {
-      const chunk = `[Page ${p}]\n${pageText}`;
-      textChunks.push(chunk);
-      totalChars += chunk.length;
-    }
-  }
-
-  // 2) Render first MAX_PDF_RENDER_PAGES pages as compact JPEG images for Super VL visual understanding
-  //    (captures scanned PDFs, math equations, diagrams, and charts).
+  let imageOnlyPages = 0;
   const imageDataUrls: string[] = [];
-  const pagesToRender = Math.min(totalPages, MAX_PDF_RENDER_PAGES);
-  for (let p = 1; p <= pagesToRender; p += 1) {
-    const page = await pdf.getPage(p);
-    const baseViewport = page.getViewport({ scale: 1 });
-    const targetScale = Math.min(1.6, MAX_IMAGE_EDGE_PX / Math.max(baseViewport.width || 1, baseViewport.height || 1));
-    const viewport = page.getViewport({ scale: targetScale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) continue;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-    imageDataUrls.push(canvas.toDataURL('image/jpeg', 0.8));
-  }
 
   try {
-    await pdf.destroy();
-  } catch {
-    // ignore cleanup errors
+    // 1) Extract text from up to MAX_PDF_TEXT_PAGES (50) pages.
+    const pagesToRead = Math.min(totalPages, MAX_PDF_TEXT_PAGES);
+    for (let p = 1; p <= pagesToRead; p += 1) {
+      if (totalChars >= MAX_EXTRACTED_TEXT_CHARS) break;
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      const pageText = tc.items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (pageText.length < 40) {
+        imageOnlyPages += 1;
+      }
+      if (pageText) {
+        const chunk = `[Page ${p}]\n${pageText}`;
+        textChunks.push(chunk);
+        totalChars += chunk.length;
+      }
+    }
+
+    // 2) Detect scanned/image-based PDFs (low average text or mostly image-only pages)
+    //    and render up to 6 pages as compressed JPEGs so Super VL can read them.
+    const avgCharsPerPage = pagesToRead > 0 ? totalChars / pagesToRead : 0;
+    const isImageBased =
+      totalChars < Math.max(400, pagesToRead * 100) ||
+      avgCharsPerPage < 120 ||
+      imageOnlyPages >= Math.max(1, Math.ceil(pagesToRead * 0.5));
+    const renderLimit = isImageBased ? MAX_PDF_RENDER_PAGES_SCANNED : MAX_PDF_RENDER_PAGES_TEXT;
+    const pagesToRender = Math.min(totalPages, renderLimit);
+    const renderQuality = isImageBased && pagesToRender > 3 ? SCANNED_PDF_JPEG_QUALITY : IMAGE_JPEG_QUALITY;
+    const renderMaxEdge = isImageBased && pagesToRender > 3 ? 820 : MAX_IMAGE_EDGE_PX;
+
+    for (let p = 1; p <= pagesToRender; p += 1) {
+      const page = await pdf.getPage(p);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const targetScale = Math.min(1.35, renderMaxEdge / Math.max(baseViewport.width || 1, baseViewport.height || 1));
+      const viewport = page.getViewport({ scale: targetScale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+      imageDataUrls.push(canvas.toDataURL('image/jpeg', renderQuality));
+    }
+
+    const extractedText = textChunks.join('\n\n').slice(0, MAX_EXTRACTED_TEXT_CHARS);
+    const metaParts = [`${totalPages} ${totalPages === 1 ? 'page' : 'pages'}`];
+    if (isImageBased) metaParts.push('image-based');
+    if (imageDataUrls.length > 0) metaParts.push(`${imageDataUrls.length} img${imageDataUrls.length === 1 ? '' : 's'}`);
+    if (extractedText.length > 0) metaParts.push(`${extractedText.length.toLocaleString()} chars`);
+
+    logDevEvent('pdf', 'PDF attachment processed', {
+      detail: `${totalPages}p · ${isImageBased ? 'scanned/img' : 'text'} · ${imageDataUrls.length} imgs · ${extractedText.length} chars`,
+    });
+
+    return {
+      id: makeAttachmentId(),
+      name: file.name,
+      mimeType: 'application/pdf',
+      size: file.size,
+      kind: 'pdf',
+      extractedText: extractedText || undefined,
+      imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
+      metaLabel: metaParts.join(' · '),
+    };
+  } finally {
+    try {
+      await pdf.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
   }
-
-  const extractedText = textChunks.join('\n\n').slice(0, MAX_EXTRACTED_TEXT_CHARS);
-  const metaParts = [`${totalPages} ${totalPages === 1 ? 'page' : 'pages'}`];
-  if (imageDataUrls.length > 0) metaParts.push(`${imageDataUrls.length} rendered`);
-  if (extractedText.length > 0) metaParts.push(`${extractedText.length.toLocaleString()} chars`);
-
-  return {
-    id: makeAttachmentId(),
-    name: file.name,
-    mimeType: 'application/pdf',
-    size: file.size,
-    kind: 'pdf',
-    extractedText: extractedText || undefined,
-    imageDataUrls: imageDataUrls.length > 0 ? imageDataUrls : undefined,
-    metaLabel: metaParts.join(' · '),
-  };
 }
 
 function captureVideoFrames(file: File): Promise<{ durationSec: number; width: number; height: number; frames: string[] }> {
@@ -173,7 +208,7 @@ function captureVideoFrames(file: File): Promise<{ durationSec: number; width: n
       const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
       const vw = video.videoWidth || 640;
       const vh = video.videoHeight || 360;
-      const scale = Math.min(1, 960 / Math.max(vw, vh));
+      const scale = Math.min(1, 800 / Math.max(vw, vh));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(vw * scale));
       canvas.height = Math.max(1, Math.round(vh * scale));
@@ -205,7 +240,7 @@ function captureVideoFrames(file: File): Promise<{ durationSec: number; width: n
           await seekTo(t);
           if (ctx) {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            frames.push(canvas.toDataURL('image/jpeg', 0.78));
+            frames.push(canvas.toDataURL('image/jpeg', 0.68));
           }
         }
         window.clearTimeout(timer);
@@ -258,7 +293,10 @@ async function processTextFile(file: File): Promise<AiAttachment> {
 }
 
 /** Converts a user-selected File into a model-ready AiAttachment (with PDF text+image and video frame extraction). */
-export async function extractChatAttachment(file: File): Promise<AiAttachment> {
+export async function extractChatAttachment(
+  file: File,
+  options?: { maxPdfPages?: number },
+): Promise<AiAttachment> {
   if (file.size > MAX_RAW_FILE_BYTES) {
     throw new Error(`"${file.name}" is larger than 35 MB. Please pick a smaller file.`);
   }
@@ -269,10 +307,40 @@ export async function extractChatAttachment(file: File): Promise<AiAttachment> {
     return processImageFile(file);
   }
   if (type === 'application/pdf' || lowerName.endsWith('.pdf')) {
-    return processPdfFile(file);
+    return processPdfFile(file, { maxPages: options?.maxPdfPages });
   }
   if (type.startsWith('video/')) {
     return processVideoFile(file);
   }
   return processTextFile(file);
+}
+
+/**
+ * Strips heavy base64 `imageDataUrls` from all earlier conversation turns before
+ * sending follow-up requests, preserving filenames, metadata, extracted text, and
+ * keeping visual bytes only on the latest user message for fast mobile uploads.
+ */
+export function stripHistoryAttachmentImages(messages: readonly AiMessage[]): AiMessage[] {
+  let latestUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') {
+      latestUserIdx = i;
+      break;
+    }
+  }
+  if (latestUserIdx <= 0) return [...messages];
+
+  return messages.map((msg, idx) => {
+    if (idx === latestUserIdx || !msg.attachments?.length) return msg;
+    const hasImages = msg.attachments.some((att) => att.imageDataUrls && att.imageDataUrls.length > 0);
+    if (!hasImages) return msg;
+    return {
+      ...msg,
+      attachments: msg.attachments.map((att) => {
+        if (!att.imageDataUrls || att.imageDataUrls.length === 0) return att;
+        const { imageDataUrls: _dropped, ...rest } = att;
+        return rest;
+      }),
+    };
+  });
 }

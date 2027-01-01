@@ -53,6 +53,7 @@ import {
   type AdminFlickyPromptsResult,
 } from '@/lib/admin-flicky-prompts-server';
 import { AdminOverview } from '@/components/lambda-prep/admin-analytics/admin-overview';
+import { AdminPasscodeCanvas } from '@/components/lambda-prep/admin-analytics/admin-passcode-canvas';
 import {
   DeepAnalyticsView,
   type AnalyticsDashboardMode,
@@ -428,8 +429,8 @@ function AdminPage() {
         configured: false,
         reason:
           message && message.length <= 200
-            ? `Could not load Flicky prompts: ${message}`
-            : 'Could not load Flicky prompts. Try again.',
+            ? `Could not load Fliky prompts: ${message}`
+            : 'Could not load Fliky prompts. Try again.',
       });
     } finally {
       setFlickyPromptsLoading(false);
@@ -725,10 +726,10 @@ function AdminPage() {
 
   if (!authed) {
     return (
-      <div className="flex min-h-[72vh] items-center justify-center px-4 py-12">
+      <AdminPasscodeCanvas>
         <form
           onSubmit={handleUnlock}
-          className="w-full max-w-md space-y-6 rounded-2xl border border-border bg-card p-8 shadow-sm"
+          className="w-full max-w-md space-y-6 rounded-2xl border border-border bg-card/95 p-8 shadow-lg backdrop-blur-sm"
         >
           <div className="flex items-center gap-4">
             <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-primary">
@@ -786,7 +787,7 @@ function AdminPage() {
             )}
           </Button>
         </form>
-      </div>
+      </AdminPasscodeCanvas>
     );
   }
 

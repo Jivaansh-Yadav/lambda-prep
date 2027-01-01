@@ -9,13 +9,20 @@ import {
 } from './flicky-prompt-log';
 import { ensureV6PromptAndInboxSchema } from './schema-compat-server';
 import {
-  buildAdminChatSystemPrompt,
+  buildAdminChatPromptBundle,
   buildAdminSummarySystemPrompt,
   formatAnalyticsContext,
   getAdminDocsCount,
+  getAdminRepomixFileList,
 } from './ai-admin-context-server';
+import {
+  buildStudentAnswerCacheKey,
+  getCachedStudentAnswer,
+  setCachedStudentAnswer,
+} from './ai-answer-cache';
 import { buildFlickySystemPrompt } from './ai-context-server';
-import { callNemotronChat, isNemotronKeyConfigured } from './nvidia-nemotron-server';
+import { AI_DEFAULT_CONFIG, callNemotronChat, isNemotronKeyConfigured } from './nvidia-nemotron-server';
+import type { AiPageContextPayload } from './active-pdf-context';
 import type {
   AdminAnalyticsContextPayload,
   AiAttachment,
@@ -28,6 +35,7 @@ import type {
 async function recordStudentFlickyPrompt(
   userId: string,
   messages: readonly AiMessage[],
+  outcome: { ok: boolean; httpStatus?: number | undefined },
 ): Promise<void> {
   const extracted = extractLatestStudentPrompt(messages);
   if (!extracted) return;
@@ -35,19 +43,29 @@ async function recordStudentFlickyPrompt(
   const db = getDb();
   if (!db) return;
 
+  const responded = outcome.ok ? 1 : 0;
+  const httpStatus =
+    typeof outcome.httpStatus === 'number' && Number.isFinite(outcome.httpStatus)
+      ? Math.trunc(outcome.httpStatus)
+      : outcome.ok
+        ? 200
+        : null;
+
   try {
     await ensureV6PromptAndInboxSchema(db);
     await db
       .prepare(
         `INSERT INTO flicky_student_prompts
-           (user_id, prompt, has_attachment, attachment_signal, day, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+           (user_id, prompt, has_attachment, attachment_signal, responded, http_status, day, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         userId,
         extracted.prompt,
         extracted.hasAttachment ? 1 : 0,
         extracted.attachmentSignal,
+        responded,
+        httpStatus,
         todayIST(),
         nowIso(),
       )
@@ -60,7 +78,7 @@ async function recordStudentFlickyPrompt(
 function sanitizeIncomingMessages(raw: unknown): AiMessage[] {
   if (!Array.isArray(raw)) return [];
   const clean: AiMessage[] = [];
-  for (const item of raw.slice(-24)) {
+  for (const item of raw.slice(-16)) {
     if (!item || typeof item !== 'object') continue;
     const msg = item as Partial<AiMessage>;
     if (msg.role !== 'user' && msg.role !== 'assistant') continue;
@@ -99,16 +117,50 @@ function sanitizeIncomingMessages(raw: unknown): AiMessage[] {
   return clean;
 }
 
-/** Public status check: returns whether Flicky-Talkie's key is configured. */
+/** Public status check: returns whether Fliky Talkie's key is configured. */
 export const getFlickyTalkieStatus = createServerFn({ method: 'GET' }).handler(
   async (): Promise<AiStatusResponse> => ({
     configured: isNemotronKeyConfigured('NVIDIA_FLICKY_API_KEY'),
   }),
 );
 
-/** Student Flicky-Talkie chat endpoint powered by NVIDIA_FLICKY_API_KEY (logs student prompts per user ID; no cooldown). */
+function sanitizePageContext(raw: unknown): AiPageContextPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const pathname = typeof obj.pathname === 'string' && obj.pathname.startsWith('/')
+    ? obj.pathname.slice(0, 120)
+    : undefined;
+  let activePdf: AiPageContextPayload['activePdf'];
+  if (obj.activePdf && typeof obj.activePdf === 'object') {
+    const p = obj.activePdf as Record<string, unknown>;
+    const fileId = typeof p.fileId === 'string' ? p.fileId.slice(0, 128) : '';
+    const name = typeof p.name === 'string' ? p.name.slice(0, 160) : '';
+    const url = typeof p.url === 'string' && p.url.startsWith('/resources/') ? p.url.slice(0, 260) : '';
+    const source = p.source === 'cisce' || p.source === 'community' ? p.source : 'community';
+    if (fileId && name && url) {
+      activePdf = {
+        fileId,
+        name,
+        source,
+        classSlug: typeof p.classSlug === 'string' ? p.classSlug.slice(0, 40) : '',
+        subject: typeof p.subject === 'string' ? p.subject.slice(0, 80) : '',
+        url,
+      };
+    }
+  }
+  if (!pathname && !activePdf) return null;
+  return { pathname, activePdf };
+}
+
+/** Student Fliky Talkie chat endpoint powered by NVIDIA_FLICKY_API_KEY (single D1 write logging status & HTTP code; no cooldown). */
 export const askFlickyTalkie = createServerFn({ method: 'POST' })
-  .validator((data: { messages: AiMessage[]; userId?: string }) => data)
+  .validator(
+    (data: {
+      messages: AiMessage[];
+      userId?: string;
+      pageContext?: AiPageContextPayload | null;
+    }) => data,
+  )
   .handler(async ({ data }): Promise<AiChatResponse> => {
     const messages = sanitizeIncomingMessages(data?.messages);
     if (messages.length === 0) {
@@ -121,34 +173,64 @@ export const askFlickyTalkie = createServerFn({ method: 'POST' })
 
     const distinctUserId = sanitizeFlickyUserId(data?.userId) ?? buildServerFallbackUserId(clientIp());
     const isAdmin = await isAdminRequestAuthenticated();
-    if (!isAdmin) {
-      await recordStudentFlickyPrompt(distinctUserId, messages);
+    const pageContext = sanitizePageContext(data?.pageContext);
+    const cacheKey = buildStudentAnswerCacheKey(messages, pageContext);
+    const cached = getCachedStudentAnswer(cacheKey);
+    if (cached) {
+      if (!isAdmin) {
+        await recordStudentFlickyPrompt(distinctUserId, messages, { ok: true, httpStatus: 200 });
+      }
+      return {
+        ok: true,
+        httpStatus: 200,
+        reply: cached.reply,
+        sources: cached.sources,
+      };
     }
 
-    return callNemotronChat({
+    const response = await callNemotronChat({
       keyName: 'NVIDIA_FLICKY_API_KEY',
-      systemPrompt: buildFlickySystemPrompt(),
+      systemPrompt: buildFlickySystemPrompt(pageContext),
       messages,
-      maxTokens: 2400,
+      maxTokens: AI_DEFAULT_CONFIG.studentMaxTokens,
+      timeoutMs: AI_DEFAULT_CONFIG.studentTimeoutMs,
       errorStyle: 'flicky',
     });
+
+    if (response.ok && response.reply && cacheKey) {
+      setCachedStudentAnswer(cacheKey, response.reply, response.sources);
+    }
+
+    if (!isAdmin) {
+      await recordStudentFlickyPrompt(distinctUserId, messages, {
+        ok: response.ok,
+        httpStatus: response.httpStatus,
+      });
+    }
+
+    return response;
   });
 
-/** Passcode-gated status check for Admin AI features. */
+/** Passcode-gated status check for Admin AI features (includes packed Repomix file list). */
 export const getAdminAiStatus = createServerFn({ method: 'GET' }).handler(
   async (): Promise<AiStatusResponse> => {
     await requirePasscode();
     return {
       configured: isNemotronKeyConfigured('NVIDIA_ADMIN_API_KEY'),
       docCount: getAdminDocsCount(),
+      availableContextFiles: getAdminRepomixFileList(),
     };
   },
 );
 
-/** Passcode-gated Admin AI Chat grounded in README, AGENTS, schema.sql, wiki/*, and live analytics. */
+/** Passcode-gated Admin AI Chat grounded in README, AGENTS, schema.sql, wiki/*, hybrid Repomix XML, and live analytics. */
 export const askAdminAiChat = createServerFn({ method: 'POST' })
   .validator(
-    (data: { messages: AiMessage[]; analytics?: AdminAnalyticsContextPayload | null }) => data,
+    (data: {
+      messages: AiMessage[];
+      analytics?: AdminAnalyticsContextPayload | null;
+      selectedFiles?: string[];
+    }) => data,
   )
   .handler(async ({ data }): Promise<AiChatResponse> => {
     await requirePasscode();
@@ -163,19 +245,48 @@ export const askAdminAiChat = createServerFn({ method: 'POST' })
     }
 
     const lastUserQuery = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-    const systemPrompt = buildAdminChatSystemPrompt(lastUserQuery, data?.analytics ?? null);
+    const bundle = buildAdminChatPromptBundle(
+      lastUserQuery,
+      data?.analytics ?? null,
+      data?.selectedFiles ?? null,
+    );
 
-    return callNemotronChat({
+    const res = await callNemotronChat({
       keyName: 'NVIDIA_ADMIN_API_KEY',
-      systemPrompt,
+      systemPrompt: bundle.systemPrompt,
       messages,
-      maxTokens: 4096,
-      temperature: 0.3,
+      maxTokens: AI_DEFAULT_CONFIG.adminMaxTokens,
+      temperature: AI_DEFAULT_CONFIG.adminChatTemp,
+      timeoutMs: 0,
       errorStyle: 'exact',
     });
+
+    return {
+      ...res,
+      sources: bundle.usedSources.length > 0 ? bundle.usedSources : res.sources,
+    };
   });
 
-/** Passcode-gated executive summary of the latest Admin Overview analytics snapshot. */
+const ADMIN_SUMMARY_CACHE_TTL_MS = 5 * 60_000;
+const ADMIN_SUMMARY_CACHE_MAX_ENTRIES = 16;
+const adminSummaryCache = new Map<string, { expiresAt: number; response: AiChatResponse }>();
+
+function buildAdminSummaryCacheKey(analytics: AdminAnalyticsContextPayload): string {
+  return JSON.stringify({
+    r: analytics.rangeLabel,
+    t: analytics.traffic?.totalPageLoads ?? null,
+    v: analytics.traffic?.totalVisits ?? null,
+    e: analytics.engagement?.sessions ?? null,
+    rv: analytics.resourceStats?.totalViews ?? null,
+    d1w: analytics.d1Usage?.rowsWritten24h ?? null,
+    oi: analytics.ops?.openIssuesCount ?? null,
+    pc: analytics.ops?.pendingContributionsCount ?? null,
+    um: analytics.ops?.unreadMessagesCount ?? null,
+    fp: analytics.flickyPrompts?.totalPrompts ?? null,
+  });
+}
+
+/** Passcode-gated executive summary of the latest Admin Overview analytics snapshot (cached 5 min). */
 export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
   .validator((data: { analytics: AdminAnalyticsContextPayload }) => data)
   .handler(async ({ data }): Promise<AiChatResponse> => {
@@ -189,9 +300,16 @@ export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
       };
     }
 
+    const cacheKey = buildAdminSummaryCacheKey(data.analytics);
+    const nowMs = Date.now();
+    const cached = adminSummaryCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.response;
+    }
+
     const promptText = `Analyze this live Lambda Prep analytics snapshot and produce the executive brief:\n\n${formatAnalyticsContext(data.analytics)}`;
 
-    return callNemotronChat({
+    const res = await callNemotronChat({
       keyName: 'NVIDIA_ADMIN_API_KEY',
       systemPrompt: buildAdminSummarySystemPrompt(),
       messages: [
@@ -203,7 +321,21 @@ export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
         },
       ],
       maxTokens: 2048,
-      temperature: 0.25,
+      temperature: AI_DEFAULT_CONFIG.adminSummaryTemp,
+      timeoutMs: 0,
       errorStyle: 'exact',
     });
+
+    if (res.ok && res.reply) {
+      if (adminSummaryCache.size >= ADMIN_SUMMARY_CACHE_MAX_ENTRIES && !adminSummaryCache.has(cacheKey)) {
+        const oldestKey = adminSummaryCache.keys().next().value;
+        if (typeof oldestKey === 'string') adminSummaryCache.delete(oldestKey);
+      }
+      adminSummaryCache.set(cacheKey, {
+        expiresAt: nowMs + ADMIN_SUMMARY_CACHE_TTL_MS,
+        response: res,
+      });
+    }
+
+    return res;
   });

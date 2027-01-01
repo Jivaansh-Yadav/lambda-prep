@@ -70,6 +70,8 @@ export function PdfReaderToolbar({
   onToggleSearch,
   drawActive,
   onToggleDraw,
+  snipActive = false,
+  onToggleSnip,
   scratchpadOpen,
   onToggleScratchpad,
   pipOpen,
@@ -115,6 +117,8 @@ export function PdfReaderToolbar({
   onToggleSearch: () => void;
   drawActive: boolean;
   onToggleDraw: () => void;
+  snipActive?: boolean | undefined;
+  onToggleSnip?: (() => void) | undefined;
   scratchpadOpen: boolean;
   onToggleScratchpad: () => void;
   pipOpen: boolean;
@@ -326,6 +330,32 @@ export function PdfReaderToolbar({
         >
           <PenTool size={15} />
         </button>
+
+        {onToggleSnip && (
+          <button
+            type="button"
+            className={`pdf-tb-btn${snipActive ? " is-active" : ""}`}
+            onClick={onToggleSnip}
+            disabled={!isReady}
+            aria-pressed={snipActive}
+            aria-label={snipActive ? "Cancel Fliky snip" : "Select region for Fliky"}
+            title={snipActive ? "Cancel region capture (Esc)" : "Ask Fliky about a region"}
+            data-testid="pdf-fliky-snip-btn"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 180 190"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M47.243238 12.929372v25.907582h21.335657l8.762858 27.050564-65.14995 100.963372h32.003485l46.48125-68.578894 30.479512 76.960764 48.00522-15.23976-7.61987-23.62162-22.09765 6.85789L87.628587 12.929372H47.243238z"
+                fill="currentColor"
+              />
+            </svg>
+          </button>
+        )}
 
         <button
           type="button"

@@ -38,6 +38,8 @@ export async function ensureV6PromptAndInboxSchema(db: D1DatabaseLike): Promise<
              prompt TEXT NOT NULL DEFAULT '',
              has_attachment INTEGER NOT NULL DEFAULT 0 CHECK (has_attachment IN (0, 1)),
              attachment_signal TEXT,
+             responded INTEGER NOT NULL DEFAULT 1 CHECK (responded IN (0, 1)),
+             http_status INTEGER,
              day TEXT NOT NULL,
              created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
            )`,
@@ -56,6 +58,8 @@ export async function ensureV6PromptAndInboxSchema(db: D1DatabaseLike): Promise<
         )
         .run();
 
+      await ensureColumn(db, 'flicky_student_prompts', 'responded', 'INTEGER NOT NULL DEFAULT 1');
+      await ensureColumn(db, 'flicky_student_prompts', 'http_status', 'INTEGER');
       await ensureColumn(db, 'resource_contributions', 'user_id', 'TEXT');
       await ensureColumn(db, 'resource_contributions', 'review_note', 'TEXT');
       await ensureColumn(db, 'contact_messages', 'user_id', 'TEXT');

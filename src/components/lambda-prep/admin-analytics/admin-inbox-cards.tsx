@@ -10,7 +10,6 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { AdminTriageNoteBox } from '@/components/lambda-prep/admin-analytics/admin-triage-notes';
 import { Button } from '@/components/ui/button';
 import {
   RESOURCE_ISSUE_TYPE_LABELS,
@@ -346,7 +345,7 @@ export function ContributedResourcesCard({
 
                     <div className="space-y-1.5 pt-1">
                       <label htmlFor={`contrib-note-${row.id}`} className="block text-xs font-semibold text-muted-foreground">
-                        Note for contributor (optional — shown in Fliky notifications)
+                        Reply
                       </label>
                       <input
                         id={`contrib-note-${row.id}`}
@@ -354,7 +353,7 @@ export function ContributedResourcesCard({
                         maxLength={600}
                         value={noteDrafts[row.id] ?? row.reviewNote ?? ''}
                         onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [row.id]: e.target.value }))}
-                        placeholder="e.g. Thanks! Added to Physics 2026 folder, or duplicate of existing file…"
+                        placeholder="Optional reply…"
                         className="h-9 w-full rounded-xl border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
                       />
                     </div>
@@ -390,7 +389,6 @@ export function ContributedResourcesCard({
                         </Button>
                       )}
                     </div>
-                    <AdminTriageNoteBox itemKey={`contrib:${row.id}`} />
                   </div>
                 )}
               </div>
@@ -718,7 +716,7 @@ export function ContactMessagesCard({
                     <div className="space-y-2 rounded-xl border border-border/70 bg-background/80 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label htmlFor={`msg-reply-${row.id}`} className="text-xs font-semibold text-foreground">
-                          Reply in Fliky notifications
+                          Reply
                         </label>
                         {row.repliedAt && (
                           <span className="text-[11px] text-muted-foreground">
@@ -732,7 +730,7 @@ export function ContactMessagesCard({
                         maxLength={2000}
                         value={replyDrafts[row.id] ?? row.adminReply ?? ''}
                         onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [row.id]: e.target.value }))}
-                        placeholder="Write a reply that appears in the sender's Fliky notification tab…"
+                        placeholder="Write a reply…"
                         className="w-full resize-y rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
                       />
                       <div className="flex justify-end">
@@ -745,7 +743,7 @@ export function ContactMessagesCard({
                           }
                           onClick={() => void saveReply(row)}
                         >
-                          {replySavingId === row.id ? 'Saving…' : row.adminReply ? 'Update reply' : 'Send reply notification'}
+                          {replySavingId === row.id ? 'Saving…' : row.adminReply ? 'Update reply' : 'Send reply'}
                         </Button>
                       </div>
                     </div>
@@ -774,7 +772,6 @@ export function ContactMessagesCard({
                         </Button>
                       )}
                     </div>
-                    <AdminTriageNoteBox itemKey={`msg:${row.id}`} />
                   </div>
                 )}
               </div>
@@ -1070,7 +1067,7 @@ export function ResourceIssuesCard({ onOpenCountChange }: { onOpenCountChange: (
                     </div>
                     <div className="space-y-1.5 pt-1">
                       <label htmlFor={`issue-reply-${row.id}`} className="block text-xs font-semibold text-muted-foreground">
-                        Status note for reporter (optional — shown in Fliky notifications)
+                        Reply
                       </label>
                       <input
                         id={`issue-reply-${row.id}`}
@@ -1078,7 +1075,7 @@ export function ResourceIssuesCard({ onOpenCountChange }: { onOpenCountChange: (
                         maxLength={600}
                         value={issueReplyDrafts[row.id] ?? row.adminReply ?? ''}
                         onChange={(e) => setIssueReplyDrafts((prev) => ({ ...prev, [row.id]: e.target.value }))}
-                        placeholder="e.g. Fixed link & re-uploaded clean scan…"
+                        placeholder="Optional reply…"
                         className="h-9 w-full rounded-xl border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
                       />
                     </div>
@@ -1098,7 +1095,6 @@ export function ResourceIssuesCard({ onOpenCountChange }: { onOpenCountChange: (
                           </Button>
                         ))}
                     </div>
-                    <AdminTriageNoteBox itemKey={`issue:${row.id}`} />
                   </div>
                 )}
               </div>

@@ -11,6 +11,7 @@ import {
   type EngagementBeaconPayload,
   type ResourceTimeBeaconPayload,
 } from "./engagement-metrics";
+import { logDevEvent } from "./dev-console";
 
 // ---------------------------------------------------------------------
 // Client-side site-wide engagement tracker (send-on-leave batching).
@@ -28,9 +29,9 @@ import {
 const IDLE_TIMEOUT_MS = 45_000;
 const RESOURCE_TIME_IDLE_MS = 120_000;
 // Backoff checkpoint schedule (ms): spaced out cleanly so long study sessions
-// stay comfortably inside D1's daily free-tier write limit.
-const CHECKPOINT_BACKOFF_MS = [90_000, 240_000, 300_000] as const;
-const RESOURCE_CHECKPOINT_BACKOFF_MS = [120_000, 300_000] as const;
+// stay comfortably inside D1's daily free-tier write limit (exit/hide flushes remain instant).
+const CHECKPOINT_BACKOFF_MS = [150_000, 360_000, 600_000] as const;
+const RESOURCE_CHECKPOINT_BACKOFF_MS = [240_000, 540_000] as const;
 const SESSION_PAGE_COUNT_KEY = "lp.eng.pages";
 const SESSION_ENTRY_PATH_KEY = "lp.eng.entry";
 const SESSION_ENTRY_DAY_KEY = "lp.eng.entryDay";
@@ -257,7 +258,7 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
   const isLightweightCheckpoint = !shouldSendView && !hasActions;
   const hasDelta =
     shouldSendView ||
-    currentPage.activeMs >= (reason === "checkpoint" ? 1000 : 500) ||
+    currentPage.activeMs >= (reason === "checkpoint" ? 2000 : 1000) ||
     hasActions;
 
   if (!hasDelta) {
@@ -293,6 +294,10 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
   currentPage.searchTerms = [];
 
   sendBeaconPayload(payload);
+  logDevEvent("beacon", `Flushed ${reason}${isLightweightCheckpoint ? " (lite)" : ""}`, {
+    level: "info",
+    detail: `${payload.path} · ${Math.round(payload.activeMs / 1000)}s · ${payload.scrollPct}% scroll`,
+  });
 
   if (reason === "route") {
     currentPage = null;

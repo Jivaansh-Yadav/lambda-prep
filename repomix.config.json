@@ -1,0 +1,46 @@
+{
+  "output": {
+    "filePath": "src/data/admin-repomix-context.xml",
+    "style": "xml",
+    "parsableStyle": true,
+    "compress": true,
+    "fileSummary": false,
+    "directoryStructure": true,
+    "removeComments": true,
+    "removeEmptyLines": true,
+    "showLineNumbers": false,
+    "copyToClipboard": false
+  },
+  "include": [
+    "src/server.ts",
+    "src/routes/**/*.ts",
+    "src/routes/**/*.tsx",
+    "src/lib/**/*.ts",
+    "src/lib/**/*.tsx",
+    "scripts/d1-migrate-v6.mjs",
+    "schema.sql",
+    "wrangler.toml"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      "src/data/**",
+      "public/**",
+      "node_modules/**",
+      "dist/**",
+      "wiki/**",
+      "**/*.test.*",
+      "**/*.spec.*",
+      "**/*.json",
+      "**/*.xml",
+      "**/package-lock.json",
+      ".env*",
+      "**/*.pem",
+      "**/*.key"
+    ]
+  },
+  "security": {
+    "enableSecurityCheck": true
+  }
+}

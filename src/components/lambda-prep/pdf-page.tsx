@@ -31,6 +31,7 @@ interface PdfPageProps {
   inverted: boolean;
   isCurrentPage: boolean;
   drawActive: boolean;
+  textLayerEnabled?: boolean | undefined;
   inkTool: InkTool;
   inkColor: string;
   penWidth: number;
@@ -92,6 +93,7 @@ export const PdfPage = memo(function PdfPage({
   inverted,
   isCurrentPage,
   drawActive,
+  textLayerEnabled = true,
   inkTool,
   inkColor,
   penWidth,
@@ -118,6 +120,7 @@ export const PdfPage = memo(function PdfPage({
 }: PdfPageProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const lastRasterSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -401,6 +404,55 @@ export const PdfPage = memo(function PdfPage({
     shouldRender,
   ]);
 
+  // Render a lightweight, transparent PDF.js text layer for selection ("Explain with Fliky").
+  useEffect(() => {
+    const container = textLayerRef.current;
+    if (!container) return;
+    if (!shouldRender || !rendered || !textLayerEnabled) {
+      container.replaceChildren();
+      return;
+    }
+
+    let cancelled = false;
+    let activeLayer: { cancel: () => void } | null = null;
+
+    void (async () => {
+      try {
+        const [{ TextLayer }, page] = await Promise.all([
+          import("pdfjs-dist"),
+          pdf.getPage(pageNumber),
+        ]);
+        if (cancelled) return;
+
+        const baseViewport = page.getViewport({ scale: 1, rotation });
+        if (baseViewport.width <= 0) return;
+        const cssScale = settledWidth / baseViewport.width;
+        const viewport = page.getViewport({ scale: cssScale, rotation });
+        const textContent = await page.getTextContent();
+        if (cancelled || !textLayerRef.current) return;
+
+        container.replaceChildren();
+        container.style.setProperty("--scale-factor", String(cssScale));
+        container.style.setProperty("--total-scale-factor", String(cssScale));
+
+        const layer = new TextLayer({
+          textContentSource: textContent,
+          container,
+          viewport,
+        });
+        activeLayer = layer;
+        await layer.render();
+      } catch {
+        // Silently ignore cancelled/unsupported text layers (e.g. scanned image PDFs).
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      activeLayer?.cancel();
+    };
+  }, [pageNumber, pdf, rendered, rotation, settledWidth, shouldRender, textLayerEnabled]);
+
   const showHidpiGhost = previewRendered && !rendered;
   const pageState = rendered ? "hidpi" : previewRendered ? "preview" : "skeleton";
   const className = [
@@ -498,6 +550,22 @@ export const PdfPage = memo(function PdfPage({
             />
           ))}
         </div>
+      )}
+      {shouldRender && rendered && textLayerEnabled && (
+        <div
+          ref={textLayerRef}
+          className="pdf-text-layer"
+          data-page-number={pageNumber}
+          style={{
+            width: `${settledWidth}px`,
+            height: `${settledHeight}px`,
+            transform:
+              Math.abs(targetWidth - settledWidth) > 0.5
+                ? `scale(${targetWidth / settledWidth})`
+                : undefined,
+            transformOrigin: "0 0",
+          }}
+        />
       )}
       {((drawActive && shouldRender) || strokes.length > 0) && (
         <PdfInkLayer

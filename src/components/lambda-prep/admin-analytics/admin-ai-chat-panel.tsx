@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AiChatPanel, type AiChatStarter } from '@/components/lambda-prep/ai-chat-panel';
 import { askAdminAiChat, getAdminAiStatus } from '@/lib/ai-chat-server';
+import { ADMIN_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
 import type { AdminAnalyticsContextPayload } from '@/lib/ai-types';
 
 const ADMIN_STARTERS: readonly AiChatStarter[] = [
@@ -14,7 +15,7 @@ const ADMIN_STARTERS: readonly AiChatStarter[] = [
   },
   {
     label: 'Summarize current analytics anomalies',
-    prompt: 'Analyze the live analytics snapshot (traffic, engagement, bounce rate, Flicky-Talkie student prompts, open reports, MD5 coverage) and flag the top 3 issues or opportunities.',
+    prompt: 'Analyze the live analytics snapshot (traffic, engagement, bounce rate, Fliky Talkie student prompts, open reports, MD5 coverage) and flag the top 3 issues or opportunities.',
   },
   {
     label: 'Where are PDF caching & offline TTLs handled?',
@@ -29,6 +30,8 @@ export function AdminAiChatPanel({
 }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [docCount, setDocCount] = useState<number>(0);
+  const [availableFiles, setAvailableFiles] = useState<string[]>([]);
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,6 +40,7 @@ export function AdminAiChatPanel({
         if (!cancelled) {
           setConfigured(res.configured);
           setDocCount(res.docCount ?? 0);
+          setAvailableFiles(res.availableContextFiles ?? []);
         }
       })
       .catch(() => {
@@ -51,17 +55,31 @@ export function AdminAiChatPanel({
     <AiChatPanel
       scope="admin"
       variant="full"
-      title="Flicky (Admin Mode)"
+      title="Fliky (Admin)"
       subtitle={
         docCount > 0
-          ? `Grounded in ${docCount} repo & wiki docs + live ${analytics.rangeLabel} analytics · chats synced`
-          : `Grounded in README, AGENTS, schema.sql & wiki + live ${analytics.rangeLabel} analytics`
+          ? `${docCount} docs · Hybrid Repomix (${selectedFiles.length > 0 ? `${selectedFiles.length} pinned` : 'Auto'}) · ${analytics.rangeLabel}`
+          : `Docs + ${analytics.rangeLabel} snapshot`
       }
-      placeholder="Ask Flicky about codebase architecture, wiki docs, D1 quotas, or analytics… (drag & drop multiple files)"
+      placeholder="Ask Fliky about code, D1, or analytics"
       starters={ADMIN_STARTERS}
       configured={configured}
-      unconfiguredHint="Add NVIDIA_ADMIN_API_KEY in your server environment secrets to wake Admin Flicky up."
-      sendMessage={(messages) => askAdminAiChat({ data: { messages, analytics } })}
+      unconfiguredHint="Add NVIDIA_ADMIN_API_KEY in server secrets to enable Admin Fliky."
+      availableContextFiles={availableFiles}
+      selectedContextFiles={selectedFiles}
+      onChangeSelectedContextFiles={setSelectedFiles}
+      sendMessage={(messages) =>
+        askAdminAiChat({ data: { messages, analytics, selectedFiles } })
+      }
+      streamMessage={(messages, onUpdate, meta) =>
+        streamAiChatRequest({
+          endpoint: ADMIN_STREAM_ENDPOINT,
+          body: { messages, analytics, selectedFiles },
+          onUpdate,
+          onStatus: meta?.onStatus,
+          onSources: meta?.onSources,
+        })
+      }
     />
   );
 }

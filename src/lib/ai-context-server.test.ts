@@ -2,21 +2,18 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildFlickySystemPrompt } from './ai-context-server';
 import { buildAdminChatSystemPrompt, formatAnalyticsContext } from './ai-admin-context-server';
-import { ICSE_2027_TIMETABLE, ISC_2027_TIMETABLE } from './timetables';
 import { EXPECTED_SCHEMA_VERSION } from './schema-version';
 
 describe('AI context builders & Schema v6 grounding', () => {
-  it('includes every ICSE and ISC 2027 exam date in Flicky-Talkie prompt without slicing', () => {
+  it('keeps Fliky prompt compact with only Doxxmarks, Lambda Prep, and raw LaTeX rules', () => {
     const prompt = buildFlickySystemPrompt();
-    for (const entry of ICSE_2027_TIMETABLE.entries) {
-      expect(prompt).toContain(entry.dateLabel);
-    }
-    for (const entry of ISC_2027_TIMETABLE.entries) {
-      expect(prompt).toContain(entry.dateLabel);
-    }
-    expect(prompt).toContain('Progress Collections');
-    expect(prompt).toContain('/flicky-talkie');
-    expect(prompt).toContain('30-day');
+    expect(prompt).toContain('**Fliky**');
+    expect(prompt).not.toContain('Flicky');
+    expect(prompt).toContain('doxxmarks.pages.dev');
+    expect(prompt).toContain('lambda-prep.pages.dev/resources');
+    expect(prompt).toContain('/fliky-talkie');
+    expect(prompt).toContain('Never** wrap LaTeX or formulas in backticks');
+    expect(prompt.length).toBeLessThan(2500);
   });
 
   it('includes Schema v6, full codebase architecture map, and schema_version in Admin AI prompt', () => {
