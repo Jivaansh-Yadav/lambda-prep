@@ -341,6 +341,7 @@ export function PdfReaderToolbar({
             aria-label={snipActive ? "Cancel Fliky snip" : "Select region for Fliky"}
             title={snipActive ? "Cancel region capture (Esc)" : "Ask Fliky about a region"}
             data-testid="pdf-fliky-snip-btn"
+            data-tour="watch-btn-fliky-ai"
           >
             <svg
               width="15"

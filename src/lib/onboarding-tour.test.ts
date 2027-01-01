@@ -196,3 +196,13 @@ describe('computeAutoScrollTop', () => {
     expect(scrollTop).toBe(760);
   });
 });
+
+describe('WATCH_TOUR_STEPS Fliky AI step', () => {
+  it('includes watch-fliky-ai step without requiring click', async () => {
+    const { WATCH_TOUR_STEPS } = await import('@/components/lambda-prep/onboarding-steps');
+    const flikyStep = WATCH_TOUR_STEPS.find(s => s.id === 'watch-fliky-ai');
+    expect(flikyStep).toBeDefined();
+    expect(flikyStep?.target).toBe('[data-tour="watch-btn-fliky-ai"]');
+    expect(flikyStep?.requireClick).toBe(false);
+  });
+});

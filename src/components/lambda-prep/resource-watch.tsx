@@ -472,6 +472,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
   const [edgeColo, setEdgeColo] = useState<string | null>(null);
   const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
   const [totalStrokeCount, setTotalStrokeCount] = useState(0);
+  const [isViewerReady, setIsViewerReady] = useState(false);
   const [tourReplay, setTourReplay] = useState(0);
   const [fallbackState, setFallbackState] = useState<{ fileId: string; reason: string | null } | null>(null);
   const [manualRetryNonce, setManualRetryNonce] = useState(0);
@@ -502,6 +503,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
     setInkDoc({});
     setTotalStrokeCount(0);
     setFallbackState(null);
+    setIsViewerReady(false);
   }, [active.id]);
 
   // Build relative link for local study-storage lists so links remain valid across origins.
@@ -691,6 +693,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
                 });
               },
               labels: commonLabels,
+              onReadyChange: (ready: boolean) => setIsViewerReady(ready),
             };
             if (fallbackState && fallbackState.fileId === active.id) {
               return (
@@ -778,6 +781,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
                   if (colo !== undefined) setEdgeColo(colo);
                 }}
                 onInkDocChange={handleInkDocChange}
+                onReadyChange={(ready) => setIsViewerReady(ready)}
                 labels={commonLabels}
               />
             );
@@ -925,7 +929,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
         fileName={active.name}
         classLabel={getGroupLabel(active.group)}
       />
-      <OnboardingTour tourId="watch" steps={WATCH_TOUR_STEPS} replaySignal={tourReplay} />
+      <OnboardingTour tourId="watch" steps={WATCH_TOUR_STEPS} replaySignal={tourReplay} ready={isViewerReady} />
     </div>
   );
 }

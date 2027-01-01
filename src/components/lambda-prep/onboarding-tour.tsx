@@ -88,6 +88,8 @@ interface OnboardingTourProps {
   steps: readonly OnboardingStep[];
   /** Controlled open trigger incremented when user clicks the replay "Guide" button. */
   replaySignal?: number | undefined;
+  /** Whether the underlying viewer/page is rendered and ready for interactive clicking. */
+  ready?: boolean | undefined;
 }
 
 function getViewportSize(): TourSize {
@@ -157,7 +159,7 @@ export function OnboardingTourTrigger({
  * celebrates & advances inside the newly opened panel/modal, and gets visibly
  * grumpy (furrowed brows + shake) when ignored or clicked in the wrong place!
  */
-export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTourProps) {
+export function OnboardingTour({ tourId, steps, replaySignal = 0, ready }: OnboardingTourProps) {
   const [open, setOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [mounted, setMounted] = useState(false);
@@ -248,18 +250,38 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
   // Auto-open on first visit (or after v2 -> v3 tour reset) once the page settles.
   useEffect(() => {
     if (!mounted || !steps.length) return;
+    if (ready === false) return;
     if (!shouldShowOnboardingTour(getSafeLocalStorage(), tourId)) return;
 
     let timerId: number | undefined;
-    const scheduleOpen = (delayMs: number) => {
-      const isBlockingPopupOpen = () =>
-        isTimetablePopupOpen() ||
-        (typeof document !== 'undefined' && document.documentElement.dataset['newYearPopupOpen'] === 'true');
+    let pollIntervalId: number | undefined;
 
+    const areToolbarButtonsClickable = () => {
+      if (tourId !== 'watch') return true;
+      const drawBtn = document.querySelector<HTMLButtonElement>('[data-tour="watch-btn-draw"]');
+      if (!drawBtn) return false;
+      return !drawBtn.disabled;
+    };
+
+    const isAnyBlockingPopupOpen = () =>
+      isTimetablePopupOpen() ||
+      (typeof document !== 'undefined' && document.documentElement.dataset['newYearPopupOpen'] === 'true');
+
+    const scheduleOpen = (delayMs: number) => {
       if (timerId !== undefined) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
-        if (isBlockingPopupOpen()) {
+        if (isAnyBlockingPopupOpen() || !areToolbarButtonsClickable()) {
           pendingAutoStartRef.current = true;
+          if (pollIntervalId === undefined) {
+            pollIntervalId = window.setInterval(() => {
+              if (!isAnyBlockingPopupOpen() && areToolbarButtonsClickable()) {
+                window.clearInterval(pollIntervalId);
+                pollIntervalId = undefined;
+                pendingAutoStartRef.current = false;
+                startTour();
+              }
+            }, 120);
+          }
           return;
         }
         pendingAutoStartRef.current = false;
@@ -267,12 +289,18 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
       }, delayMs);
     };
 
-    const isAnyBlockingPopupOpen = () =>
-      isTimetablePopupOpen() ||
-      (typeof document !== 'undefined' && document.documentElement.dataset['newYearPopupOpen'] === 'true');
-
-    if (isAnyBlockingPopupOpen()) {
+    if (isAnyBlockingPopupOpen() || !areToolbarButtonsClickable()) {
       pendingAutoStartRef.current = true;
+      if (pollIntervalId === undefined) {
+        pollIntervalId = window.setInterval(() => {
+          if (!isAnyBlockingPopupOpen() && areToolbarButtonsClickable()) {
+            window.clearInterval(pollIntervalId);
+            pollIntervalId = undefined;
+            pendingAutoStartRef.current = false;
+            startTour();
+          }
+        }, 120);
+      }
     } else {
       scheduleOpen(520);
     }
@@ -287,7 +315,7 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
         pendingAutoStartRef.current = true;
         return;
       }
-      if (detail?.open === false && pendingAutoStartRef.current && !isAnyBlockingPopupOpen()) {
+      if (detail?.open === false && pendingAutoStartRef.current && !isAnyBlockingPopupOpen() && areToolbarButtonsClickable()) {
         if (shouldShowOnboardingTour(getSafeLocalStorage(), tourId)) {
           scheduleOpen(340);
         } else {
@@ -300,16 +328,34 @@ export function OnboardingTour({ tourId, steps, replaySignal = 0 }: OnboardingTo
     window.addEventListener('lambda-prep:new-year-popup-change', onPopupChange);
     return () => {
       if (timerId !== undefined) window.clearTimeout(timerId);
+      if (pollIntervalId !== undefined) window.clearInterval(pollIntervalId);
       window.removeEventListener(TIMETABLE_POPUP_EVENT, onPopupChange);
       window.removeEventListener('lambda-prep:new-year-popup-change', onPopupChange);
     };
-  }, [mounted, steps.length, tourId, startTour]);
+  }, [mounted, steps.length, tourId, startTour, ready]);
 
   useEffect(() => {
     if (replaySignal === lastReplayRef.current) return;
     lastReplayRef.current = replaySignal;
-    if (replaySignal > 0) startTour();
-  }, [replaySignal, startTour]);
+    if (replaySignal > 0) {
+      if (tourId === 'watch') {
+        const areToolbarButtonsClickable = () => {
+          const drawBtn = document.querySelector<HTMLButtonElement>('[data-tour="watch-btn-draw"]');
+          return Boolean(drawBtn && !drawBtn.disabled);
+        };
+        if (!areToolbarButtonsClickable()) {
+          const poll = window.setInterval(() => {
+            if (areToolbarButtonsClickable()) {
+              window.clearInterval(poll);
+              startTour();
+            }
+          }, 100);
+          return () => window.clearInterval(poll);
+        }
+      }
+      startTour();
+    }
+  }, [replaySignal, startTour, tourId]);
 
   useEffect(() => {
     if (!open) return;

@@ -1560,6 +1560,7 @@ export function AiChatPanel({
                   <AiResponseStatusRow
                     msg={msg}
                     compact={variant === 'compact'}
+                    scope={scope}
                     onEscalate={msg.role === 'assistant' ? () => handleEscalateMessage(msg) : undefined}
                   />
                   <AiMarkdown content={msg.content} compact={variant === 'compact'} />

@@ -99,6 +99,7 @@ interface PdfReaderProps {
   onToggleFullscreen: () => void;
   onCacheSourceChange?: ((source: PdfCacheSource | null, edgeColo?: string | null) => void) | undefined;
   onInkDocChange?: ((inkDoc: InkDocumentMap, totalStrokes: number) => void) | undefined;
+  onReadyChange?: ((ready: boolean) => void) | undefined;
   labels: {
     darkModeOn: string;
     darkModeOff: string;
@@ -149,6 +150,7 @@ export function PdfReader({
   onToggleFullscreen,
   onCacheSourceChange,
   onInkDocChange,
+  onReadyChange,
   labels,
 }: PdfReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -1659,11 +1661,44 @@ export function PdfReader({
     };
   }, [currentPage, isLinearized, numPages, pdf, perf.prefetchAhead, perf.prefetchBehind, renderQueue]);
 
+  const [hasFirstPageRendered, setHasFirstPageRendered] = useState(false);
+
+  useEffect(() => {
+    setHasFirstPageRendered(false);
+    onReadyChange?.(false);
+  }, [fileId, onReadyChange]);
+
   const handlePagePreviewReady = useCallback((pageNum: number) => {
     if (pageNum === 1) {
       chunkSessionRef.current?.startBackgroundPrefetch();
+      setHasFirstPageRendered(true);
+      if (status === "ready") {
+        onReadyChange?.(true);
+      }
     }
-  }, []);
+  }, [status, onReadyChange]);
+
+  const handlePageRenderSuccess = useCallback((pageNum: number) => {
+    if (pageNum === 1) {
+      setHasFirstPageRendered(true);
+      if (status === "ready") {
+        onReadyChange?.(true);
+      }
+    }
+  }, [status, onReadyChange]);
+
+  useEffect(() => {
+    if (status === "ready") {
+      if (hasFirstPageRendered) {
+        onReadyChange?.(true);
+      } else {
+        const timer = window.setTimeout(() => {
+          onReadyChange?.(true);
+        }, 500);
+        return () => window.clearTimeout(timer);
+      }
+    }
+  }, [status, hasFirstPageRendered, onReadyChange]);
 
   const renderPageNode = (pageNum: number) => (
     <PdfPage
@@ -1694,6 +1729,7 @@ export function PdfReader({
       releaseMargin={perf.releaseMargin}
       progressiveFirstPass={!isEdgeCached}
       onPreviewReady={handlePagePreviewReady}
+      onRenderSuccess={handlePageRenderSuccess}
       prefetchActive={isPageInPrefetchWindow(
         pageNum,
         currentPage,

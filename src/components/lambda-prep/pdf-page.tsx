@@ -50,6 +50,8 @@ interface PdfPageProps {
   progressiveFirstPass?: boolean | undefined;
   /** Called right after Pass 1 (low-DPI preview) paints so background chunk prefetch can begin. */
   onPreviewReady?: ((pageNumber: number) => void) | undefined;
+  /** Called right after full raster rendering completes onto the canvas. */
+  onRenderSuccess?: ((pageNumber: number) => void) | undefined;
   /** True when this page sits in the active RAM prefetch window around the current page. */
   prefetchActive?: boolean | undefined;
   /** Normalized in-page search highlight rectangles for this page. */
@@ -108,6 +110,7 @@ export const PdfPage = memo(function PdfPage({
   releaseMargin = "2000px 0px",
   progressiveFirstPass = false,
   onPreviewReady,
+  onRenderSuccess,
   prefetchActive = false,
   searchHighlights,
   activeMatchIndex = null,
@@ -371,6 +374,7 @@ export const PdfPage = memo(function PdfPage({
         lastRasterSizeRef.current = { w: targetW, h: targetH };
         setRendered(true);
         setPreviewRendered(false);
+        onRenderSuccess?.(pageNumber);
       } catch (err) {
         if ((err as { name?: string })?.name !== "RenderingCancelledException") {
           console.warn("PDF page render failed:", pageNumber, err);
@@ -395,6 +399,7 @@ export const PdfPage = memo(function PdfPage({
     dprCap,
     maxCanvasPixels,
     onPreviewReady,
+    onRenderSuccess,
     pageNumber,
     pdf,
     progressiveFirstPass,

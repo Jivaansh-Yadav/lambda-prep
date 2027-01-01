@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useRouterState } from '@tanstack/react-router';
 import {
@@ -167,6 +167,57 @@ function playTimerChime(kind: 'study' | 'break') {
     }, 1500);
   } catch {
     // Audio playback blocked or unavailable.
+  }
+}
+
+interface DynamicIslandErrorBoundaryProps {
+  children: ReactNode;
+  onReset: () => void;
+}
+
+interface DynamicIslandErrorBoundaryState {
+  hasError: boolean;
+}
+
+class DynamicIslandErrorBoundary extends Component<
+  DynamicIslandErrorBoundaryProps,
+  DynamicIslandErrorBoundaryState
+> {
+  constructor(props: DynamicIslandErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): DynamicIslandErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    logSilentError('island', 'DynamicIsland popover error caught', { error, info });
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="lp-island-popover is-error-state p-4 text-center rounded-xl bg-card border border-destructive/30 shadow-lg text-sm max-w-xs">
+          <p className="font-semibold text-foreground">Fliky hit a small hiccup</p>
+          <p className="text-xs text-muted-foreground mt-1">
+            Tap below to reset Fliky.
+          </p>
+          <button
+            type="button"
+            className="mt-3 inline-flex items-center justify-center rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
+            onClick={() => {
+              this.setState({ hasError: false });
+              this.props.onReset();
+            }}
+          >
+            Close Fliky
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
   }
 }
 
@@ -725,7 +776,13 @@ export function DynamicIsland() {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     dragStartRef.current = { pointerX: e.clientX, pointerY: e.clientY, moved: false };
     setDragging(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      if (typeof e.currentTarget.setPointerCapture === 'function') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
+    } catch {
+      // Non-fatal if pointer capture fails or pointer ID is detached
+    }
   }
 
   function handlePointerMove(e: React.PointerEvent<HTMLButtonElement>) {
@@ -738,6 +795,16 @@ export function DynamicIsland() {
   }
 
   function handlePointerUp(e: React.PointerEvent<HTMLButtonElement>) {
+    try {
+      if (
+        typeof e.currentTarget.releasePointerCapture === 'function' &&
+        e.currentTarget.hasPointerCapture?.(e.pointerId)
+      ) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Non-fatal
+    }
     const start = dragStartRef.current;
     dragStartRef.current = null;
     setDragging(false);
@@ -758,6 +825,22 @@ export function DynamicIsland() {
     const nextPos: IslandEdgePosition = { side, topPct };
     setPos(nextPos);
     saveIslandPosition(nextPos);
+  }
+
+  function handlePointerCancel(e: React.PointerEvent<HTMLButtonElement>) {
+    try {
+      if (
+        typeof e.currentTarget.releasePointerCapture === 'function' &&
+        e.currentTarget.hasPointerCapture?.(e.pointerId)
+      ) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Non-fatal
+    }
+    dragStartRef.current = null;
+    setDragging(false);
+    setDragCoords(null);
   }
 
   function applyPreset(next: PomodoroPreset) {
@@ -833,7 +916,8 @@ export function DynamicIsland() {
       style={rootStyle}
     >
       {expanded && (
-        <div
+        <DynamicIslandErrorBoundary onReset={() => setExpanded(false)}>
+          <div
           ref={popoverRef}
           className={`lp-island-popover is-${pos.side}${pos.topPct > 55 ? ' is-above' : ' is-below'}${mode === 'chat' ? ' is-chat' : ''}${isPausedState && mode === 'pomodoro' ? ' is-timer-paused' : ''}${alarmActive ? ' is-timer-alarm' : ''}`}
           role="dialog"
@@ -1315,7 +1399,8 @@ export function DynamicIsland() {
               </div>
             </div>
           )}
-        </div>
+          </div>
+        </DynamicIslandErrorBoundary>
       )}
 
       {laserShot &&
@@ -1359,10 +1444,19 @@ export function DynamicIsland() {
         <button
           type="button"
           className="lp-island-fab-main"
+          onClick={(e) => {
+            if (e.detail === 0) {
+              setExpanded((prev) => {
+                const next = !prev;
+                if (next && mode === 'updates') markNotificationsRead();
+                return next;
+              });
+            }
+          }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
           aria-expanded={expanded}
           aria-label={expanded ? 'Close Fliky' : 'Fliky — open exam countdown and focus timer'}
           data-tooltip={expanded ? undefined : 'Fliky — exam countdown & automagical focus timer'}

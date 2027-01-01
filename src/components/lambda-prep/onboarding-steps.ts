@@ -11,7 +11,7 @@ export const WATCH_TOUR_STEPS: readonly OnboardingStep[] = [
     eyebrow: 'Meet Fliky',
     title: 'Learn the study viewer by clicking',
     description:
-      'I skipped the boring basics (zoom, pages, fullscreen). Follow my prompts to open the Pen bar, Scratchpad, PiP mini player, Dark reading mode, and More tools menu!',
+      'I skipped the boring basics (zoom, pages, fullscreen). Follow my prompts to explore the Pen bar, Ask Fliky, Scratchpad, PiP mini player, Dark reading mode, and More tools menu!',
     mascotMood: 'happy',
     mascotLine: 'Hi! I’m Fliky — click what I point at, or I get grumpy!',
     placement: 'center',
@@ -49,6 +49,25 @@ export const WATCH_TOUR_STEPS: readonly OnboardingStep[] = [
     target: '[data-tour="watch-ink-toolbar"]',
     placement: 'bottom',
     padding: 8,
+  },
+  {
+    id: 'watch-fliky-ai',
+    eyebrow: 'Fliky AI · Doubt Solver',
+    title: 'Ask Fliky about any question or diagram',
+    description:
+      'Click this button anytime to snip any diagram, tricky equation, or question on the page. Fliky Talkie opens with your snip attached to explain concepts step by step!',
+    mascotMood: 'excited',
+    mascotLine: 'Snip tricky questions or diagrams and ask me anytime!',
+    highlights: [
+      { label: 'Instant snip', detail: 'Drag a selection box over any question, formula, or figure.' },
+      { label: 'Step-by-step help', detail: 'Get breakdown explanations, formulas, or marking scheme hints.' },
+    ],
+    target: '[data-tour="watch-btn-fliky-ai"]',
+    clickTargetSelector: '[data-tour="watch-btn-fliky-ai"]',
+    requireClick: false,
+    placement: 'bottom',
+    padding: 8,
+    tip: 'Click Next to continue, or tap the button to test region snip.',
   },
   {
     id: 'watch-click-scratchpad',

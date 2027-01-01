@@ -183,7 +183,7 @@ function ReactFlowchartFallback({
 }
 
 function MermaidDiagramBlock({ code }: { code: string }) {
-  const { resolvedTheme } = useTheme();
+  const { theme } = useTheme();
   const reactId = useId();
   const safeMarkerId = `lp-fc-arrow-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const cleanedCode = useMemo(() => sanitizeMermaidCode(code), [code]);
@@ -206,7 +206,7 @@ function MermaidDiagramBlock({ code }: { code: string }) {
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',
-          theme: resolvedTheme === 'dark' ? 'dark' : 'default',
+          theme: theme === 'dark' ? 'dark' : 'default',
           fontFamily: '"DM Sans", "Manrope", system-ui, sans-serif',
         });
         const rendered = await mermaid.render(renderId, cleanedCode || code.trim());
@@ -235,7 +235,7 @@ function MermaidDiagramBlock({ code }: { code: string }) {
     return () => {
       cancelled = true;
     };
-  }, [code, cleanedCode, hasFallbackGraph, resolvedTheme, reactId]);
+  }, [code, cleanedCode, hasFallbackGraph, theme, reactId]);
 
   const canPreview = Boolean(svg || (useFallback && hasFallbackGraph));
 
