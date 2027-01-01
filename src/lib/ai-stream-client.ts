@@ -107,7 +107,7 @@ export async function streamAiChatRequest(params: {
     });
     logSilentError('ai', `Stream request returned HTTP ${response.status} (${params.endpoint})`, raw.trim() || response.statusText);
     if (response.status === 429) {
-      logDevEvent('waf', 'Rate limit hit (HTTP 429)', {
+      logDevEvent('ai', 'Rate limit hit (HTTP 429)', {
         level: 'warn',
         detail: params.endpoint,
       });

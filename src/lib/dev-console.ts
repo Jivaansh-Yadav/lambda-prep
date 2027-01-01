@@ -16,8 +16,7 @@ export type DevConsoleScope =
   | "stream"
   | "beacon"
   | "ui"
-  | "perf"
-  | "waf";
+  | "perf";
 
 export type DevConsoleLevel = "ok" | "info" | "warn";
 
@@ -35,7 +34,6 @@ const SCOPE_STYLES: Record<DevConsoleScope, string> = {
   beacon: "background:#4c1d95;color:#e9d5ff;font-weight:600;padding:1px 6px;border-radius:4px",
   ui: "background:#7c2d12;color:#fed7aa;font-weight:600;padding:1px 6px;border-radius:4px",
   perf: "background:#14532d;color:#bbf7d0;font-weight:600;padding:1px 6px;border-radius:4px",
-  waf: "background:#7f1d1d;color:#fecaca;font-weight:600;padding:1px 6px;border-radius:4px",
 };
 
 const LEVEL_ICON: Record<DevConsoleLevel, { symbol: string; style: string }> = {
