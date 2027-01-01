@@ -1,25 +1,20 @@
 -- ============================================================================
--- Cloudflare D1 (SQLite) Schema for lambda-prep — Schema v6
--- Fresh, idempotent, write/read-optimized DDL for ALL 27 active tables.
+-- Cloudflare D1 (SQLite) Schema for lambda-prep — Schema v7
+-- Fresh, idempotent, write/read-optimized DDL for ALL 28 active tables.
 --
 -- Fresh database:
 --   npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql
 --
--- Existing database upgrade (safely adds missing v6 columns via PRAGMA check
--- before creating indexes, then applies schema.sql and verifies v6):
---   node scripts/d1-migrate-v6.mjs --remote
+-- Existing database upgrade (safely adds missing v6/v7 columns via PRAGMA check
+-- before creating indexes, then applies schema.sql and verifies v7):
+--   node scripts/d1-migrate-v7.mjs --remote
 --
--- What changed in v6 (building on v5 live D1 insights optimizations):
---   1. Kept all 26 core tables + added flicky_student_prompts (27 tables total)
---      with low-write indexes on (created_at DESC) and (user_id, created_at DESC).
---   2. Added user_id & admin response columns across resource_contributions
---      (user_id, review_note), contact_messages (user_id, admin_reply,
---      replied_at), and resource_issues (user_id, admin_reply) plus 3 lean
---      user_id lookup indexes for Fliky personal student notifications.
---   3. Preserved all v5 read/write optimizations: dropped 11 redundant/inverted
---      indexes, kept resource_daily_views_class_subject_day_idx and
---      outbound_clicks_destination_created_idx (15 lean indexes total).
---   4. Bumped schema_version to version = 6.
+-- What changed in v7 (building on v6):
+--   1. Added student_streaks table + lean ranking index (28 tables, 16 indexes)
+--      storing pseudonymous user_id, current_streak, best_streak, active_days,
+--      and last_active_day for the student streak leaderboard.
+--   2. Preserved all v5/v6 read/write optimizations (16 lean indexes total).
+--   3. Bumped schema_version to version = 7.
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -332,8 +327,18 @@ CREATE TABLE IF NOT EXISTS bookmark_daily_stats (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+-- Student study streak leaderboard (pseudonymous local student ID only)
+CREATE TABLE IF NOT EXISTS student_streaks (
+  user_id TEXT PRIMARY KEY,
+  current_streak INTEGER NOT NULL DEFAULT 0,
+  best_streak INTEGER NOT NULL DEFAULT 0,
+  active_days INTEGER NOT NULL DEFAULT 0,
+  last_active_day TEXT,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
 -- ----------------------------------------------------------------------------
--- 8. Lean, high-ROI indexes ONLY (15 total — zero write-amplification waste)
+-- 8. Lean, high-ROI indexes ONLY (16 total — zero write-amplification waste)
 -- ----------------------------------------------------------------------------
 
 -- Campaign attribution queries (Admin Panel)
@@ -391,6 +396,9 @@ CREATE INDEX IF NOT EXISTS contact_messages_user_id_idx
 CREATE INDEX IF NOT EXISTS resource_issues_user_id_idx
   ON resource_issues (user_id);
 
+CREATE INDEX IF NOT EXISTS student_streaks_rank_idx
+  ON student_streaks (current_streak DESC, best_streak DESC, active_days DESC);
+
 -- ----------------------------------------------------------------------------
 -- 9. Schema version guard (checked by Admin Panel)
 -- ----------------------------------------------------------------------------
@@ -404,8 +412,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
 INSERT INTO schema_version (id, version, notes, applied_at)
 VALUES (
   1,
-  6,
-  'Added flicky_student_prompts table/indexes for student AI prompt analytics plus user_id and admin reply/note columns on contributions, contact messages, and resource issues for Fliky user notifications',
+  7,
+  'Added student_streaks table and leaderboard rank index (28 tables, 16 lean indexes)',
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 )
 ON CONFLICT (id) DO UPDATE SET

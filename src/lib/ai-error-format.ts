@@ -24,23 +24,7 @@ function normalizeHttpStatus(status: number): number {
 export function formatFlickyHttpError(status: number): string {
   const code = normalizeHttpStatus(status);
   const triple = `${code} ${code} ${code}`;
-
-  if (code === 429) {
-    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Too many requests right now — wait a moment and try again!`;
-  }
-  if (code === 502) {
-    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Bad gateway on the wire — try again in a moment!`;
-  }
-  if (code === 503) {
-    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Service is momentarily busy — try again in a few seconds!`;
-  }
-  if (code === 504) {
-    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Timed out waiting — try again in a moment!`;
-  }
-  if (code === 401 || code === 403) {
-    return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Access was turned away at the gate — please check the server key.`;
-  }
-  return `Panik Panik!! Fliky opened its mouth and said ${triple}!! Something tripped on the way back — try again in a moment!`;
+  return `Panik Panik!! Fliky opened its mouth and said ${triple}!!`;
 }
 
 /**

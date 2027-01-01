@@ -4,6 +4,7 @@ import {
   buildAttachmentSignal,
   buildServerFallbackUserId,
   extractLatestStudentPrompt,
+  normalizeFlickyPromptOutcome,
   sanitizeFlickyUserId,
   sanitizeLoggedPromptText,
 } from './flicky-prompt-log';
@@ -133,3 +134,72 @@ describe('extractLatestStudentPrompt', () => {
     });
   });
 });
+
+describe('normalizeFlickyPromptOutcome', () => {
+  it('stores genuine 2xx outcomes as responded=1 with exact status', () => {
+    expect(normalizeFlickyPromptOutcome({ ok: true })).toEqual({
+      responded: 1,
+      httpStatus: 200,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: true, httpStatus: 200 })).toEqual({
+      responded: 1,
+      httpStatus: 200,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: true, httpStatus: 206 })).toEqual({
+      responded: 1,
+      httpStatus: 206,
+    });
+  });
+
+  it('preserves exact non-2xx HTTP error statuses and always sets responded=0', () => {
+    for (const code of [400, 401, 403, 429, 499, 500, 502, 503, 504]) {
+      expect(normalizeFlickyPromptOutcome({ ok: false, httpStatus: code })).toEqual({
+        responded: 0,
+        httpStatus: code,
+      });
+    }
+  });
+
+  it('never marks error statuses or errorCodes as responded=1 even if ok=true', () => {
+    expect(normalizeFlickyPromptOutcome({ ok: true, httpStatus: 429 })).toEqual({
+      responded: 0,
+      httpStatus: 429,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: true, httpStatus: 502 })).toEqual({
+      responded: 0,
+      httpStatus: 502,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: true, errorCode: 'upstream' })).toEqual({
+      responded: 0,
+      httpStatus: null,
+    });
+  });
+
+  it('maps missing status codes from known errorCodes and leaves unknown failures null', () => {
+    expect(normalizeFlickyPromptOutcome({ ok: false, errorCode: 'missing_key' })).toEqual({
+      responded: 0,
+      httpStatus: 503,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: false, errorCode: 'invalid_input' })).toEqual({
+      responded: 0,
+      httpStatus: 400,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: false, errorCode: 'unauthorized' })).toEqual({
+      responded: 0,
+      httpStatus: 401,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: false, errorCode: 'rate_limited' })).toEqual({
+      responded: 0,
+      httpStatus: 429,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: false, errorCode: 'upstream' })).toEqual({
+      responded: 0,
+      httpStatus: null,
+    });
+    expect(normalizeFlickyPromptOutcome({ ok: false })).toEqual({
+      responded: 0,
+      httpStatus: null,
+    });
+  });
+});
+

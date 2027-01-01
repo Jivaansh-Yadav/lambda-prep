@@ -13,7 +13,7 @@
 <img src="https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?style=flat-square&logo=tailwindcss&logoColor=white&labelColor=04070f" alt="Tailwind CSS 4" />
 <img src="https://img.shields.io/badge/Database-Cloudflare%20D1-f6821f?style=flat-square&logo=cloudflare&logoColor=white&labelColor=04070f" alt="Cloudflare D1" />
 <img src="https://img.shields.io/badge/Tests-500%20passing-10b981?style=flat-square&logo=vitest&logoColor=white&labelColor=04070f" alt="500 tests passing" />
-<img src="https://img.shields.io/badge/Schema-v6-8b5cf6?style=flat-square&labelColor=04070f" alt="Schema version 6" />
+<img src="https://img.shields.io/badge/Schema-v7-8b5cf6?style=flat-square&labelColor=04070f" alt="Schema version 7" />
 <img src="https://img.shields.io/badge/License-Proprietary-64748b?style=flat-square&labelColor=04070f" alt="Proprietary license" />
 
 <br />
@@ -205,11 +205,11 @@ npm run format         # Prettier formatting (opt-in)
 
 ### Database & Environment Setup
 
-Upgrade an existing D1 database safely to **Schema v6** (runs `PRAGMA table_info` + `ALTER TABLE` + `schema.sql` + version verification) or apply `schema.sql` to a fresh database:
+Upgrade an existing D1 database safely to **Schema v7** (runs `PRAGMA table_info` + `ALTER TABLE` + `schema.sql` + version verification) or apply `schema.sql` to a fresh database:
 
 ```bash
 # Upgrade existing database safely:
-node scripts/d1-migrate-v6.mjs --remote
+node scripts/d1-migrate-v7.mjs --remote
 
 # Or bootstrap a fresh database directly:
 npx wrangler d1 execute lambda-prep-db --remote --file=schema.sql

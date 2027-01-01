@@ -16,9 +16,9 @@ describe('AI context builders & Schema v6 grounding', () => {
     expect(prompt.length).toBeLessThan(2500);
   });
 
-  it('includes Schema v6, full codebase architecture map, and schema_version in Admin AI prompt', () => {
+  it('includes Schema v7, full codebase architecture map, and schema_version in Admin AI prompt', () => {
     const prompt = buildAdminChatSystemPrompt('Explain schema_version, flicky_student_prompts, and D1 indexes');
-    expect(prompt).toContain('Schema v6 (27 tables, 15 lean indexes)');
+    expect(prompt).toContain('Schema v7 (28 tables, 16 lean indexes)');
     expect(prompt).toContain('Codebase & Architecture Quick-Reference');
     expect(prompt).toContain('flicky_student_prompts');
     expect(prompt).toContain('schema_version');
@@ -48,13 +48,13 @@ describe('AI context builders & Schema v6 grounding', () => {
     expect(formatted).toContain('[u_abc123 @ 2026-12-31, File attached (PDF)]');
   });
 
-  it('keeps schema.sql synchronized with EXPECTED_SCHEMA_VERSION (27 tables, 15 indexes)', () => {
+  it('keeps schema.sql synchronized with EXPECTED_SCHEMA_VERSION (28 tables, 16 indexes)', () => {
     const sql = readFileSync('schema.sql', 'utf8');
     const tables = [...sql.matchAll(/CREATE TABLE IF NOT EXISTS\s+([a-z0-9_]+)/gi)].map((m) => m[1]);
     const indexes = [...sql.matchAll(/CREATE INDEX IF NOT EXISTS\s+([a-z0-9_]+)/gi)].map((m) => m[1]);
-    expect(EXPECTED_SCHEMA_VERSION).toBe(6);
-    expect(tables).toHaveLength(27);
-    expect(indexes).toHaveLength(15);
-    expect(sql).toContain('1,\n  6,');
+    expect(EXPECTED_SCHEMA_VERSION).toBe(7);
+    expect(tables).toHaveLength(28);
+    expect(indexes).toHaveLength(16);
+    expect(sql).toContain('1,\n  7,');
   });
 });

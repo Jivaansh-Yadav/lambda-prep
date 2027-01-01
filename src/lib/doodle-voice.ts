@@ -1,5 +1,5 @@
 import type { DoodleId } from '@/lib/footer-doodles';
-import { isDoodleQuietEnvironment } from '@/lib/doodle-prefs';
+import { isDoodleAudioMuted, isTabUnfocused } from '@/lib/doodle-prefs';
 
 const BASE_PITCH: Record<DoodleId, number> = {
   pencil: 640,
@@ -22,10 +22,38 @@ export class DoodleVoiceEngine {
   private lastChirpAt = 0;
   private lastFootstepAt = 0;
   private disposed = false;
+  private detachFocusListeners: (() => void) | null = null;
+
+  constructor() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const muteIfUnfocused = () => {
+      if (isDoodleAudioMuted()) {
+        this.stopAll();
+      }
+    };
+    const onBlur = () => {
+      this.stopAll();
+    };
+    const onFocus = () => {
+      if (!isDoodleAudioMuted() && this.ctx?.state === 'suspended' && this.currentVolume > 0.01) {
+        void this.ctx.resume().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', muteIfUnfocused);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('pagehide', onBlur);
+    window.addEventListener('focus', onFocus);
+    this.detachFocusListeners = () => {
+      document.removeEventListener('visibilitychange', muteIfUnfocused);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pagehide', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }
 
   unlock(): void {
     if (this.disposed || typeof window === 'undefined') return;
-    if (isDoodleQuietEnvironment()) return;
+    if (isDoodleAudioMuted()) return;
     if (!this.ctx) {
       const AudioCtor =
         window.AudioContext ||
@@ -49,7 +77,7 @@ export class DoodleVoiceEngine {
 
   /** Smoothly ramps master volume (0 = fully muted, 1 = full proximity volume). */
   setVolume(target: number): void {
-    if (isDoodleQuietEnvironment()) {
+    if (isDoodleAudioMuted()) {
       this.stopAll();
       return;
     }
@@ -64,21 +92,21 @@ export class DoodleVoiceEngine {
     this.masterGain.gain.setTargetAtTime(gainValue, now, clamped < 0.02 ? 0.06 : 0.06);
   }
 
-  /** Immediately silences all doodle sounds (used when scrolled above footer or tab switched). */
+  /** Immediately silences all doodle sounds (used when scrolled above footer or tab loses focus). */
   stopAll(): void {
     this.currentVolume = 0;
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     this.masterGain.gain.cancelScheduledValues(now);
     this.masterGain.gain.setValueAtTime(0, now);
-    if (typeof document !== 'undefined' && document.hidden && this.ctx.state === 'running') {
+    if (isTabUnfocused() && this.ctx.state === 'running') {
       void this.ctx.suspend().catch(() => {});
     }
   }
 
   /** Forces an audible burst (for mobile taps, Fliky laser, or dramatic grr). */
   private ensureAudibleBurst(minGain = 0.22): number | null {
-    if (isDoodleQuietEnvironment()) return null;
+    if (isDoodleAudioMuted()) return null;
     if (this.disposed || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return null;
     const targetGain = Math.max(this.currentVolume * 0.22, minGain * 0.22);
     if (targetGain > this.masterGain.gain.value) {
@@ -89,7 +117,7 @@ export class DoodleVoiceEngine {
 
   /** Plumpy, rubbery cartoony footstep ("bloop-plop!"). */
   playFootstep(id: DoodleId): void {
-    if (isDoodleQuietEnvironment()) return;
+    if (isDoodleAudioMuted()) return;
     if (this.disposed || this.currentVolume < 0.05) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const nowMs = performance.now();
@@ -123,7 +151,7 @@ export class DoodleVoiceEngine {
     mode: 'calm' | 'happy' | 'wild' | 'sleepy' | 'scolded' | 'dead',
     force = false,
   ): void {
-    if (isDoodleQuietEnvironment()) return;
+    if (isDoodleAudioMuted()) return;
     if (this.disposed) return;
     if (!force && this.currentVolume < 0.04) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
@@ -218,7 +246,7 @@ export class DoodleVoiceEngine {
 
   /** Bouncy springy trampoline BOING! */
   playBoing(): void {
-    if (this.disposed || this.currentVolume < 0.04 || isDoodleQuietEnvironment()) return;
+    if (this.disposed || this.currentVolume < 0.04 || isDoodleAudioMuted()) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -251,7 +279,7 @@ export class DoodleVoiceEngine {
 
   /** Zippy skate ramp whoosh! */
   playRampWhoosh(): void {
-    if (this.disposed || this.currentVolume < 0.04 || isDoodleQuietEnvironment()) return;
+    if (this.disposed || this.currentVolume < 0.04 || isDoodleAudioMuted()) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -270,7 +298,7 @@ export class DoodleVoiceEngine {
 
   /** Playful foam toy blaster "pew-pew!" */
   playToyPew(): void {
-    if (this.disposed || this.currentVolume < 0.04 || isDoodleQuietEnvironment()) return;
+    if (this.disposed || this.currentVolume < 0.04 || isDoodleAudioMuted()) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -289,7 +317,7 @@ export class DoodleVoiceEngine {
 
   /** Comedic cartoon dizzy tumble sound when hit by foam dart! */
   playPretendDie(): void {
-    if (this.disposed || this.currentVolume < 0.04 || isDoodleQuietEnvironment()) return;
+    if (this.disposed || this.currentVolume < 0.04 || isDoodleAudioMuted()) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -430,7 +458,7 @@ export class DoodleVoiceEngine {
 
   /** Magical cartoon smoke poof + sparkly rising chime when a prop appears! */
   playPropPoof(): void {
-    if (this.disposed || this.currentVolume < 0.04 || isDoodleQuietEnvironment()) return;
+    if (this.disposed || this.currentVolume < 0.04 || isDoodleAudioMuted()) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
@@ -506,6 +534,8 @@ export class DoodleVoiceEngine {
   dispose(): void {
     this.disposed = true;
     this.currentVolume = 0;
+    this.detachFocusListeners?.();
+    this.detachFocusListeners = null;
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;

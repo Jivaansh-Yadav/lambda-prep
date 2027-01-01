@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Activity,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleDashed,
   ExternalLink,
+  FileSearch,
   GitCommit,
   Layers,
   Loader2,
   MinusCircle,
   RefreshCw,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { ResourceCatalogueModal } from '@/components/lambda-prep/resource-catalogue-modal';
@@ -38,15 +43,333 @@ import { Md5CoverageStrip } from '@/components/lambda-prep/admin-analytics/md5-c
 import {
   WORKFLOW_CATEGORIES,
   categorizeRun,
+  formatBytes,
   formatDuration,
   runProgress,
   statusTone,
+  summarizeRunJobs,
   type CategoryGroup,
+  type CrawlReport,
+  type CrawlScheduleInfo,
+  type JobSummary,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
   type WorkflowStep,
 } from '@/lib/workflow-progress';
 import { formatRelativeTime } from './admin-table-sort';
+
+function formatIstDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(d)} IST`;
+}
+
+function ScheduleBanner({ schedule }: { schedule: CrawlScheduleInfo | null }) {
+  if (!schedule) return null;
+  const remainingText = schedule.isDue
+    ? 'Due on next daily check'
+    : schedule.msRemaining !== null
+      ? `Next crawl in ${formatDuration(schedule.msRemaining)}`
+      : `Every ${schedule.intervalDays} days`;
+
+  return (
+    <div
+      data-testid="admin-crawl-schedule"
+      className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-sky-500/25 bg-sky-500/[0.05] px-4 py-2.5 text-xs"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-foreground">
+        <CalendarClock size={15} className="shrink-0 text-sky-600 dark:text-sky-400" />
+        <span className="font-semibold">Auto-crawl cadence: every {schedule.intervalDays} days from last crawl</span>
+        {schedule.lastCrawlAt && (
+          <span className="text-muted-foreground">
+            · Last crawl{' '}
+            {schedule.lastCrawlRunUrl ? (
+              <a
+                href={schedule.lastCrawlRunUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono font-semibold text-sky-700 hover:underline dark:text-sky-300"
+              >
+                #{schedule.lastCrawlRunNumber ?? 'run'}
+              </a>
+            ) : null}{' '}
+            ({formatIstDateTime(schedule.lastCrawlAt)})
+          </span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {schedule.nextDueAt && !schedule.isDue && (
+          <span className="text-muted-foreground">Due {formatIstDateTime(schedule.nextDueAt)}</span>
+        )}
+        <span
+          className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+            schedule.isDue
+              ? 'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:border-amber-400/35 dark:text-amber-300'
+              : 'border-sky-500/30 bg-sky-500/12 text-sky-800 dark:border-sky-400/30 dark:text-sky-300'
+          }`}
+        >
+          {remainingText}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function JobBreakdownGrid({ jobs }: { jobs: JobSummary[] }) {
+  if (jobs.length === 0) return null;
+  return (
+    <div
+      data-testid="admin-crawl-jobs"
+      className="grid grid-cols-1 gap-2 border-t border-border/70 bg-muted/15 px-4 py-3 sm:grid-cols-2 lg:grid-cols-4"
+    >
+      {jobs.map((job) => {
+        const tone = statusTone(job.status, job.conclusion);
+        return (
+          <div
+            key={job.id}
+            className="flex flex-col justify-between gap-2 rounded-xl border border-border/80 bg-background/85 px-3 py-2.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <WorkflowStatusIcon status={job.status} conclusion={job.conclusion} size={14} />
+                <span className="truncate text-xs font-semibold text-foreground" title={job.name}>
+                  {job.name}
+                </span>
+              </div>
+              {job.htmlUrl && (
+                <a
+                  href={job.htmlUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  aria-label={`Open ${job.name} job logs on GitHub`}
+                >
+                  <ExternalLink size={12} />
+                </a>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className={`font-mono tabular-nums ${WORKFLOW_TONE_CLASS[tone]}`}>
+                {job.completedSteps}/{job.totalSteps} steps · {formatDuration(job.durationMs)}
+              </span>
+              <span className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${WORKFLOW_BADGE_CLASS[tone]}`}>
+                {workflowConclusionLabel(job.status, job.conclusion)}
+              </span>
+            </div>
+            {job.activeStepName && (
+              <p className="truncate text-[11px] text-indigo-700 dark:text-indigo-300" title={job.activeStepName}>
+                {job.activeStepName}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const CLASS_LABEL_MAP: Record<string, string> = {
+  'icse-9': 'ICSE 9',
+  'icse-10': 'ICSE 10',
+  'isc-11': 'ISC 11',
+  'isc-12': 'ISC 12',
+};
+
+function CrawlReportBrief({
+  report,
+  md5Coverage,
+  snapshotCounts,
+}: {
+  report: CrawlReport | null;
+  md5Coverage: CatalogMd5Coverage | null;
+  snapshotCounts: ResourceCountsSummary | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  if (!report && !md5Coverage && !snapshotCounts) return null;
+
+  const filesCrawled = report?.filesTotal ?? snapshotCounts?.grandTotal ?? md5Coverage?.total ?? 0;
+  const md5With = report?.md5.binaryWithMd5 ?? md5Coverage?.withMd5 ?? 0;
+  const md5Total = report?.md5.binaryFiles ?? md5Coverage?.total ?? 0;
+  const md5Pct = report?.md5.binaryCoveragePct ?? md5Coverage?.percent ?? 0;
+  const classEntries = report
+    ? Object.entries(report.byClass ?? {}).flatMap(([slug, sources]) => {
+        const rows: Array<{ slug: string; source: string; stats: NonNullable<typeof sources.cisce> }> = [];
+        if (sources?.cisce) rows.push({ slug, source: 'CISCE', stats: sources.cisce });
+        if (sources?.community) rows.push({ slug, source: 'Community', stats: sources.community });
+        return rows;
+      })
+    : [];
+
+  return (
+    <div
+      data-testid="admin-crawl-report-brief"
+      className="mt-4 overflow-hidden rounded-2xl border border-border/80 bg-background/70"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-foreground">
+          <Activity size={14} className="text-violet-600 dark:text-violet-400" />
+          <span>End-of-job crawl brief</span>
+          {report?.generatedAt && (
+            <span className="font-normal normal-case tracking-normal text-muted-foreground">
+              · {formatIstDateTime(report.generatedAt)}
+            </span>
+          )}
+        </div>
+        {report && (
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-violet-600 hover:underline dark:text-violet-300"
+          >
+            {expanded ? 'Hide breakdown' : 'Class & MIME breakdown'}
+            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-border/70 bg-card px-3.5 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <FileSearch size={13} className="text-violet-500" />
+            <span>Files crawled</span>
+          </div>
+          <p className="mt-1 font-mono text-lg font-bold tabular-nums text-foreground">
+            {filesCrawled.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {report
+              ? `${report.foldersVisited.toLocaleString()} folders · ${report.duplicatesSkipped} dupes skipped`
+              : 'Live dataset total (run new crawl for folder count)'}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-border/70 bg-card px-3.5 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <ShieldCheck size={13} className="text-emerald-500" />
+            <span>MD5 scanned</span>
+          </div>
+          <p className="mt-1 font-mono text-lg font-bold tabular-nums text-foreground">
+            {md5With.toLocaleString()} / {md5Total.toLocaleString()}
+            <span className="ml-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              {md5Pct.toFixed(1)}%
+            </span>
+          </p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {report
+              ? `Backfilled ${report.md5.backfillRecovered}/${report.md5.backfillAttempted} · ${report.md5.workspaceFiles} Google Docs`
+              : `${md5Coverage?.missingMd5 ?? 0} missing · ${md5Coverage?.skippedGoogleApps ?? 0} Google Docs`}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-border/70 bg-card px-3.5 py-2.5">
+          <p className="text-[11px] font-medium text-muted-foreground">Drive API & speed</p>
+          <p className="mt-1 font-mono text-lg font-bold tabular-nums text-foreground">
+            {report ? formatDuration(report.durationMs) : '—'}
+            {report && (
+              <span className="ml-1.5 text-xs font-medium text-muted-foreground">
+                {report.throughputFilesPerSec}/s
+              </span>
+            )}
+          </p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {report
+              ? `list ${report.apiCalls.list} · get ${report.apiCalls.get} · retries ${report.apiCalls.retries}`
+              : 'Populates after the next crawl job'}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-border/70 bg-card px-3.5 py-2.5">
+          <p className="text-[11px] font-medium text-muted-foreground">Size, shortcuts & warnings</p>
+          <p className="mt-1 font-mono text-lg font-bold tabular-nums text-foreground">
+            {report ? formatBytes(report.totalBytes) : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {report
+              ? `${report.shortcuts.total} shortcuts (${report.shortcuts.broken} broken) · ${report.warningsCount} warns`
+              : 'Populates after the next crawl job'}
+          </p>
+        </div>
+      </div>
+
+      {report && expanded && (
+        <div className="space-y-4 border-t border-border/60 bg-muted/15 px-4 py-3.5 text-xs">
+          {classEntries.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[460px] text-left">
+                <thead>
+                  <tr className="border-b border-border/70 text-[11px] font-semibold text-muted-foreground">
+                    <th className="py-1.5 pr-3">Class</th>
+                    <th className="py-1.5 pr-3">Source</th>
+                    <th className="py-1.5 pr-3 text-right">Files</th>
+                    <th className="py-1.5 pr-3 text-right">Folders</th>
+                    <th className="py-1.5 pr-3 text-right">Size</th>
+                    <th className="py-1.5 text-right">Binary MD5</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/40 font-mono tabular-nums">
+                  {classEntries.map((row) => (
+                    <tr key={`${row.slug}:${row.source}`}>
+                      <td className="py-1.5 pr-3 font-sans font-medium text-foreground">
+                        {CLASS_LABEL_MAP[row.slug] ?? row.slug}
+                      </td>
+                      <td className="py-1.5 pr-3 font-sans text-muted-foreground">{row.source}</td>
+                      <td className="py-1.5 pr-3 text-right text-foreground">{row.stats.files.toLocaleString()}</td>
+                      <td className="py-1.5 pr-3 text-right text-muted-foreground">{row.stats.folders}</td>
+                      <td className="py-1.5 pr-3 text-right text-muted-foreground">{formatBytes(row.stats.bytes)}</td>
+                      <td className="py-1.5 text-right text-emerald-700 dark:text-emerald-400">
+                        {row.stats.binaryWithMd5}/{row.stats.binaryFiles} ({row.stats.binaryCoveragePct}%)
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {report.topMimeTypes?.length > 0 && (
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold text-muted-foreground">Top file types</p>
+              <div className="flex flex-wrap gap-1.5">
+                {report.topMimeTypes.map((m) => (
+                  <span
+                    key={m.mimeType}
+                    className="rounded-md border border-border/70 bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+                  >
+                    {m.mimeType.replace('application/', '').replace('vnd.openxmlformats-officedocument.', '')}:{' '}
+                    <strong className="text-foreground">{m.count.toLocaleString()}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {report.warnings?.length > 0 && (
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                Sample warnings ({report.warningsCount} total)
+              </p>
+              <ul className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-amber-500/25 bg-amber-500/[0.05] p-2.5 font-mono text-[11px] text-amber-900 dark:text-amber-200">
+                {report.warnings.slice(0, 12).map((w, i) => (
+                  <li key={i} className="break-words">{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function LatestCommitCard() {
   const [state, setState] = useState<AdminLatestCommitResult | null>(null);
@@ -258,6 +581,8 @@ export function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSumm
   const [catalogueRuns, setCatalogueRuns] = useState<CatalogueWorkflowRunRow[]>([]);
   const [localSnapshot, setLocalSnapshot] = useState<ResourceCountsSummary | null>(null);
   const [md5Coverage, setMd5Coverage] = useState<CatalogMd5Coverage | null>(null);
+  const [crawlReport, setCrawlReport] = useState<CrawlReport | null>(null);
+  const [schedule, setSchedule] = useState<CrawlScheduleInfo | null>(null);
   const [meta, setMeta] = useState<{ repo: string; workflowFile: string } | null>(null);
   const [trackedRunId, setTrackedRunId] = useState<number | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
@@ -271,6 +596,7 @@ export function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSumm
   const isRunning = run ? run.status === 'queued' || run.status === 'in_progress' : false;
   const progress = run ? runProgress(run, now) : null;
   const groups = run ? categorizeRun(run) : [];
+  const jobSummaries = run ? summarizeRunJobs(run, now) : [];
 
   const catalogueByRunId = useMemo(() => {
     const map = new Map<number, CatalogueWorkflowRunRow>();
@@ -326,6 +652,8 @@ export function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSumm
       }
       setError(null);
       setHistory(res.history);
+      setCrawlReport(res.crawlReport ?? null);
+      setSchedule(res.schedule ?? null);
       setMeta({ repo: res.repo, workflowFile: res.workflowFile });
       const shown = res.active ?? res.latest;
       if (shown) {
@@ -529,6 +857,10 @@ export function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSumm
 
       <Md5CoverageStrip coverage={md5Coverage} className="mt-3" />
 
+      <ScheduleBanner schedule={schedule} />
+
+      <CrawlReportBrief report={crawlReport} md5Coverage={md5Coverage} snapshotCounts={snapshotCounts} />
+
       {error && (
         <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
           {error}
@@ -579,6 +911,8 @@ export function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSumm
             </div>
             <Progress value={progress.percent} className="h-2 rounded-full" />
           </div>
+
+          {jobSummaries.length > 1 && <JobBreakdownGrid jobs={jobSummaries} />}
 
           <ul className="divide-y divide-border/60 border-t border-border/70">
             {groups.map((group) => (
@@ -645,72 +979,75 @@ export function DatasetWorkflowPanel({ rootFolderUrl, onFinished, onWorkflowSumm
         </div>
       )}
 
-      {showConfirm && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
-          onClick={() => setShowConfirm(false)}
-          role="presentation"
-        >
+      {showConfirm &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Confirm dataset update"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
+            onClick={() => setShowConfirm(false)}
+            role="presentation"
           >
-            <div className="border-b border-border bg-muted/50 px-6 py-5">
-              <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
-                <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
-                  <GitCommit size={18} />
-                </span>
-                Update resource datasets?
-              </h3>
-            </div>
-            <div className="space-y-4 p-6">
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                This re-crawls the Google Drive folder below, regenerates every committed JSON dataset, and commits the result to the repo. It runs as a GitHub Actions workflow and is{' '}
-                <span className="font-semibold text-foreground">not stoppable</span> once started — it can take several minutes.
-              </p>
-              <div className="rounded-2xl border border-border/80 bg-muted/30 p-3.5">
-                <p className="text-xs font-medium text-muted-foreground">Drive folder to be crawled</p>
-                {rootFolderUrl ? (
-                  <a
-                    href={rootFolderUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-1 flex items-center gap-1.5 break-all text-sm font-medium text-violet-600 hover:underline dark:text-violet-300"
-                  >
-                    {rootFolderUrl} <ExternalLink size={13} className="shrink-0" />
-                  </a>
-                ) : (
-                  <p className="mt-1 text-sm text-muted-foreground">Unknown — Drive isn't configured.</p>
-                )}
+            <div
+              className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Confirm dataset update"
+            >
+              <div className="border-b border-border bg-muted/50 px-6 py-5">
+                <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.violet.iconBg}`}>
+                    <GitCommit size={18} />
+                  </span>
+                  Update resource datasets?
+                </h3>
               </div>
-              {meta && (
+              <div className="space-y-4 p-6">
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  This re-crawls the Google Drive folder below, regenerates every committed JSON dataset, and commits the result to the repo. It runs as a GitHub Actions workflow and is{' '}
+                  <span className="font-semibold text-foreground">not stoppable</span> once started — it can take several minutes.
+                </p>
                 <div className="rounded-2xl border border-border/80 bg-muted/30 p-3.5">
-                  <p className="text-xs font-medium text-muted-foreground">Workflow category breakdown</p>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {WORKFLOW_CATEGORIES.filter((category) => category.key !== 'runner' && category.key !== 'other')
-                      .map((category) => category.label)
-                      .join(' → ')}
-                  </p>
+                  <p className="text-xs font-medium text-muted-foreground">Drive folder to be crawled</p>
+                  {rootFolderUrl ? (
+                    <a
+                      href={rootFolderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-1 flex items-center gap-1.5 break-all text-sm font-medium text-violet-600 hover:underline dark:text-violet-300"
+                    >
+                      {rootFolderUrl} <ExternalLink size={13} className="shrink-0" />
+                    </a>
+                  ) : (
+                    <p className="mt-1 text-sm text-muted-foreground">Unknown — Drive isn't configured.</p>
+                  )}
                 </div>
-              )}
-              <div className="flex justify-end gap-2.5 pt-2">
-                <Button variant="outline" className="rounded-2xl" onClick={() => setShowConfirm(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  className="rounded-2xl bg-violet-600 text-white hover:bg-violet-700 dark:bg-violet-500 dark:text-slate-950"
-                  onClick={() => void handleTrigger()}
-                >
-                  Start update
-                </Button>
+                {meta && (
+                  <div className="rounded-2xl border border-border/80 bg-muted/30 p-3.5">
+                    <p className="text-xs font-medium text-muted-foreground">Workflow category breakdown</p>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {WORKFLOW_CATEGORIES.filter((category) => category.key !== 'runner' && category.key !== 'other')
+                        .map((category) => category.label)
+                        .join(' → ')}
+                    </p>
+                  </div>
+                )}
+                <div className="flex justify-end gap-2.5 pt-2">
+                  <Button variant="outline" className="rounded-2xl" onClick={() => setShowConfirm(false)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    className="rounded-2xl bg-violet-600 text-white hover:bg-violet-700 dark:bg-violet-500 dark:text-slate-950"
+                    onClick={() => void handleTrigger()}
+                  >
+                    Start update
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       <ResourceCatalogueModal open={catalogueOpen} onClose={() => setCatalogueOpen(false)} />
     </div>

@@ -253,6 +253,7 @@ export function CampaignSourcesSection({
   cloudflareLoads: number | null;
   trackedHost: string | null;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const [sort, toggleSort] = useSortState<'source' | 'medium' | 'campaign' | 'sessions' | 'lastSeen'>('lastSeen', {
     textKeys: ['source', 'medium', 'campaign'],
   });
@@ -365,7 +366,7 @@ export function CampaignSourcesSection({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row) => (
+                {(showAll ? rows : rows.slice(0, 8)).map((row) => (
                   <TableRow key={`${row.source}|${row.medium ?? ''}|${row.campaign ?? ''}`}>
                     <TableCell className="font-mono text-xs text-foreground">{row.source}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{row.medium ?? '—'}</TableCell>
@@ -380,6 +381,17 @@ export function CampaignSourcesSection({
                 ))}
               </TableBody>
             </Table>
+            {rows.length > 8 && (
+              <div className="flex justify-center pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAll((prev) => !prev)}
+                  className="rounded-lg border border-border bg-card px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  {showAll ? 'Show less' : `View more (${rows.length - 8} more)`}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -422,6 +434,7 @@ export function DoxxmarksExitsSection({
   loading: boolean;
   label: string;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const [sort, toggleSort] = useSortState<'entry' | 'board' | 'klass' | 'subject' | 'clicks' | 'lastSeen'>(
     'lastSeen',
     { textKeys: ['entry', 'board', 'klass', 'subject'] }
@@ -446,7 +459,7 @@ export function DoxxmarksExitsSection({
   }
 
   const rows = sortRows(result.rows, sort, {
-    entry: (row) => (row.entry === 'class-hub' ? 'class-hub' : 'lp'),
+    entry: (row) => row.entry,
     board: (row) => row.board ?? '',
     klass: (row) => row.classSlug ?? '',
     subject: (row) => row.subject ?? '',
@@ -488,7 +501,9 @@ export function DoxxmarksExitsSection({
               <span className="font-mono">utm_source=lambda-prep</span> plus an entry-specific{' '}
               <span className="font-mono">utm_medium</span> — <span className="font-mono">lp</span> for the
               landing page, header, quick search and 404 page, <span className="font-mono">class-hub</span> for
-              the Open Doxxmarks action on a class page — so Doxxmarks' own analytics sees the same arrivals.
+              the Open Doxxmarks action on a class page, and <span className="font-mono">new-year-2027</span> for
+              the New Year 2027 popup (<span className="font-mono">utm_medium=new-year-popup</span>) — so
+              Doxxmarks&apos; own analytics sees the same arrivals.
             </AdminInfoNote>
           </AdminCardInfo>
         </div>
@@ -524,10 +539,10 @@ export function DoxxmarksExitsSection({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row) => (
+                {(showAll ? rows : rows.slice(0, 8)).map((row) => (
                   <TableRow key={`${row.entry}|${row.board ?? ''}|${row.classSlug ?? ''}|${row.subject ?? ''}`}>
                     <TableCell className="font-mono text-xs text-foreground">
-                      {row.entry === 'class-hub' ? 'class-hub' : 'lp'}
+                      {row.entry}
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{row.board ?? '—'}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{row.classSlug ?? '—'}</TableCell>
@@ -542,6 +557,17 @@ export function DoxxmarksExitsSection({
                 ))}
               </TableBody>
             </Table>
+            {rows.length > 8 && (
+              <div className="flex justify-center pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAll((prev) => !prev)}
+                  className="rounded-lg border border-border bg-card px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  {showAll ? 'Show less' : `View more (${rows.length - 8} more)`}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

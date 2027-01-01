@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractAiActionsFromContent,
   parseAiActionBlock,
   parseAiFlashcardBlock,
   parseAiQuizBlock,
+  resolveDirectSiteControlIntent,
+  wrapBareActionJsonBlocks,
 } from './ai-genui';
 
 describe('ai-genui parsers', () => {
@@ -36,10 +39,33 @@ describe('ai-genui parsers', () => {
     expect(parseAiFlashcardBlock('{bad json')).toBeNull();
   });
 
-  it('allowlists only safe frontend actions and internal routes', () => {
+  it('allowlists only safe frontend actions, coerces string booleans, and validates routes', () => {
     expect(parseAiActionBlock('{"action":"set_theme","value":"dark"}')).toEqual({
       action: 'set_theme',
       value: 'dark',
+      label: undefined,
+    });
+    expect(parseAiActionBlock('{"action":"toggle_doodles","value":"false"}')).toEqual({
+      action: 'toggle_doodles',
+      value: false,
+      label: undefined,
+    });
+    expect(parseAiActionBlock('{"action":"open_fliky_tab","value":"pomodoro"}')).toEqual({
+      action: 'open_fliky_tab',
+      value: 'pomodoro',
+      label: undefined,
+    });
+    expect(
+      parseAiActionBlock('{"action":"control_focus_timer","value":"start","presetId":"25-5"}'),
+    ).toEqual({
+      action: 'control_focus_timer',
+      value: 'start',
+      presetId: '25-5',
+      label: undefined,
+    });
+    expect(parseAiActionBlock('{"action":"toggle_pdf_invert","value":"on"}')).toEqual({
+      action: 'toggle_pdf_invert',
+      value: true,
       label: undefined,
     });
     expect(parseAiActionBlock('{"action":"navigate","to":"/fliky-talkie"}')?.to).toBe(
@@ -48,4 +74,25 @@ describe('ai-genui parsers', () => {
     expect(parseAiActionBlock('{"action":"navigate","to":"https://evil.example"}')).toBeNull();
     expect(parseAiActionBlock('{"action":"eval_js","value":"alert(1)"}')).toBeNull();
   });
+
+  it('extracts both fenced action blocks and bare JSON lines, and wraps bare action lines for Markdown', () => {
+    const bareReply = 'Okay, doodles off!\n{"action": "toggle_doodles", "value": "false"}';
+    expect(extractAiActionsFromContent(bareReply)).toEqual([
+      { action: 'toggle_doodles', value: false, label: undefined },
+    ]);
+    const wrapped = wrapBareActionJsonBlocks(bareReply);
+    expect(wrapped).toContain('```action\n{"action": "toggle_doodles", "value": "false"}\n```');
+  });
+
+  it('resolves clear student control prompts deterministically without false positives on academics', () => {
+    expect(resolveDirectSiteControlIntent('shut up and dont grr from now')).toEqual([
+      { action: 'toggle_doodles', value: false },
+    ]);
+    expect(resolveDirectSiteControlIntent('switch to dark mode and start focus timer')).toEqual([
+      { action: 'set_theme', value: 'dark' },
+      { action: 'control_focus_timer', value: 'start' },
+    ]);
+    expect(resolveDirectSiteControlIntent('explain the dark reaction of photosynthesis')).toEqual([]);
+  });
 });
+

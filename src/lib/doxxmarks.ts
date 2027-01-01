@@ -4,14 +4,15 @@
 // on the right class and enough utm tags for this site's own analytics to tell
 // which button sent the visitor there.
 //
-// Two entry points exist, each with its own utm_medium:
-//   lp        — the landing hero, the header nav, quick search and the 404 page
-//   class-hub — the "Open Doxxmarks" action on a class page / subject dialog
+// Three entry points exist:
+//   lp            — the landing hero, the header nav, quick search and the 404 page
+//   class-hub     — the "Open Doxxmarks" action on a class page / subject dialog
+//   new-year-2027 — the New Year 2027 greeting popup (recorded in outbound_clicks as new-year-2027)
 
 export const DOXXMARKS_ORIGIN = "https://doxxmarks.pages.dev";
 
-/** Where the link was clicked, recorded as utm_medium and in outbound_clicks. */
-export type DoxxmarksEntry = "lp" | "class-hub" | "popup";
+/** Where the link was clicked, recorded as utm_medium (unless overridden) and in outbound_clicks. */
+export type DoxxmarksEntry = "lp" | "class-hub" | "popup" | "new-year-2027";
 
 export type DoxxmarksLinkOptions = {
   /** Lambda Prep board — ICSE or ISC. */
@@ -20,8 +21,12 @@ export type DoxxmarksLinkOptions = {
   classSlug?: string | null;
   /** Optional subject name, used only where the click was already subject-scoped. */
   subject?: string | null;
+  /** Optional utm_medium override when outbound entry slug and UTM medium differ. */
+  medium?: string | null;
   /** Optional campaign tag recorded as utm_campaign. */
   campaign?: string | null;
+  /** Optional content tag recorded as utm_content. */
+  content?: string | null;
 };
 
 /**
@@ -39,11 +44,11 @@ export function doxxmarksClassSlug(classSlug: string): string {
  * The URL behind every Doxxmarks button.
  *
  * `?board=` and `?class=` are the destination's own query parameters (its
- * slugs are `icse-9`, `icse-11`, …); `utm_source`/`utm_medium` are ours, so a
- * click can be recognised in Doxxmarks' analytics as well as counted here.
- * Deep-linking the subject is optional: the class page is a useful landing
- * spot on its own, and a name the destination doesn't recognise simply falls
- * back to the class list.
+ * slugs are `icse-9`, `icse-11`, …); `utm_source`/`utm_medium`/`utm_campaign`/
+ * `utm_content` are ours, so a click can be recognised in Doxxmarks' analytics
+ * as well as counted here. Deep-linking the subject is optional: the class page
+ * is a useful landing spot on its own, and a name the destination doesn't
+ * recognise simply falls back to the class list.
  */
 export function doxxmarksUrl(entry: DoxxmarksEntry, options: DoxxmarksLinkOptions = {}): string {
   const url = new URL(DOXXMARKS_ORIGIN + "/");
@@ -56,7 +61,8 @@ export function doxxmarksUrl(entry: DoxxmarksEntry, options: DoxxmarksLinkOption
   if (options.subject) params.set("subject", options.subject);
 
   params.set("utm_source", "lambda-prep");
-  params.set("utm_medium", entry);
+  params.set("utm_medium", options.medium?.trim() || entry);
   if (options.campaign) params.set("utm_campaign", options.campaign);
+  if (options.content) params.set("utm_content", options.content);
   return url.toString();
 }

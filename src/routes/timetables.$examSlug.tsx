@@ -27,6 +27,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { pageHead } from '@/lib/lambda-prep';
 import { downloadTimetablePdf } from '@/lib/timetable-pdf-export';
@@ -392,57 +398,86 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
             })}
           </nav>
 
-          <div className="timetable-expand-actions lp-no-print" role="group" aria-label="Timetable actions">
-            <button
-              type="button"
-              className="tt-expand-btn is-primary"
-              aria-label={mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
-              onClick={() => {
-                setSubjectQuery('');
-                setDraftSubjects(new Set(mySubjects ?? []));
-                setEditingSubjects(true);
-              }}
-            >
-              <Edit3 size={16} aria-hidden="true" />
-              <span className="tt-expand-label">
-                {mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="tt-expand-btn"
-              aria-label="Export .ics"
-              onClick={handleExportIcs}
-            >
-              <CalendarPlus size={16} aria-hidden="true" />
-              <span className="tt-expand-label">Export .ics</span>
-            </button>
-            <button
-              type="button"
-              disabled={downloadingPdf}
-              className="tt-expand-btn is-accent"
-              aria-label={downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
-              onClick={handleDownloadPdf}
-            >
-              <Download size={16} aria-hidden="true" />
-              <span className="tt-expand-label">
-                {downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
-              </span>
-            </button>
-            <a
-              href={timetable.officialPdfUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="tt-expand-btn"
-              aria-label={t('timetable.page.viewPdf')}
-            >
-              <FileText size={16} aria-hidden="true" />
-              <span className="tt-expand-label">
-                {t('timetable.page.viewPdf')}
-                <ExternalLink size={13} className="ml-1 inline align-[-1px]" aria-hidden="true" />
-              </span>
-            </a>
-          </div>
+          <TooltipProvider delayDuration={150}>
+            <div className="timetable-expand-actions lp-no-print" role="group" aria-label="Timetable actions">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="tt-expand-btn is-primary"
+                    aria-label={mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
+                    onClick={() => {
+                      setSubjectQuery('');
+                      setDraftSubjects(new Set(mySubjects ?? []));
+                      setEditingSubjects(true);
+                    }}
+                  >
+                    <Edit3 size={16} aria-hidden="true" />
+                    <span className="tt-mobile-label">
+                      {mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {mySubjects && mySubjects.length > 0 ? `Edit subjects (${mySubjects.length})` : 'Select my subjects'}
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="tt-expand-btn"
+                    aria-label="Export .ics"
+                    onClick={handleExportIcs}
+                  >
+                    <CalendarPlus size={16} aria-hidden="true" />
+                    <span className="tt-mobile-label">Export .ics</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Export .ics</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={downloadingPdf}
+                    className="tt-expand-btn is-accent"
+                    aria-label={downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
+                    onClick={handleDownloadPdf}
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    <span className="tt-mobile-label">
+                      {downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {downloadingPdf ? 'Creating poster...' : 'Download Personalized Timetable'}
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <a
+                    href={timetable.officialPdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="tt-expand-btn"
+                    aria-label={t('timetable.page.viewPdf')}
+                  >
+                    <FileText size={16} aria-hidden="true" />
+                    <span className="tt-mobile-label">
+                      {t('timetable.page.viewPdf')}
+                      <ExternalLink size={13} className="ml-1 inline align-[-1px]" aria-hidden="true" />
+                    </span>
+                  </a>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{t('timetable.page.viewPdf')}</TooltipContent>
+              </Tooltip>
+            </div>
+          </TooltipProvider>
         </div>
       </header>
 
@@ -1000,7 +1035,6 @@ function TimetableDetailView({ timetable }: { timetable: ExamTimetable }) {
           grade={timetable.grade}
           classSlug={timetable.classSlug}
           subject={selectedSubject}
-          backLabel={t('timetable.page.backToTimetable')}
           onClose={() => setSelectedSubject(null)}
         />
       )}

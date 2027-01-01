@@ -46,28 +46,18 @@ export function normalizeCampaignValue(value: unknown, maxLength: number): strin
 // Per-IP brake on the public write, same shape as the other public counters
 // (ratings/comments/contact): in-memory, resets on deploy, and generous
 // enough that a real session — which writes at most once — never hits it.
-const WRITE_WINDOW_MS = 10 * 60 * 1000;
-const MAX_WRITES_PER_WINDOW = 20;
-const writesByIp = new Map<string, { count: number; windowStart: number }>();
+import { clientIp } from "./client-ip";
+import { RateLimiter } from "./rate-limit";
+
+const campaignLimiter = new RateLimiter();
+const CAMPAIGN_RULE = { max: 20, windowMs: 10 * 60 * 1000 };
 
 function withinWriteLimit(ip: string): boolean {
-  const now = Date.now();
-  const rec = writesByIp.get(ip);
-  if (!rec || now - rec.windowStart > WRITE_WINDOW_MS) {
-    writesByIp.set(ip, { count: 1, windowStart: now });
-    return true;
-  }
-  if (rec.count >= MAX_WRITES_PER_WINDOW) return false;
-  rec.count += 1;
-  return true;
+  return !campaignLimiter.hit(ip, CAMPAIGN_RULE).limited;
 }
 
 function readClientIp(): string {
-  try {
-    return getRequestIP({ xForwardedFor: true }) ?? "unknown";
-  } catch {
-    return "unknown";
-  }
+  return clientIp();
 }
 
 /** Cloudflare sets this on every request that passes through its edge; it is

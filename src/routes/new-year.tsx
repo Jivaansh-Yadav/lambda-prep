@@ -37,7 +37,7 @@ function NewYearPreviewPage() {
       </div>
 
       <p className="mb-4 text-center text-xs font-medium text-muted-foreground">
-        Scheduled automatically from <strong>1 Jan 2027</strong> through <strong>Sunday 3 Jan 2027</strong> (shown <strong>once per visitor</strong>).
+        Scheduled automatically from <strong>1 Jan 2027</strong> through <strong>Sunday 10 Jan 2027</strong> (shown <strong>once per visitor</strong>).
       </p>
 
       <div className="mx-auto max-w-[640px]">

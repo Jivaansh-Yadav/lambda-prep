@@ -146,7 +146,7 @@ export function AdminAiSummaryCard({
           </p>
         ) : (
           <p className="text-sm text-muted-foreground">
-            Click <strong>Generate brief</strong> to get a concise summary of traffic trends, D1 quota headroom, open reports, and recommended next actions for {analytics.rangeLabel}.
+            Click <strong>Generate brief</strong> for concise bullet points covering key analytics, the core root problem, and quick next steps for {analytics.rangeLabel} — analytics only, no code files.
           </p>
         )}
       </div>

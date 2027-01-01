@@ -1,11 +1,11 @@
 -- ============================================================================
--- Lambda Prep D1 Write/Read Optimization Migration (Schema v6)
+-- Lambda Prep D1 Write/Read Optimization Migration (Schema v7)
 -- Safe & idempotent index/table upgrade for D1:
 --   npx wrangler d1 execute lambda-prep-db --remote --file=scripts/d1-optimize.sql
 --
--- For full v5 -> v6 upgrades (adds new user_id / admin reply columns safely
--- via PRAGMA check before applying schema.sql), prefer:
---   node scripts/d1-migrate-v6.mjs --remote
+-- For full v5/v6 -> v7 upgrades (adds new user_id / admin reply / streak
+-- columns safely via PRAGMA check before applying schema.sql), prefer:
+--   node scripts/d1-migrate-v7.mjs --remote
 --
 -- Based on live D1 insights analysis (d1_logs):
 --   - Drops v3 redundant secondary indexes that caused ~30K+ wasted
@@ -13,7 +13,7 @@
 --   - Ensures (class_slug, day) and (class_slug, subject, day) indexes exist
 --     on resource_daily_views (eliminates 1.98M rows/day trending read bomb).
 --   - Ensures outbound_clicks (destination, created_at DESC, entry) index order.
---   - Creates flicky_student_prompts table + indexes and bumps schema_version = 6.
+--   - Ensures flicky_student_prompts + student_streaks tables and bumps schema_version = 7.
 -- ============================================================================
 
 DROP INDEX IF EXISTS resource_ratings_file_id_idx;
@@ -55,11 +55,23 @@ CREATE INDEX IF NOT EXISTS flicky_student_prompts_created_idx
 CREATE INDEX IF NOT EXISTS flicky_student_prompts_user_created_idx
   ON flicky_student_prompts (user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS student_streaks (
+  user_id TEXT PRIMARY KEY,
+  current_streak INTEGER NOT NULL DEFAULT 0,
+  best_streak INTEGER NOT NULL DEFAULT 0,
+  active_days INTEGER NOT NULL DEFAULT 0,
+  last_active_day TEXT,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS student_streaks_rank_idx
+  ON student_streaks (current_streak DESC, best_streak DESC, active_days DESC);
+
 INSERT INTO schema_version (id, version, notes, applied_at)
 VALUES (
   1,
-  6,
-  'Schema v6: Added flicky_student_prompts table/indexes plus user_id and admin reply/note columns on submissions for Fliky user notifications',
+  7,
+  'Schema v7: Added student_streaks table/rank index alongside flicky_student_prompts and user inbox columns',
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 )
 ON CONFLICT (id) DO UPDATE SET

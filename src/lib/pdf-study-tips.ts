@@ -11,6 +11,7 @@ export type PdfStudyTip = {
   text: string;
   category:
     | "doxxmarks"
+    | "fliky"
     | "viewer"
     | "maths"
     | "physics"
@@ -698,6 +699,19 @@ export const PDF_STUDY_TIPS: readonly PdfStudyTip[] = [
   { category: "motivation", text: "Consistency is a superpower most people ignore until the final week. You already started." },
   { category: "motivation", text: "Marks measure a single morning, not your whole potential — so breathe deep and do your cleanest work." },
   { category: "motivation", text: "You've already survived every tricky test you worried about before. You'll handle this one too." },
+  // Fliky Talkie tips (12)
+  { category: "fliky", text: "Need extra practice? Ask Fliky Talkie to generate a downloadable Top 25 Questions PDF with solutions." },
+  { category: "fliky", text: "Confused by a tough diagram or numerical? Use the screenshot/selection tool to open it right inside Fliky Talkie." },
+  { category: "fliky", text: "Ask Fliky Talkie for a Mermaid flowchart to visualize processes like Photosynthesis, electrolysis, or History timelines." },
+  { category: "fliky", text: "Want quick definitions with SI units? Fliky Talkie can turn any chapter into a crisp board-exam cheat sheet." },
+  { category: "fliky", text: "Turn passive reading into active recall — ask Fliky Talkie for interactive flashcards or a 5-question MCQ quiz card." },
+  { category: "fliky", text: "Ask Fliky Talkie to take you straight to your personalized 2027 board exam timetable PDF poster." },
+  { category: "fliky", text: "Need official context? Fliky Talkie searches CISCE PDFs right inside the Lambda Prep library and cites them." },
+  { category: "fliky", text: "Ask Fliky Talkie to link you directly to the matching Doxxmarks chapter topic, notes, and quiz mode." },
+  { category: "fliky", text: "Tap Auto-Import inside Fliky Talkie to bring the current study PDF into chat (up to 50 pages, including scanned images)." },
+  { category: "fliky", text: "Ask Fliky Talkie for a balanced Chemistry equations sheet or Physics formula sprint PDF before your mock test." },
+  { category: "fliky", text: "Check the New tab in Fliky's floating side panel to see the latest files added across the last two Drive crawls." },
+  { category: "fliky", text: "Hit the shuffle button in Fliky Talkie to explore fresh prompt ideas for PDFs, flowcharts, quizzes, and site shortcuts." },
 ];
 
 /** Returns a random study tip, avoiding immediate repetition when `excludeText` is passed. */

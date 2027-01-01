@@ -42,6 +42,12 @@ import { exportAnnotatedImage } from "@/lib/image-export";
 import { isPdfSavedOffline, readOfflinePdfBytes } from "@/lib/offline-pdf-store";
 import type { PdfCacheSource } from "@/lib/pdf-range-transport";
 import {
+  isHardServerQuota1027,
+  isServerQuotaCurrentlyHit,
+  isServerQuotaFallbackStatus,
+  markRuntimeQuotaHit,
+} from "@/lib/quota-status";
+import {
   countInkStrokes,
   loadPdfSession,
   savePdfSession,
@@ -78,6 +84,7 @@ interface ImageReaderProps {
   onToggleFullscreen: () => void;
   onCacheSourceChange?: (source: PdfCacheSource, edgeColo?: string | null) => void;
   onInkDocChange?: (inkDoc: InkDocumentMap, totalStrokeCount: number) => void;
+  onQuotaFallback?: (reason?: string) => void;
   /** Optional ref assigned to the annotated-PNG exporter so external action buttons can invoke it. */
   exportAnnotatedRef?: MutableRefObject<(() => Promise<void>) | null> | undefined;
   labels: {
@@ -124,6 +131,7 @@ export function ImageReader({
   onToggleFullscreen,
   onCacheSourceChange,
   onInkDocChange,
+  onQuotaFallback,
   exportAnnotatedRef,
   labels,
 }: ImageReaderProps) {
@@ -330,11 +338,39 @@ export function ImageReader({
           return;
         }
 
+        if (isServerQuotaCurrentlyHit() && onQuotaFallback && reloadNonce === 0) {
+          onQuotaFallback(
+            "Server daily quota reached, so we're showing the Google Drive preview instead.",
+          );
+          return;
+        }
+
         const response = await fetch(inlineUrl, {
           credentials: "same-origin",
           signal: abort.signal,
         });
         if (!response.ok) {
+          const snippet =
+            response.status === 1027 ||
+            response.status === 429 ||
+            response.status === 503 ||
+            response.status >= 500
+              ? await response
+                  .text()
+                  .then((t) => t.slice(0, 1024))
+                  .catch(() => undefined)
+              : undefined;
+          if (isHardServerQuota1027(response.status, snippet)) {
+            markRuntimeQuotaHit("server");
+          }
+          if (isServerQuotaFallbackStatus(response.status, snippet) && onQuotaFallback) {
+            onQuotaFallback(
+              isHardServerQuota1027(response.status, snippet)
+                ? "Server daily quota reached, so we're showing the Google Drive preview instead."
+                : "The server is currently under heavy load, so we're showing the Google Drive preview instead.",
+            );
+            return;
+          }
           throw new Error(`HTTP ${response.status}`);
         }
         const buf = await response.arrayBuffer();

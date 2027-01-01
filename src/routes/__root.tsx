@@ -20,6 +20,7 @@ import { CardSpotlightLayer } from "@/components/lambda-prep/card-spotlight-laye
 import { SmartTooltipLayer } from "@/components/lambda-prep/smart-tooltip-layer";
 import { DynamicIsland } from "@/components/lambda-prep/dynamic-island";
 import { EasterEggQuotePopup } from "@/components/lambda-prep/easter-egg-quote";
+import { QuotaLimitMonitor } from "@/components/lambda-prep/quota-limit-popup";
 import { DoxxmarksLink } from "@/components/lambda-prep/doxxmarks-link";
 import { SITE_URL, OG_IMAGE } from "@/lib/lambda-prep";
 import appCss from "../styles.css?url";
@@ -542,6 +543,7 @@ function RootComponent() {
           {!pathname.startsWith("/admin") && pathname !== "/offline" && <DynamicIsland />}
           {pathname !== "/offline" && isOnline && <TimetableAnnouncementModal />}
           {pathname !== "/offline" && isOnline && <NewYear2027Popup />}
+          <QuotaLimitMonitor enabled={pathname !== "/offline" && isOnline} />
           {offlineToastVisible && (
             <div className="lp-offline-toast" role="status" aria-live="polite" data-testid="offline-toast">
               <span className="lp-offline-toast-icon" aria-hidden="true">

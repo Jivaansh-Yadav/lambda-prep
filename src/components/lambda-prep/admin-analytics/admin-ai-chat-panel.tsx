@@ -58,7 +58,7 @@ export function AdminAiChatPanel({
       title="Fliky (Admin)"
       subtitle={
         docCount > 0
-          ? `${docCount} docs · Hybrid Repomix (${selectedFiles.length > 0 ? `${selectedFiles.length} pinned` : 'Auto'}) · ${analytics.rangeLabel}`
+          ? `${docCount} docs · Repo tree · GitHub raw${selectedFiles.length > 0 ? ` (${selectedFiles.length} pinned)` : ''} · ${analytics.rangeLabel}`
           : `Docs + ${analytics.rangeLabel} snapshot`
       }
       placeholder="Ask Fliky about code, D1, or analytics"

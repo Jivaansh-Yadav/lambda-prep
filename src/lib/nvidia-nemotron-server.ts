@@ -12,18 +12,23 @@ import {
   searchWebSearxng,
   shouldOfferWebSearch,
 } from './ai-web-search-server';
+import {
+  fetchPublicGithubRawFile,
+  shouldOfferGithubFileTool,
+} from './fliky-public-wiki-server';
 import type { AiChatResponse, AiMessage, AiSourceItem, AiStatusEventPayload } from './ai-types';
 
 const NVIDIA_CHAT_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions';
-const TOOL_DECISION_TIMEOUT_MS = 10_000;
+const TOOL_DECISION_TIMEOUT_MS = 14_000;
 
 export const AI_DEFAULT_CONFIG = {
-  requestTimeoutMs: 45_000,
-  studentTimeoutMs: 30_000,
+  requestTimeoutMs: 90_000,
+  studentTimeoutMs: 90_000,
   maxHistoryMessages: 12,
   historyAttachmentTextCap: 2_400,
   studentMaxTokens: 2_800,
   adminMaxTokens: 4_096,
+  adminSummaryMaxTokens: 4_096,
   studentTextTemp: 0.35,
   studentVisionTemp: 0.2,
   adminChatTemp: 0.25,
@@ -64,6 +69,26 @@ const WEB_SEARCH_TOOL = {
         query: { type: 'string', description: 'Concise search query' },
       },
       required: ['query'],
+    },
+  },
+} as const;
+
+const GITHUB_FILE_TOOL = {
+  type: 'function',
+  function: {
+    name: 'fetch_github_file',
+    description:
+      'Fetch a public frontend UI component, hook, helper, or student wiki file from the public Lambda Prep repository on GitHub (never admin/server/database files).',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description:
+            'Repo-relative public path (e.g. src/components/lambda-prep/footer-doodles.tsx or wiki/Timetables-and-Fliky.md)',
+        },
+      },
+      required: ['path'],
     },
   },
 } as const;
@@ -212,6 +237,7 @@ function prepareNemotronRequest(params: {
       ok: false,
       response: {
         ok: false,
+        httpStatus: 503,
         errorCode: 'missing_key',
         errorMessage: `AI assistant is not configured yet. Add ${params.keyName} to your server secrets and restart.`,
       },
@@ -227,6 +253,7 @@ function prepareNemotronRequest(params: {
       ok: false,
       response: {
         ok: false,
+        httpStatus: 400,
         errorCode: 'invalid_input',
         errorMessage: 'Please enter a message or attach a file first.',
       },
@@ -338,6 +365,8 @@ export const streamNemotronChat = createServerOnlyFn(
     timeoutMs?: number;
     errorStyle?: AiErrorStyle;
     enableWebSearch?: boolean;
+    enableGithubTool?: boolean;
+    disableThinking?: boolean;
     onStatus?: (status: AiStatusEventPayload) => void;
     onSources?: (items: AiSourceItem[]) => void;
     onDelta?: (delta: string) => void;
@@ -360,8 +389,14 @@ export const streamNemotronChat = createServerOnlyFn(
           : REQUEST_TIMEOUT_MS;
 
     const controller = new AbortController();
+    let timedOut = false;
     const timeoutId =
-      effectiveTimeoutMs > 0 ? setTimeout(() => controller.abort(), effectiveTimeoutMs) : null;
+      effectiveTimeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, effectiveTimeoutMs)
+        : null;
     const onExternalAbort = () => controller.abort();
     if (params.signal) {
       if (params.signal.aborted) controller.abort();
@@ -369,12 +404,15 @@ export const streamNemotronChat = createServerOnlyFn(
     }
 
     try {
-      // Optional grounded web search tool-call step via priority-ordered SearXNG instances.
-      if (
-        params.enableWebSearch &&
-        !turnHasImages &&
-        shouldOfferWebSearch(lastUserText)
-      ) {
+      // Optional grounded web search + public UI GitHub file tool-call step.
+      const offerWebTool = Boolean(params.enableWebSearch && !turnHasImages && shouldOfferWebSearch(lastUserText));
+      const offerGithubTool = Boolean(params.enableGithubTool && !turnHasImages && shouldOfferGithubFileTool(lastUserText));
+      const activeTools = [
+        ...(offerGithubTool ? [GITHUB_FILE_TOOL] : []),
+        ...(offerWebTool ? [WEB_SEARCH_TOOL] : []),
+      ];
+
+      if (activeTools.length > 0) {
         try {
           const decisionCtrl = new AbortController();
           const decisionTimer = setTimeout(() => decisionCtrl.abort(), TOOL_DECISION_TIMEOUT_MS);
@@ -392,9 +430,9 @@ export const streamNemotronChat = createServerOnlyFn(
               body: JSON.stringify({
                 model,
                 messages: apiMessages,
-                tools: [WEB_SEARCH_TOOL],
+                tools: activeTools,
                 tool_choice: 'auto',
-                max_tokens: 180,
+                max_tokens: 220,
                 temperature: 0.1,
                 stream: false,
               }),
@@ -417,17 +455,54 @@ export const streamNemotronChat = createServerOnlyFn(
             };
             const msg = decisionData.choices?.[0]?.message;
             const calls = (msg?.tool_calls ?? []).filter(
-              (c) => c.function?.name === 'search_web',
+              (c) =>
+                (offerWebTool && c.function?.name === 'search_web') ||
+                (offerGithubTool && c.function?.name === 'fetch_github_file'),
             );
 
             if (calls.length > 0) {
               apiMessages.push({
                 role: 'assistant',
                 content: msg?.content ?? null,
-                tool_calls: calls.slice(0, 2),
+                tool_calls: calls.slice(0, 3),
               });
 
-              for (const call of calls.slice(0, 2)) {
+              for (const call of calls.slice(0, 3)) {
+                if (call.function.name === 'fetch_github_file') {
+                  let repoPath = '';
+                  try {
+                    const parsedArgs = JSON.parse(call.function.arguments) as { path?: string };
+                    if (typeof parsedArgs.path === 'string') repoPath = parsedArgs.path.trim();
+                  } catch {
+                    repoPath = '';
+                  }
+
+                  params.onStatus?.({
+                    step: 'reading_sources',
+                    message: repoPath ? `Checking UI guide (${repoPath})…` : 'Checking public site code…',
+                  });
+
+                  const fetched = await fetchPublicGithubRawFile(repoPath, controller.signal);
+                  if (fetched.ok) {
+                    const githubSource: AiSourceItem = {
+                      kind: 'repo',
+                      title: `Public UI: ${fetched.path}`,
+                      url: `https://github.com/Jivaansh-Yadav/lambda-prep/blob/main/${fetched.path}`,
+                    };
+                    collectedSources.push(githubSource);
+                    params.onSources?.([githubSource]);
+                  }
+
+                  apiMessages.push({
+                    role: 'tool',
+                    tool_call_id: call.id,
+                    content: fetched.ok
+                      ? fetched.content
+                      : JSON.stringify({ error: fetched.error ?? 'Unavailable' }),
+                  });
+                  continue;
+                }
+
                 let searchQuery = lastUserText.slice(0, 140);
                 try {
                   const parsedArgs = JSON.parse(call.function.arguments) as { query?: string };
@@ -473,31 +548,43 @@ export const streamNemotronChat = createServerOnlyFn(
             }
           }
         } catch {
-          // Graceful fallback: skip search step and stream directly.
+          // Graceful fallback: skip search/tool step and stream directly.
         }
       }
 
       params.onStatus?.({ step: 'writing', message: 'Writing answer…' });
 
-      const requestBody = JSON.stringify({
-        model,
-        messages: apiMessages,
-        temperature,
-        top_p: AI_DEFAULT_CONFIG.topP,
-        max_tokens: maxTokens,
-        stream: true,
-      });
+      const buildChatBody = (includeNoThink: boolean) =>
+        JSON.stringify({
+          model,
+          messages: apiMessages,
+          temperature,
+          top_p: AI_DEFAULT_CONFIG.topP,
+          max_tokens: maxTokens,
+          stream: true,
+          ...(includeNoThink ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+        });
 
-      const response = await fetch(NVIDIA_CHAT_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${apiKey}`,
-          accept: 'text/event-stream, application/json',
-        },
-        body: requestBody,
-        signal: controller.signal,
-      });
+      const doChatFetch = (includeNoThink: boolean) =>
+        fetch(NVIDIA_CHAT_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${apiKey}`,
+            accept: 'text/event-stream, application/json',
+          },
+          body: buildChatBody(includeNoThink),
+          signal: controller.signal,
+        });
+
+      let response = await doChatFetch(Boolean(params.disableThinking));
+
+      if (!response.ok && response.status === 400 && params.disableThinking) {
+        const retryCheck = await response.clone().text().catch(() => '');
+        if (/chat_template_kwargs|enable_thinking|extra|unknown|unrecognized/i.test(retryCheck)) {
+          response = await doChatFetch(false);
+        }
+      }
 
       if (!response.ok) {
         const status = response.status;
@@ -669,19 +756,20 @@ export const streamNemotronChat = createServerOnlyFn(
       if (!isAbort) {
         console.error('[nemotron] streamed request failed:', detail);
       }
+      const abortStatus = timedOut ? 504 : 499;
       return {
         ok: false,
-        httpStatus: isAbort ? (effectiveTimeoutMs > 0 ? 504 : 499) : 502,
+        httpStatus: isAbort ? abortStatus : 502,
         errorCode: 'upstream',
         errorMessage:
           errorStyle === 'exact'
             ? isAbort
-              ? effectiveTimeoutMs > 0
+              ? timedOut
                 ? `Upstream request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s calling ${model}.`
                 : `Request cancelled while calling ${model}.`
               : `Upstream fetch error (${model}): ${detail}`
             : isAbort
-              ? formatFlickyHttpError(504)
+              ? formatFlickyHttpError(abortStatus)
               : formatFlickyHttpError(502),
       };
     } finally {
@@ -706,5 +794,7 @@ export const callNemotronChat = createServerOnlyFn(
     temperature?: number;
     timeoutMs?: number;
     errorStyle?: AiErrorStyle;
+    enableGithubTool?: boolean;
+    disableThinking?: boolean;
   }): Promise<AiChatResponse> => streamNemotronChat(params),
 );

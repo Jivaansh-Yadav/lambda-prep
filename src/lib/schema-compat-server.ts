@@ -30,6 +30,18 @@ export async function ensureV6PromptAndInboxSchema(db: D1DatabaseLike): Promise<
 
   schemaCompatInFlight = (async () => {
     try {
+      const verRow = await db
+        .prepare(`SELECT version FROM schema_version WHERE id = 1`)
+        .first<{ version?: number }>();
+      if (Number(verRow?.version ?? 0) >= 7) {
+        schemaCompatReady = true;
+        return;
+      }
+    } catch {
+      // schema_version table might not exist yet on legacy v3/v4 databases; proceed with DDL.
+    }
+
+    try {
       await db
         .prepare(
           `CREATE TABLE IF NOT EXISTS flicky_student_prompts (
@@ -76,6 +88,25 @@ export async function ensureV6PromptAndInboxSchema(db: D1DatabaseLike): Promise<
         .run();
       await db
         .prepare(`CREATE INDEX IF NOT EXISTS resource_issues_user_id_idx ON resource_issues (user_id)`)
+        .run();
+
+      await db
+        .prepare(
+          `CREATE TABLE IF NOT EXISTS student_streaks (
+             user_id TEXT PRIMARY KEY,
+             current_streak INTEGER NOT NULL DEFAULT 0,
+             best_streak INTEGER NOT NULL DEFAULT 0,
+             active_days INTEGER NOT NULL DEFAULT 0,
+             last_active_day TEXT,
+             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           )`,
+        )
+        .run();
+      await db
+        .prepare(
+          `CREATE INDEX IF NOT EXISTS student_streaks_rank_idx
+           ON student_streaks (current_streak DESC, best_streak DESC, active_days DESC)`,
+        )
         .run();
 
       schemaCompatReady = true;

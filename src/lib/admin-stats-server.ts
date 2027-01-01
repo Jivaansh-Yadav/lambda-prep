@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getDb, hourBucketIso, todayIST, twoHourBucketIso } from "./db";
+import { chunkArray, getDb, hourBucketIso, todayIST, twoHourBucketIso } from "./db";
 import {
   ADMIN_DEFAULT_RANGE,
   analyticsDayBounds,
@@ -16,6 +16,10 @@ import {
   getActiveWorkflowRun,
   getLatestCommits,
   getWorkflowResourceCatalogue,
+  getLatestCrawlReport,
+  getCrawlScheduleInfo,
+  type CrawlReport,
+  type CrawlScheduleInfo,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
   type LatestCommit,
@@ -466,40 +470,42 @@ export const getAdminResourceStats = createServerFn({ method: "POST" })
       const locations = await resolveFileLocations([...allFileIds]);
       const unknownIds = [...allFileIds].filter((id) => !locations.get(id)?.classSlug);
       if (unknownIds.length > 0) {
-        const placeholders = unknownIds.map(() => "?").join(", ");
         const savedMeta = new Map<
           string,
           { file_name: string | null; class_slug: string | null; subject: string | null; source: string | null }
         >();
-        for (const table of ["resource_daily_time", "resource_daily_views"] as const) {
-          try {
-            const rows = await db
-              .prepare(
-                `SELECT file_id, MAX(file_name) AS file_name, MAX(class_slug) AS class_slug,
-                        MAX(subject) AS subject, MAX(source) AS source
-                 FROM ${table}
-                 WHERE file_id IN (${placeholders})
-                 GROUP BY file_id`
-              )
-              .bind(...unknownIds)
-              .all<{
-                file_id: string;
-                file_name: string | null;
-                class_slug: string | null;
-                subject: string | null;
-                source: string | null;
-              }>();
-            for (const row of rows.results) {
-              const prev = savedMeta.get(row.file_id);
-              savedMeta.set(row.file_id, {
-                file_name: row.file_name ?? prev?.file_name ?? null,
-                class_slug: row.class_slug ?? prev?.class_slug ?? null,
-                subject: row.subject ?? prev?.subject ?? null,
-                source: row.source ?? prev?.source ?? null,
-              });
+        for (const chunk of chunkArray(unknownIds)) {
+          const placeholders = chunk.map(() => "?").join(", ");
+          for (const table of ["resource_daily_time", "resource_daily_views"] as const) {
+            try {
+              const rows = await db
+                .prepare(
+                  `SELECT file_id, MAX(file_name) AS file_name, MAX(class_slug) AS class_slug,
+                          MAX(subject) AS subject, MAX(source) AS source
+                   FROM ${table}
+                   WHERE file_id IN (${placeholders})
+                   GROUP BY file_id`
+                )
+                .bind(...chunk)
+                .all<{
+                  file_id: string;
+                  file_name: string | null;
+                  class_slug: string | null;
+                  subject: string | null;
+                  source: string | null;
+                }>();
+              for (const row of rows.results) {
+                const prev = savedMeta.get(row.file_id);
+                savedMeta.set(row.file_id, {
+                  file_name: row.file_name ?? prev?.file_name ?? null,
+                  class_slug: row.class_slug ?? prev?.class_slug ?? null,
+                  subject: row.subject ?? prev?.subject ?? null,
+                  source: row.source ?? prev?.source ?? null,
+                });
+              }
+            } catch {
+              // Ignore missing optional metadata table gracefully.
             }
-          } catch {
-            // Ignore missing optional metadata table gracefully.
           }
         }
         const classBySlug = new Map<string, string>(classes.map((c) => [c.slug, `${c.board} Class ${c.grade}`]));
@@ -695,6 +701,8 @@ export type DatasetUpdateOverviewResult =
       workflowFile: string;
       ref: string;
       md5Coverage: CatalogMd5Coverage;
+      crawlReport: CrawlReport | null;
+      schedule: CrawlScheduleInfo | null;
     }
   | { ok: false; reason: string; md5Coverage: CatalogMd5Coverage };
 
@@ -710,7 +718,10 @@ export const getDatasetUpdateOverview = createServerFn({ method: "POST" })
     }
 
     try {
-      const history = await listWorkflowRuns(config, 6);
+      const [history, crawlReport] = await Promise.all([
+        listWorkflowRuns(config, 10),
+        getLatestCrawlReport(config).catch(() => null),
+      ]);
       const newest = history[0];
       if (!newest) {
         return {
@@ -722,13 +733,18 @@ export const getDatasetUpdateOverview = createServerFn({ method: "POST" })
           workflowFile: config.workflowFile,
           ref: config.ref,
           md5Coverage,
+          crawlReport,
+          schedule: null,
         };
       }
 
       const activeRow =
         history.find((run) => run.status === "queued" || run.status === "in_progress") ?? null;
 
-      const latest = await getWorkflowRunStatus(config, newest.runId);
+      const [latest, schedule] = await Promise.all([
+        getWorkflowRunStatus(config, newest.runId),
+        getCrawlScheduleInfo(config, history).catch(() => null),
+      ]);
       const active =
         activeRow && activeRow.runId !== newest.runId
           ? await getWorkflowRunStatus(config, activeRow.runId)
@@ -745,6 +761,8 @@ export const getDatasetUpdateOverview = createServerFn({ method: "POST" })
         workflowFile: config.workflowFile,
         ref: config.ref,
         md5Coverage,
+        crawlReport,
+        schedule,
       };
     } catch (error) {
       return {

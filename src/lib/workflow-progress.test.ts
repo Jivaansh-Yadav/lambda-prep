@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCrawlScheduleInfo,
   categorizeRun,
   categorizeStep,
+  formatBytes,
   formatDuration,
+  isActualCrawlJobName,
+  parseCrawlReport,
   runProgress,
   statusTone,
+  summarizeRunJobs,
   type WorkflowRunStatus,
   type WorkflowStep,
 } from "./workflow-progress";
@@ -183,3 +188,79 @@ describe("statusTone", () => {
     expect(statusTone("completed", "cancelled")).toBe("failed");
   });
 });
+
+describe("schedule, job summary, and crawl report helpers", () => {
+  it("categorizes [Schedule] steps before setup", () => {
+    expect(categorizeStep("[Schedule] Check 5-day window since last crawl run")).toMatchObject({
+      key: "schedule",
+      label: "Schedule gate",
+      displayName: "Check 5-day window since last crawl run",
+    });
+  });
+
+  it("summarizes multi-job runs cleanly", () => {
+    const status = run([
+      step(1, "Set up job", "completed", "success", 0, 1_000),
+      step(2, "[Crawl] Crawl Google Drive tree & scan MD5 checksums", "in_progress", null, 1_000, null),
+    ]);
+    const summary = summarizeRunJobs(status, 6_000);
+    expect(summary).toHaveLength(1);
+    expect(summary[0]?.completedSteps).toBe(0);
+    expect(summary[0]?.totalSteps).toBe(1);
+    expect(summary[0]?.activeStepName).toBe("Crawl Google Drive tree & scan MD5 checksums");
+    expect(isActualCrawlJobName("Drive Crawl & MD5 Scan")).toBe(true);
+    expect(isActualCrawlJobName("Schedule Gate")).toBe(false);
+  });
+
+  it("computes next 5-day due time from last actual crawl completion", () => {
+    const now = Date.parse("2027-01-03T00:00:00.000Z");
+    const lastCompleted = "2027-01-01T00:00:00.000Z";
+    const info = buildCrawlScheduleInfo(
+      { completedAt: lastCompleted, runNumber: 12, htmlUrl: "https://github.com/test/run/12", event: "schedule" },
+      now
+    );
+    expect(info.intervalDays).toBe(5);
+    expect(info.isDue).toBe(false);
+    expect(info.nextDueAt).toBe("2027-01-06T00:00:00.000Z");
+    expect(info.msRemaining).toBe(3 * 24 * 60 * 60 * 1000);
+  });
+
+  it("validates crawl report payloads and formats bytes", () => {
+    expect(parseCrawlReport(null)).toBeNull();
+    expect(parseCrawlReport({ filesTotal: 10 })).toBeNull();
+    expect(
+      parseCrawlReport({
+        schemaVersion: 1,
+        generatedAt: "2027-01-01T00:00:00.000Z",
+        durationMs: 12000,
+        throughputFilesPerSec: 12.5,
+        foldersVisited: 40,
+        filesDiscovered: 100,
+        filesTotal: 98,
+        duplicatesSkipped: 2,
+        totalBytes: 1048576,
+        apiCalls: { list: 40, get: 5, retries: 0, rateLimitHits: 0 },
+        shortcuts: { total: 3, folders: 1, files: 2, broken: 0 },
+        md5: {
+          totalFiles: 98,
+          binaryFiles: 98,
+          binaryWithMd5: 98,
+          binaryMissingMd5: 0,
+          workspaceFiles: 0,
+          missingSize: 0,
+          binaryCoveragePct: 100,
+          backfillAttempted: 2,
+          backfillRecovered: 2,
+          backfillFailed: 0,
+        },
+        byClass: {},
+        topMimeTypes: [],
+        warningsCount: 0,
+        warnings: [],
+      })?.filesTotal
+    ).toBe(98);
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(1024 * 1024 * 5)).toBe("5.00 MB");
+  });
+});
+

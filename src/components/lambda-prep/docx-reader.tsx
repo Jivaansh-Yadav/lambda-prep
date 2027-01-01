@@ -95,6 +95,7 @@ export function DocxReader({
   onToggleFullscreen,
   onCacheSourceChange,
   onInkDocChange,
+  onQuotaFallback,
   labels,
 }: DocumentReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -123,6 +124,7 @@ export function DocxReader({
     offlineBytes,
     reloadNonce,
     onCacheSourceChange,
+    onQuotaFallback,
   });
 
   // Rendering state
@@ -337,6 +339,13 @@ export function DocxReader({
         if (cancelled) return;
         // Strip any external scripts/event handlers defensively from rendered DOM.
         container.querySelectorAll("script, iframe, object, embed").forEach((el) => el.remove());
+        container.querySelectorAll("*").forEach((node) => {
+          for (const attr of Array.from(node.attributes)) {
+            if (/^on/i.test(attr.name) || /^\s*(?:javascript|vbscript|data):/i.test(attr.value)) {
+              node.removeAttribute(attr.name);
+            }
+          }
+        });
         container.querySelectorAll("a[href]").forEach((anchor) => {
           const href = anchor.getAttribute("href") ?? "";
           if (/^\s*(?:javascript|vbscript|data):/i.test(href)) {

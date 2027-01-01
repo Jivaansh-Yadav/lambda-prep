@@ -170,7 +170,7 @@ export function NewYear2027Card({
           className="ny27-doxxmarks-cta"
           onClick={() => {
             playPopSound("bright");
-            recordDoxxmarksClick("lp");
+            recordDoxxmarksClick("new-year-2027", { board: "ICSE" });
           }}
         >
           <MonitorPlay size={15} aria-hidden="true" />
@@ -209,7 +209,7 @@ export function NewYear2027Card({
 
 /**
  * Site-wide New Year 2027 popup.
- * Triggers once per user from 1 Jan 2027 through Sunday 3 Jan 2027, or when
+ * Triggers once per user from 1 Jan 2027 through Sunday 10 Jan 2027, or when
  * `?previewNewYear=1` is present in the URL for previewing beforehand.
  */
 export function NewYear2027Popup() {

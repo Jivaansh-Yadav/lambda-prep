@@ -57,6 +57,7 @@ export type WorkflowRunSummary = {
 };
 
 export type WorkflowCategoryKey =
+  | "schedule"
   | "setup"
   | "crawl"
   | "datasets"
@@ -74,15 +75,18 @@ type CategoryDef = {
  * "Set up job" / "Post …" / "Complete job" bookkeeping steps, which are
  * noise for the creator but still worth showing collapsed at the end. */
 export const WORKFLOW_CATEGORIES: CategoryDef[] = [
+  { key: "schedule", label: "Schedule gate", description: "Verifies 5 days have elapsed since the last crawl run" },
   { key: "setup", label: "Setup", description: "Checkout, Node/Python toolchains, Drive credentials" },
-  { key: "crawl", label: "Drive crawl", description: "Walks the Drive folder tree and lists every file" },
+  { key: "crawl", label: "Drive crawl", description: "Walks the Drive folder tree and scans MD5 checksums" },
   { key: "datasets", label: "Datasets", description: "Transform, split, sort and count the resource JSON" },
-  { key: "commit", label: "Commit", description: "Cleans up secrets and commits the regenerated data" },
+  { key: "commit", label: "Commit", description: "Validates JSON, cleans up secrets, and commits changes" },
   { key: "runner", label: "Runner", description: "GitHub's own job setup and teardown steps" },
   { key: "other", label: "Other", description: "Steps without a category tag" },
 ];
 
 const CATEGORY_ALIASES: Record<string, WorkflowCategoryKey> = {
+  schedule: "schedule",
+  gate: "schedule",
   setup: "setup",
   prepare: "setup",
   crawl: "crawl",
@@ -91,6 +95,7 @@ const CATEGORY_ALIASES: Record<string, WorkflowCategoryKey> = {
   datasets: "datasets",
   data: "datasets",
   commit: "commit",
+  verify: "commit",
   publish: "commit",
 };
 
@@ -330,3 +335,199 @@ export function statusTone(
   if (!conclusion) return "neutral";
   return "failed";
 }
+
+export const CRAWL_INTERVAL_DAYS = 5;
+export const CRAWL_INTERVAL_MS = CRAWL_INTERVAL_DAYS * 24 * 60 * 60 * 1000;
+
+const ACTUAL_CRAWL_JOB_NAMES = new Set([
+  "drive crawl & md5 scan",
+  "crawl",
+  "update-resources",
+]);
+
+export function isActualCrawlJobName(name: string | null | undefined): boolean {
+  if (!name) return false;
+  return ACTUAL_CRAWL_JOB_NAMES.has(name.trim().toLowerCase());
+}
+
+export type JobSummary = {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string | null;
+  durationMs: number | null;
+  completedSteps: number;
+  totalSteps: number;
+  failedSteps: number;
+  activeStepName: string | null;
+};
+
+/** Produces compact per-job cards for multi-job workflow runs. */
+export function summarizeRunJobs(run: WorkflowRunStatus, now: number = Date.now()): JobSummary[] {
+  return run.jobs.map((job) => {
+    const start = time(job.startedAt);
+    const end = job.status === "completed" ? time(job.completedAt) : start !== null ? now : null;
+    const durationMs = start !== null && end !== null ? Math.max(0, end - start) : null;
+    const realSteps = job.steps.filter((s) => !RUNNER_STEP.test(s.name.trim()));
+    const stepsToCount = realSteps.length > 0 ? realSteps : job.steps;
+    const completedSteps = stepsToCount.filter((s) => s.status === "completed").length;
+    const failedSteps = stepsToCount.filter(
+      (s) => s.status === "completed" && s.conclusion && !["success", "skipped", "neutral"].includes(s.conclusion)
+    ).length;
+    const active = stepsToCount.find((s) => s.status === "in_progress") ?? null;
+    return {
+      id: job.id,
+      name: job.name,
+      status: job.status,
+      conclusion: job.conclusion,
+      htmlUrl: job.htmlUrl,
+      durationMs,
+      completedSteps,
+      totalSteps: stepsToCount.length,
+      failedSteps,
+      activeStepName: active ? categorizeStep(active.name).displayName : null,
+    };
+  });
+}
+
+export type CrawlScheduleInfo = {
+  intervalDays: number;
+  lastCrawlAt: string | null;
+  lastCrawlRunNumber: number | null;
+  lastCrawlRunUrl: string | null;
+  lastCrawlEvent: string | null;
+  nextDueAt: string | null;
+  elapsedMs: number | null;
+  msRemaining: number | null;
+  isDue: boolean;
+};
+
+/** Computes the next 5-day due date anchored to the last actual crawl job completion. */
+export function buildCrawlScheduleInfo(
+  last: {
+    completedAt: string;
+    runNumber: number | null;
+    htmlUrl: string | null;
+    event: string | null;
+  } | null,
+  now: number = Date.now()
+): CrawlScheduleInfo {
+  if (!last) {
+    return {
+      intervalDays: CRAWL_INTERVAL_DAYS,
+      lastCrawlAt: null,
+      lastCrawlRunNumber: null,
+      lastCrawlRunUrl: null,
+      lastCrawlEvent: null,
+      nextDueAt: null,
+      elapsedMs: null,
+      msRemaining: null,
+      isDue: true,
+    };
+  }
+  const lastMs = time(last.completedAt);
+  if (lastMs === null) {
+    return {
+      intervalDays: CRAWL_INTERVAL_DAYS,
+      lastCrawlAt: null,
+      lastCrawlRunNumber: last.runNumber,
+      lastCrawlRunUrl: last.htmlUrl,
+      lastCrawlEvent: last.event,
+      nextDueAt: null,
+      elapsedMs: null,
+      msRemaining: null,
+      isDue: true,
+    };
+  }
+  const elapsedMs = Math.max(0, now - lastMs);
+  const nextDueMs = lastMs + CRAWL_INTERVAL_MS;
+  const msRemaining = Math.max(0, nextDueMs - now);
+  return {
+    intervalDays: CRAWL_INTERVAL_DAYS,
+    lastCrawlAt: new Date(lastMs).toISOString(),
+    lastCrawlRunNumber: last.runNumber,
+    lastCrawlRunUrl: last.htmlUrl,
+    lastCrawlEvent: last.event,
+    nextDueAt: new Date(nextDueMs).toISOString(),
+    elapsedMs,
+    msRemaining,
+    isDue: elapsedMs >= CRAWL_INTERVAL_MS - 60 * 60 * 1000,
+  };
+}
+
+export type CrawlClassSourceStats = {
+  folders: number;
+  files: number;
+  bytes: number;
+  binaryFiles: number;
+  binaryWithMd5: number;
+  binaryCoveragePct: number;
+};
+
+export type CrawlReport = {
+  schemaVersion: number;
+  generatedAt: string;
+  rootFolderId?: string;
+  durationMs: number;
+  throughputFilesPerSec: number;
+  foldersVisited: number;
+  filesDiscovered: number;
+  filesTotal: number;
+  duplicatesSkipped: number;
+  totalBytes: number;
+  apiCalls: {
+    list: number;
+    get: number;
+    retries: number;
+    rateLimitHits: number;
+  };
+  shortcuts: {
+    total: number;
+    folders: number;
+    files: number;
+    broken: number;
+  };
+  md5: {
+    totalFiles: number;
+    binaryFiles: number;
+    binaryWithMd5: number;
+    binaryMissingMd5: number;
+    workspaceFiles: number;
+    missingSize: number;
+    binaryCoveragePct: number;
+    backfillAttempted: number;
+    backfillRecovered: number;
+    backfillFailed: number;
+  };
+  byClass: Record<string, { cisce: CrawlClassSourceStats | null; community: CrawlClassSourceStats | null }>;
+  topMimeTypes: Array<{ mimeType: string; count: number }>;
+  warningsCount: number;
+  warnings: string[];
+};
+
+export function parseCrawlReport(raw: unknown): CrawlReport | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r["filesTotal"] !== "number" || typeof r["foldersVisited"] !== "number") {
+    return null;
+  }
+  const md5 = r["md5"] as Record<string, unknown> | undefined;
+  if (!md5 || typeof md5["binaryFiles"] !== "number" || typeof md5["binaryWithMd5"] !== "number") {
+    return null;
+  }
+  return r as unknown as CrawlReport;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value.toFixed(value >= 100 || idx === 0 ? 0 : 2)} ${units[idx]}`;
+}
+

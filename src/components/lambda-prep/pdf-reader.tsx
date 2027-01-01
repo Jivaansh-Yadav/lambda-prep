@@ -73,11 +73,13 @@ import {
   RATE_LIMIT_RETRY_DELAY_MS,
   buildPdfDataRangeTransport,
   classifyPageNavigation,
+  isHardQuota1027Error,
   isRateLimitedPdfError,
   openChunkedPdfSession,
   type ChunkedPdfSession,
   type PdfCacheSource,
 } from "@/lib/pdf-range-transport";
+import { isServerQuotaCurrentlyHit, markRuntimeQuotaHit } from "@/lib/quota-status";
 import { pickRandomStudyTip, type PdfStudyTip } from "@/lib/pdf-study-tips";
 import { logDevEvent } from "@/lib/dev-console";
 import { recordAnnotationsSaved, recordPdfStudySeconds } from "@/lib/study-companion";
@@ -202,6 +204,7 @@ export function PdfReader({
   const [scrollProgress, setScrollProgress] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const manualRetryRequestedRef = useRef(false);
   const [containerWidth, setContainerWidth] = useState(720);
   const [containerHeight, setContainerHeight] = useState(640);
   const [viewportWidth, setViewportWidth] = useState(
@@ -665,6 +668,22 @@ export function PdfReader({
         }
 
         if (!doc) {
+          const skipPreemptiveFallback = manualRetryRequestedRef.current;
+          manualRetryRequestedRef.current = false;
+          if (!skipPreemptiveFallback && isServerQuotaCurrentlyHit()) {
+            logDevEvent("pdf", "Server daily quota reached — Drive preview fallback engaged", {
+              level: "warn",
+              detail: title,
+            });
+            setIsEdgeCached(false);
+            onCacheSourceChange?.(null, null);
+            setLoadError(
+              "Server daily quota reached, so we're showing the Google Drive preview instead.",
+            );
+            setStatus("fallback");
+            return;
+          }
+
           const sleepWithAbort = (ms: number) =>
             new Promise<void>((resolve) => {
               if (cancelled || abortController.signal.aborted) {
@@ -760,6 +779,18 @@ export function PdfReader({
                   if (cancelled) return;
                   if (!docReady) {
                     rejectChunkLoad?.(err);
+                  } else if (isHardQuota1027Error(err) || isRateLimitedPdfError(err)) {
+                    if (isHardQuota1027Error(err)) {
+                      markRuntimeQuotaHit("server");
+                    }
+                    setIsEdgeCached(false);
+                    onCacheSourceChange?.(null, null);
+                    setLoadError(
+                      isHardQuota1027Error(err)
+                        ? "Server daily quota reached, so we're showing the Google Drive preview instead."
+                        : "The server is currently under heavy load, so we're showing the Google Drive preview instead.",
+                    );
+                    setStatus("fallback");
                   } else {
                     console.warn("Background PDF byte-range fetch failed:", err);
                   }
@@ -818,6 +849,22 @@ export function PdfReader({
                 await taskToDestroy.destroy().catch(() => {});
               }
               if (cancelled) return;
+
+              if (isHardQuota1027Error(attemptErr)) {
+                markRuntimeQuotaHit("server");
+                logDevEvent(
+                  "pdf",
+                  "HTTP 1027 Worker quota reached — Drive preview fallback engaged",
+                  { level: "warn", detail: title },
+                );
+                setIsEdgeCached(false);
+                onCacheSourceChange?.(null, null);
+                setLoadError(
+                  "Server daily quota reached, so we're showing the Google Drive preview instead.",
+                );
+                setStatus("fallback");
+                return;
+              }
 
               if (!isRateLimitedPdfError(attemptErr)) {
                 throw attemptErr;
@@ -904,16 +951,28 @@ export function PdfReader({
       } catch (err) {
         if (cancelled) return;
         console.warn("PDF.js failed to load document:", err);
-        const status =
+        if (isHardQuota1027Error(err) || isRateLimitedPdfError(err)) {
+          if (isHardQuota1027Error(err)) {
+            markRuntimeQuotaHit("server");
+          }
+          setIsEdgeCached(false);
+          onCacheSourceChange?.(null, null);
+          setLoadError(
+            isHardQuota1027Error(err)
+              ? "Server daily quota reached, so we're showing the Google Drive preview instead."
+              : "The server is currently under heavy load, so we're showing the Google Drive preview instead.",
+          );
+          setStatus("fallback");
+          return;
+        }
+        const errStatus =
           err instanceof PdfRangeHttpError
             ? err.status
             : err && typeof err === "object" && "status" in err
               ? Number((err as { status: unknown }).status)
               : null;
         const message = err instanceof Error ? err.message : "";
-        if (status === 503 || status === 429 || message.includes("429") || message.includes("503")) {
-          setLoadError("This PDF is temporarily busy on Google Drive. Please wait a moment and retry.");
-        } else if (status === 404 || message.includes("404")) {
+        if (errStatus === 404 || message.includes("404")) {
           setLoadError("This PDF could not be found in Drive.");
         } else {
           setLoadError("Unable to load this PDF right now. Please retry or download the file.");
@@ -2204,7 +2263,10 @@ export function PdfReader({
             downloadSrc={downloadSrc}
             downloadLabel={labels.download}
             inverted={inverted}
-            onRetry={() => setRetryCount((n) => n + 1)}
+            onRetry={() => {
+              manualRetryRequestedRef.current = true;
+              setRetryCount((n) => n + 1);
+            }}
           />
         )}
 
@@ -2212,7 +2274,10 @@ export function PdfReader({
           <PdfErrorView
             loadError={loadError}
             downloadSrc={downloadSrc}
-            onRetry={() => setRetryCount((n) => n + 1)}
+            onRetry={() => {
+              manualRetryRequestedRef.current = true;
+              setRetryCount((n) => n + 1);
+            }}
           />
         )}
       </div>

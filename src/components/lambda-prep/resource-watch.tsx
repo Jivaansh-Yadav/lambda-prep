@@ -8,6 +8,7 @@ import { resolveReaderKind } from '@/lib/document-reader';
 import { getFileKind, getGroupLabel, type ResourceItem } from '@/lib/resources-data';
 import { VirtualFileGrid } from '@/components/lambda-prep/virtual-file-grid';
 import { PdfReader } from '@/components/lambda-prep/pdf-reader';
+import { PdfFallbackView } from '@/components/lambda-prep/pdf-reader-overlays';
 import { ImageReader } from '@/components/lambda-prep/image-reader';
 
 const DocxReader = lazy(() =>
@@ -472,6 +473,8 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
   const [inkDoc, setInkDoc] = useState<InkDocumentMap>({});
   const [totalStrokeCount, setTotalStrokeCount] = useState(0);
   const [tourReplay, setTourReplay] = useState(0);
+  const [fallbackState, setFallbackState] = useState<{ fileId: string; reason: string | null } | null>(null);
+  const [manualRetryNonce, setManualRetryNonce] = useState(0);
   const imageExportRef = useRef<(() => Promise<void>) | null>(null);
   const readerKind = resolveReaderKind(active.name, active.mimeType);
   const isImage = readerKind === 'image';
@@ -498,6 +501,7 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
     setEdgeColo(null);
     setInkDoc({});
     setTotalStrokeCount(0);
+    setFallbackState(null);
   }, [active.id]);
 
   // Build relative link for local study-storage lists so links remain valid across origins.
@@ -678,8 +682,32 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
                 if (colo !== undefined) setEdgeColo(colo);
               },
               onInkDocChange: handleInkDocChange,
+              onQuotaFallback: (reason?: string) => {
+                setCacheSource(null);
+                setEdgeColo(null);
+                setFallbackState({
+                  fileId: active.id,
+                  reason: reason ?? "Server daily quota reached, so we're showing the Google Drive preview instead.",
+                });
+              },
               labels: commonLabels,
             };
+            if (fallbackState && fallbackState.fileId === active.id) {
+              return (
+                <PdfFallbackView
+                  fileId={active.id}
+                  title={active.name}
+                  loadError={fallbackState.reason}
+                  downloadSrc={downloadUrl}
+                  downloadLabel={commonLabels.download}
+                  inverted={inverted}
+                  onRetry={() => {
+                    setFallbackState(null);
+                    setManualRetryNonce((n) => n + 1);
+                  }}
+                />
+              );
+            }
             const lazyFallback = (
               <div className="pdf-reader-shell lp-doc-reader-shell">
                 <div className="pdf-frame-loading" role="status">
@@ -690,33 +718,39 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
             );
 
             if (readerKind === 'image') {
-              return <ImageReader {...commonDocProps} exportAnnotatedRef={imageExportRef} />;
+              return (
+                <ImageReader
+                  key={`${active.id}-${manualRetryNonce}`}
+                  {...commonDocProps}
+                  exportAnnotatedRef={imageExportRef}
+                />
+              );
             }
             if (readerKind === 'docx') {
               return (
                 <Suspense fallback={lazyFallback}>
-                  <DocxReader {...commonDocProps} />
+                  <DocxReader key={`${active.id}-${manualRetryNonce}`} {...commonDocProps} />
                 </Suspense>
               );
             }
             if (readerKind === 'pptx') {
               return (
                 <Suspense fallback={lazyFallback}>
-                  <PptxReader {...commonDocProps} />
+                  <PptxReader key={`${active.id}-${manualRetryNonce}`} {...commonDocProps} />
                 </Suspense>
               );
             }
             if (readerKind === 'spreadsheet') {
               return (
                 <Suspense fallback={lazyFallback}>
-                  <SpreadsheetReader {...commonDocProps} />
+                  <SpreadsheetReader key={`${active.id}-${manualRetryNonce}`} {...commonDocProps} />
                 </Suspense>
               );
             }
             if (readerKind === 'text') {
               return (
                 <Suspense fallback={lazyFallback}>
-                  <TextReader {...commonDocProps} />
+                  <TextReader key={`${active.id}-${manualRetryNonce}`} {...commonDocProps} />
                 </Suspense>
               );
             }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowLeft,
@@ -49,15 +50,23 @@ import { formatDayLabel } from '@/lib/time-labels';
 import type { DriveFileEntry } from '@/lib/drive-integration-server';
 import { getFileKind } from '@/lib/resources-data';
 import { DatasetWorkflowPanel, type WorkflowTabSummary } from './admin-dataset-workflow';
+import { AdminResourceSearchPanel } from './admin-resource-search';
 import { FILE_KIND_ICON, formatBytes } from './admin-table-sort';
+import type { AdminResourceStatsResult } from '@/lib/admin-stats-server';
 
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 function isDriveFolder(entry: DriveFileEntry): boolean {
   return entry.mimeType === DRIVE_FOLDER_MIME;
 }
 
-export function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'drive' | 'workflow' | 'sync' }) {
-  const [manageTab, setManageTab] = useState<'drive' | 'workflow' | 'sync'>(initialTab);
+export function ManageResourcesCard({
+  initialTab = 'drive',
+  resourceStats,
+}: {
+  initialTab?: 'drive' | 'workflow' | 'sync' | 'search';
+  resourceStats?: AdminResourceStatsResult | null | undefined;
+}) {
+  const [manageTab, setManageTab] = useState<'drive' | 'workflow' | 'sync' | 'search'>(initialTab);
   const [syncStatus, setSyncStatus] = useState<{ running: boolean; paused: boolean }>({
     running: false,
     paused: false,
@@ -506,6 +515,24 @@ export function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'dr
             </span>
           )}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={manageTab === 'search'}
+          onClick={() => setManageTab('search')}
+          className={`inline-flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition-all sm:text-[15px] ${
+            manageTab === 'search'
+              ? 'border-sky-500/40 bg-sky-500/12 text-sky-700 shadow-xs dark:border-sky-400/40 dark:bg-sky-400/15 dark:text-sky-300'
+              : 'border-border/60 bg-muted/35 text-muted-foreground hover:border-sky-500/25 hover:bg-muted/60 hover:text-foreground'
+          }`}
+        >
+          <Search size={17} />
+          Search resources
+        </button>
+      </div>
+
+      <div className={manageTab === 'search' ? 'block' : 'hidden'} role="tabpanel" aria-label="Search resources">
+        <AdminResourceSearchPanel active={manageTab === 'search'} resourceStats={resourceStats} />
       </div>
 
       <div className={manageTab === 'workflow' ? 'block' : 'hidden'} role="tabpanel" aria-label="GitHub Actions workflow">
@@ -1096,104 +1123,110 @@ export function ManageResourcesCard({ initialTab = 'drive' }: { initialTab?: 'dr
         )}
       </div>
 
-      {folderModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
-          onClick={() => !folderCreating && setFolderModalOpen(false)}
-          role="presentation"
-        >
+      {folderModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-label="New folder"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
+            onClick={() => !folderCreating && setFolderModalOpen(false)}
+            role="presentation"
           >
-            <div className="border-b border-border bg-muted/50 px-6 py-5">
-              <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
-                <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.emerald.iconBg}`}>
-                  <FolderPlus size={18} />
-                </span>
-                New folder
-              </h3>
-              <p className="mt-1 break-words text-xs text-muted-foreground">
-                Created inside <span className="font-semibold text-foreground">{currentFolderName}</span>
-              </p>
-            </div>
-            <div className="p-6">
-              <Input
-                autoFocus
-                value={folderName}
-                onChange={(e) => setFolderName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void confirmNewFolder();
-                  if (e.key === 'Escape' && !folderCreating) setFolderModalOpen(false);
-                }}
-                placeholder="Folder name"
-                className="h-11 rounded-2xl text-sm"
-                aria-label="Folder name"
-              />
-              {folderError && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{folderError}</p>}
-              <div className="mt-5 flex justify-end gap-2.5">
-                <Button
-                  variant="outline"
-                  className="rounded-2xl"
-                  onClick={() => setFolderModalOpen(false)}
-                  disabled={folderCreating}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  className="rounded-2xl bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
-                  onClick={() => void confirmNewFolder()}
-                  disabled={folderCreating}
-                >
-                  {folderCreating ? 'Creating…' : 'Create folder'}
-                </Button>
+            <div
+              className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label="New folder"
+            >
+              <div className="border-b border-border bg-muted/50 px-6 py-5">
+                <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.emerald.iconBg}`}>
+                    <FolderPlus size={18} />
+                  </span>
+                  New folder
+                </h3>
+                <p className="mt-1 break-words text-xs text-muted-foreground">
+                  Created inside <span className="font-semibold text-foreground">{currentFolderName}</span>
+                </p>
+              </div>
+              <div className="p-6">
+                <Input
+                  autoFocus
+                  value={folderName}
+                  onChange={(e) => setFolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void confirmNewFolder();
+                    if (e.key === 'Escape' && !folderCreating) setFolderModalOpen(false);
+                  }}
+                  placeholder="Folder name"
+                  className="h-11 rounded-2xl text-sm"
+                  aria-label="Folder name"
+                />
+                {folderError && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{folderError}</p>}
+                <div className="mt-5 flex justify-end gap-2.5">
+                  <Button
+                    variant="outline"
+                    className="rounded-2xl"
+                    onClick={() => setFolderModalOpen(false)}
+                    disabled={folderCreating}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    className="rounded-2xl bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+                    onClick={() => void confirmNewFolder()}
+                    disabled={folderCreating}
+                  >
+                    {folderCreating ? 'Creating…' : 'Create folder'}
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
-          onClick={() => !deleting && setDeleteTarget(null)}
-          role="presentation"
-        >
+      {deleteTarget &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Confirm delete"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
+            onClick={() => !deleting && setDeleteTarget(null)}
+            role="presentation"
           >
-            <div className="border-b border-border bg-muted/50 px-6 py-5">
-              <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
-                <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
-                  <Trash2 size={18} />
-                </span>
-                Delete this file?
-              </h3>
-            </div>
-            <div className="p-6">
-              <p className="break-words text-sm leading-relaxed text-muted-foreground">
-                <span className="font-semibold text-foreground">{deleteTarget.name}</span> will be moved to the Drive trash. It stays recoverable there for 30 days.
-              </p>
-              {deleteError && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{deleteError}</p>}
-              <div className="mt-5 flex justify-end gap-2.5">
-                <Button variant="outline" className="rounded-2xl" onClick={() => setDeleteTarget(null)} disabled={deleting}>
-                  Cancel
-                </Button>
-                <Button variant="destructive" className="rounded-2xl" onClick={() => void confirmDelete()} disabled={deleting}>
-                  {deleting ? 'Deleting…' : 'Delete'}
-                </Button>
+            <div
+              className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Confirm delete"
+            >
+              <div className="border-b border-border bg-muted/50 px-6 py-5">
+                <h3 className="flex items-center gap-2.5 text-lg font-semibold text-foreground">
+                  <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.rose.iconBg}`}>
+                    <Trash2 size={18} />
+                  </span>
+                  Delete this file?
+                </h3>
+              </div>
+              <div className="p-6">
+                <p className="break-words text-sm leading-relaxed text-muted-foreground">
+                  <span className="font-semibold text-foreground">{deleteTarget.name}</span> will be moved to the Drive trash. It stays recoverable there for 30 days.
+                </p>
+                {deleteError && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{deleteError}</p>}
+                <div className="mt-5 flex justify-end gap-2.5">
+                  <Button variant="outline" className="rounded-2xl" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+                    Cancel
+                  </Button>
+                  <Button variant="destructive" className="rounded-2xl" onClick={() => void confirmDelete()} disabled={deleting}>
+                    {deleting ? 'Deleting…' : 'Delete'}
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </AdminPanel>
   );
 }

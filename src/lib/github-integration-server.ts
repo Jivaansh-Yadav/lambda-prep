@@ -101,12 +101,23 @@ export async function dispatchWorkflow(config: GithubIntegrationConfig): Promise
 // The run/job/step shapes are shared with the client-side progress
 // helpers, so the admin panel and this server module can't drift apart.
 export type {
+  CrawlReport,
+  CrawlScheduleInfo,
   WorkflowJob,
   WorkflowRunStatus,
   WorkflowRunSummary,
   WorkflowStep,
 } from "./workflow-progress";
-import type { WorkflowJob, WorkflowRunStatus, WorkflowRunSummary } from "./workflow-progress";
+import {
+  buildCrawlScheduleInfo,
+  isActualCrawlJobName,
+  parseCrawlReport,
+  type CrawlReport,
+  type CrawlScheduleInfo,
+  type WorkflowJob,
+  type WorkflowRunStatus,
+  type WorkflowRunSummary,
+} from "./workflow-progress";
 
 
 type RawStep = {
@@ -448,3 +459,65 @@ export async function getWorkflowResourceCatalogue(
   return buildCatalogueRunRows(runs, commits, snapshotsBySha);
 }
 
+const CRAWL_REPORT_REPO_PATH = "src/data/crawl-report.json";
+
+/**
+ * Fetches the latest verbose crawl telemetry snapshot (`src/data/crawl-report.json`)
+ * committed by the dataset pipeline, or null when no crawl report has been
+ * committed yet.
+ */
+export async function getLatestCrawlReport(
+  config: GithubIntegrationConfig
+): Promise<CrawlReport | null> {
+  const url =
+    `${GITHUB_API}/repos/${config.owner}/${config.repo}/contents/${CRAWL_REPORT_REPO_PATH}` +
+    `?ref=${encodeURIComponent(config.ref)}`;
+  const res = await githubGet(url, config.pat);
+  if (!res.ok) return null;
+  const payload = (await res.json().catch(() => null)) as
+    | { content?: string; encoding?: string }
+    | null;
+  if (!payload || typeof payload.content !== "string" || payload.encoding !== "base64") {
+    return null;
+  }
+  try {
+    return parseCrawlReport(JSON.parse(decodeBase64Utf8(payload.content)) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Walks recent completed runs (newest first) to locate the newest run where
+ * the actual crawl job succeeded — ignoring daily `check-schedule` gate runs
+ * that skipped downstream jobs — and calculates the next 5-day due time.
+ */
+export async function getCrawlScheduleInfo(
+  config: GithubIntegrationConfig,
+  recentRuns?: WorkflowRunSummary[]
+): Promise<CrawlScheduleInfo> {
+  const runs = recentRuns ?? (await listWorkflowRuns(config, 15));
+  const completed = runs.filter((run) => run.status === "completed");
+
+  // Cap per-run job lookups so loading /admin stays snappy.
+  for (const run of completed.slice(0, 12)) {
+    const jobsUrl = `${GITHUB_API}/repos/${config.owner}/${config.repo}/actions/runs/${run.runId}/jobs?per_page=50`;
+    const jobsRes = await githubGet(jobsUrl, config.pat).catch(() => null);
+    if (!jobsRes?.ok) continue;
+    const jobsJson = (await jobsRes.json().catch(() => null)) as { jobs?: RawJob[] } | null;
+    const jobs = jobsJson?.jobs ?? [];
+    const crawlJob = jobs.find(
+      (job) => isActualCrawlJobName(job.name) && job.conclusion === "success"
+    );
+    if (crawlJob) {
+      return buildCrawlScheduleInfo({
+        completedAt: crawlJob.completed_at ?? run.createdAt,
+        runNumber: run.runNumber || null,
+        htmlUrl: run.htmlUrl || null,
+        event: run.event || null,
+      });
+    }
+  }
+
+  return buildCrawlScheduleInfo(null);
+}

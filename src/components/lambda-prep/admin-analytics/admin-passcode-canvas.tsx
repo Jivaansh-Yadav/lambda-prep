@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Minus, Move, Plus, RotateCcw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { logDevEvent } from '@/lib/dev-console';
 
 const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 1.85;
-const ZOOM_STEP = 0.12;
 
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
@@ -17,15 +15,17 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 interface AdminPasscodeCanvasProps {
   children: ReactNode;
+  focusTargetRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
 }
 
 /**
- * Tactile dotted-grid canvas for the Admin unlock card:
+ * Full-body dotted-grid canvas for the Admin unlock card:
  * - Drag the card freely across the canvas (pointer capture; skips inputs/buttons)
  * - Resize via Ctrl/Cmd+Scroll, trackpad pinch, or two-finger touch pinch (0.55x–1.85x)
- * - Reset anytime via the corner HUD strip
+ * - Double-click empty canvas to reset position & zoom
+ * - Keeps the passcode input focused even after clicking outside its card
  */
-export function AdminPasscodeCanvas({ children }: AdminPasscodeCanvasProps) {
+export function AdminPasscodeCanvas({ children, focusTargetRef }: AdminPasscodeCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -45,15 +45,43 @@ export function AdminPasscodeCanvas({ children }: AdminPasscodeCanvasProps) {
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
+  const refocusTarget = useCallback(() => {
+    const input = focusTargetRef?.current;
+    if (!input) return;
+    if (document.activeElement === input) return;
+    input.focus({ preventScroll: true });
+  }, [focusTargetRef]);
+
   const resetView = useCallback(() => {
     setOffset({ x: 0, y: 0 });
     setZoom(1);
     logDevEvent('ui', 'Admin canvas reset', { level: 'info', detail: '0, 0 · 100%' });
   }, []);
 
-  const nudgeZoom = useCallback((delta: number) => {
-    setZoom((prev) => clampZoom(prev + delta));
-  }, []);
+  // Keep passcode input focused on mount and whenever blur lands on body or inside the canvas.
+  useEffect(() => {
+    const input = focusTargetRef?.current;
+    if (!input) return;
+
+    refocusTarget();
+
+    const onBlur = () => {
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement;
+        const stage = stageRef.current;
+        const landedOnEmpty = !active || active === document.body || active === document.documentElement;
+        const landedInsideCanvas = Boolean(stage && active && stage.contains(active));
+        if (landedOnEmpty || landedInsideCanvas) {
+          input.focus({ preventScroll: true });
+        }
+      });
+    };
+
+    input.addEventListener('blur', onBlur);
+    return () => {
+      input.removeEventListener('blur', onBlur);
+    };
+  }, [focusTargetRef, refocusTarget]);
 
   // Ctrl/Cmd + Scroll (and trackpad pinch, which browsers report as wheel + ctrlKey)
   useEffect(() => {
@@ -83,6 +111,10 @@ export function AdminPasscodeCanvas({ children }: AdminPasscodeCanvasProps) {
     }
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (isInteractiveTarget(e.target)) return;
+
+    // Prevent clicking outside the card from stealing focus away from the passcode field.
+    e.preventDefault();
+    refocusTarget();
 
     dragRef.current = {
       pointerId: e.pointerId,
@@ -137,10 +169,16 @@ export function AdminPasscodeCanvas({ children }: AdminPasscodeCanvasProps) {
       } catch {
         // ignore
       }
+      refocusTarget();
     }
   };
 
-  const isModified = offset.x !== 0 || offset.y !== 0 || zoom !== 1;
+  const onStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isInteractiveTarget(e.target)) return;
+    resetView();
+    refocusTarget();
+  };
+
   const dotStep = Math.max(14, Math.round(24 * zoom));
 
   return (
@@ -152,6 +190,7 @@ export function AdminPasscodeCanvas({ children }: AdminPasscodeCanvasProps) {
       onPointerMove={onStagePointerMove}
       onPointerUp={finishPointer}
       onPointerCancel={finishPointer}
+      onDoubleClick={onStageDoubleClick}
     >
       <div
         className={`lp-admin-canvas-card${dragging ? ' is-dragging' : ''}`}
@@ -160,46 +199,6 @@ export function AdminPasscodeCanvas({ children }: AdminPasscodeCanvasProps) {
         }}
       >
         {children}
-      </div>
-
-      <div className="lp-admin-canvas-hud" role="toolbar" aria-label="Canvas controls">
-        <span className="lp-admin-canvas-hint">
-          <Move size={13} aria-hidden="true" />
-          <span>Drag card · Ctrl+Scroll or pinch to resize</span>
-        </span>
-        <div className="lp-admin-canvas-controls">
-          <button
-            type="button"
-            className="lp-admin-hud-btn"
-            onClick={() => nudgeZoom(-ZOOM_STEP)}
-            disabled={zoom <= MIN_ZOOM}
-            aria-label="Zoom out"
-          >
-            <Minus size={14} />
-          </button>
-          <span className="lp-admin-hud-zoom" aria-live="polite">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            className="lp-admin-hud-btn"
-            onClick={() => nudgeZoom(ZOOM_STEP)}
-            disabled={zoom >= MAX_ZOOM}
-            aria-label="Zoom in"
-          >
-            <Plus size={14} />
-          </button>
-          <button
-            type="button"
-            className="lp-admin-hud-btn"
-            onClick={resetView}
-            disabled={!isModified}
-            aria-label="Reset position and zoom"
-            title="Reset position & zoom"
-          >
-            <RotateCcw size={13} />
-          </button>
-        </div>
       </div>
     </div>
   );

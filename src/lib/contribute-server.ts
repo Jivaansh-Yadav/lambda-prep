@@ -75,12 +75,10 @@ const MAX_LINK_LENGTH = 512;
 const RATE_RULE = { max: 5, windowMs: 30 * 60 * 1000 }; // 5 submissions / 30 min
 const contributionLimiter = new RateLimiter();
 
+import { clientIp } from "./client-ip";
+
 function getClientIp(): string {
-  try {
-    return getRequestIP({ xForwardedFor: true }) ?? "unknown";
-  } catch {
-    return "unknown";
-  }
+  return clientIp();
 }
 
 function isRateLimited(ip: string): boolean {

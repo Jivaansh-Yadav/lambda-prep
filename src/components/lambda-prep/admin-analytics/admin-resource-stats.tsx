@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bar,
   BarChart,
@@ -42,6 +43,7 @@ import {
   AdminCardInfo,
   AdminInfoNote,
 } from '@/components/lambda-prep/admin-analytics/info-popover';
+import { buildResourceStatsExportSections } from '@/lib/admin-export';
 import { sortRows, timeValue } from '@/lib/table-sort';
 import {
   SITE_TIMEZONE_LABEL,
@@ -49,6 +51,7 @@ import {
   formatMomentLabel,
 } from '@/lib/time-labels';
 import { SortableHead, useSortState } from './admin-table-sort';
+import { AnalyticsExportMenu } from './export-menu';
 
 export type StatsTab = 'views' | 'time' | 'ratings' | 'comments' | 'shares';
 
@@ -144,17 +147,33 @@ export function ResourceStatsCard({
               {range === '24h' ? 'Rolling 2-hour buckets' : 'IST calendar day buckets'} · Click any card to inspect its searchable, exportable table
             </p>
           </div>
-          <AdminCardInfo title="Resource activity summary">
-            <AdminInfoNote lead="Five signals tracked per resource file.">
-              Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling 2-hour frames for reading time (halving D1 writes) and hourly buckets for views; Today uses the current IST calendar day.
-            </AdminInfoNote>
-            <AdminInfoNote lead="Time spent measures visible reading time.">
-              Flushes on tab switch, page hide, or closing the preview (even inside the cross-origin Drive PDF iframe).
-            </AdminInfoNote>
-            <AdminInfoNote lead="Shares keep a running total only.">
-              The window selects which files were shared recently while the count stays all-time.
-            </AdminInfoNote>
-          </AdminCardInfo>
+          <div className="flex items-center gap-2">
+            {state?.configured && (
+              <AnalyticsExportMenu
+                title="Resource Activity & Tops"
+                rangeLabel={rangeLabel}
+                label="Export report"
+                includeIndex={false}
+                exportMeta={{
+                  reportType: 'Resource Tops, Activity Charts & Tables',
+                  analyticRange: rangeLabel,
+                  dataSources: ['Resource Views', 'Reading Time', 'Ratings', 'Comments', 'Shares'],
+                }}
+                getSections={() => buildResourceStatsExportSections(state, rangeLabel, { range })}
+              />
+            )}
+            <AdminCardInfo title="Resource activity summary">
+              <AdminInfoNote lead="Five signals tracked per resource file.">
+                Views, Time spent, Ratings, Comments, and Shares are scoped to {rangeLabel}. Last 24 hours uses rolling 2-hour frames for reading time (halving D1 writes) and hourly buckets for views; Today uses the current IST calendar day.
+              </AdminInfoNote>
+              <AdminInfoNote lead="Time spent measures visible reading time.">
+                Flushes on tab switch, page hide, or closing the preview (even inside the cross-origin Drive PDF iframe).
+              </AdminInfoNote>
+              <AdminInfoNote lead="Shares keep a running total only.">
+                The window selects which files were shared recently while the count stays all-time.
+              </AdminInfoNote>
+            </AdminCardInfo>
+          </div>
         </div>
 
         {error && (
@@ -468,7 +487,12 @@ export function StatsModal({
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [onClose]);
 
   const tabMeta = STATS_TABS.find((t) => t.key === tab)!;
@@ -606,7 +630,7 @@ export function StatsModal({
     }
   };
 
-  return (
+  const modalNode = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4"
       onClick={onClose}
@@ -900,4 +924,6 @@ export function StatsModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : null;
 }

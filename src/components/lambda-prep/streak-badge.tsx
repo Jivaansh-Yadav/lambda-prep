@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Award, Check, ChevronRight, Flame, Share2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Award, ChevronRight, Flame, Share2, Trophy, X } from 'lucide-react';
 import {
   EMPTY_STUDY_COMPANION,
   STUDY_STREAK_MIN_SECONDS,
@@ -13,15 +13,33 @@ import {
   subscribeStudyCompanion,
   type StudyCompanionStore,
 } from '@/lib/study-companion';
+import { getOrCreateFlickyUserId } from '@/lib/flicky-prompt-log';
+import {
+  computeActiveQualifiedDays,
+  computeBestStreak,
+  formatStudentAlias,
+  getLastQualifiedDay,
+  type StreakLeaderboardResult,
+} from '@/lib/streak-leaderboard';
+import { syncAndGetStreakLeaderboard } from '@/lib/streak-leaderboard-server';
+import { logDevEvent, logSilentError } from '@/lib/dev-console';
+import { StreakLeaderboardModal } from './streak-leaderboard-modal';
+import { StreakShareModal } from './streak-share-modal';
 
 export function StreakBadge() {
   const [open, setOpen] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [store, setStore] = useState<StudyCompanionStore>(EMPTY_STUDY_COMPANION);
-  const [copied, setCopied] = useState(false);
+  const [userId, setUserId] = useState('');
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [leaderboardData, setLeaderboardData] = useState<StreakLeaderboardResult | null>(null);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const lastSyncedSigRef = useRef<string>('');
 
   useEffect(() => {
     setStore(loadStudyCompanion());
+    setUserId(getOrCreateFlickyUserId());
     return subscribeStudyCompanion(() => setStore(loadStudyCompanion()));
   }, []);
 
@@ -36,29 +54,91 @@ export function StreakBadge() {
 
   const now = new Date();
   const streak = computeCurrentStreak(store.dailySeconds, now);
+  const bestStreak = Math.max(streak, computeBestStreak(store.dailySeconds));
+  const activeDays = computeActiveQualifiedDays(store.dailySeconds);
+  const lastActiveDay = getLastQualifiedDay(store.dailySeconds);
   const rank = getStreakRank(streak);
   const fire = getFirePhysics(streak);
   const weekDays = getCurrentWeekStreakDays(store.dailySeconds, now);
   const badges = computeStudyBadges(store, streak);
+  const unlockedBadges = badges.filter((b) => b.unlocked).length;
   const todaySeconds = weekDays.find((d) => d.isToday)?.seconds ?? 0;
   const todayPct = Math.min(100, Math.round((todaySeconds / STUDY_STREAK_MIN_SECONDS) * 100));
   const fireTooltip = `${fire.tempC}°C · ${fire.label} (${streak}-day streak)`;
+  const displayName = useMemo(() => formatStudentAlias(userId || 'local'), [userId]);
 
-  async function handleShare() {
-    const unlockedCount = badges.filter((b) => b.unlocked).length;
-    const text = `Lambda Prep Study Streak — ${streak} ${streak === 1 ? 'Day' : 'Days'} (${rank.label}, ${fire.tempC}°C ${fire.label})! ${unlockedCount}/${badges.length} badges unlocked. ${rank.pun} ${window.location.origin}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: 'My Lambda Prep Streak', text });
-        return;
+  const loadLeaderboard = useCallback(
+    async (forceSync = true) => {
+      const uid = userId || getOrCreateFlickyUserId();
+      setLeaderboardLoading(true);
+      try {
+        const res = await syncAndGetStreakLeaderboard({
+          data: {
+            userId: uid,
+            currentStreak: streak,
+            bestStreak,
+            activeDays,
+            lastActiveDay,
+            sync: forceSync,
+          },
+        });
+        setLeaderboardData(res);
+        if (!res.configured && res.reason) {
+          logDevEvent('storage', 'Streak leaderboard unavailable', {
+            level: 'warn',
+            detail: res.reason,
+          });
+        }
+      } catch (err) {
+        logSilentError('storage', 'Streak leaderboard fetch failed', err);
+      } finally {
+        setLeaderboardLoading(false);
       }
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Cancelled or clipboard blocked
-    }
+    },
+    [userId, streak, bestStreak, activeDays, lastActiveDay],
+  );
+
+  // Sync student streak metrics into D1 once per distinct streak/activeDays transition
+  useEffect(() => {
+    if (!userId || (streak <= 0 && bestStreak <= 0 && activeDays <= 0)) return;
+    const sig = `${userId}|${streak}|${bestStreak}|${activeDays}|${lastActiveDay ?? ''}`;
+    if (lastSyncedSigRef.current === sig) return;
+    lastSyncedSigRef.current = sig;
+
+    void syncAndGetStreakLeaderboard({
+      data: {
+        userId,
+        currentStreak: streak,
+        bestStreak,
+        activeDays,
+        lastActiveDay,
+        sync: true,
+      },
+    })
+      .then((res) => {
+        if (res.configured) setLeaderboardData(res);
+      })
+      .catch(() => {
+        // Non-fatal background sync
+      });
+  }, [userId, streak, bestStreak, activeDays, lastActiveDay]);
+
+  function openLeaderboard() {
+    setOpen(false);
+    setLeaderboardOpen(true);
+    void loadLeaderboard(true);
   }
+
+  function openShareModal() {
+    setOpen(false);
+    setLeaderboardOpen(false);
+    if (!leaderboardData) {
+      void loadLeaderboard(true);
+    }
+    setShareOpen(true);
+  }
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://lambda-prep.pages.dev';
 
   return (
     <div className="lp-streak-wrap">
@@ -166,20 +246,30 @@ export function StreakBadge() {
                 onClick={() => setShowDetails((prev) => !prev)}
                 aria-expanded={showDetails}
               >
-                <span>{showDetails ? 'Hide Details' : 'See Details'}</span>
+                <span>{showDetails ? 'Hide Details' : 'Details'}</span>
                 <ChevronRight
                   size={14}
                   className={showDetails ? 'rotate-90 transition-transform' : 'transition-transform'}
                 />
               </button>
-              <button
-                type="button"
-                className="lp-streak-share-pill"
-                onClick={() => void handleShare()}
-              >
-                {copied ? <Check size={13} /> : <Share2 size={13} />}
-                <span>{copied ? 'Copied!' : 'Share'}</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="lp-streak-share-pill"
+                  onClick={openLeaderboard}
+                >
+                  <Trophy size={13} />
+                  <span>{leaderboardData?.you ? `Ranks (#${leaderboardData.you.rank})` : 'Ranks'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="lp-streak-share-pill"
+                  onClick={openShareModal}
+                >
+                  <Share2 size={13} />
+                  <span>Share</span>
+                </button>
+              </div>
             </div>
 
             {showDetails && (
@@ -210,6 +300,37 @@ export function StreakBadge() {
           </div>
         </>
       )}
+
+      <StreakLeaderboardModal
+        open={leaderboardOpen}
+        onOpenChange={setLeaderboardOpen}
+        data={leaderboardData}
+        loading={leaderboardLoading}
+        fallbackDisplayName={displayName}
+        fallbackStreak={streak}
+        fallbackBestStreak={bestStreak}
+        fallbackActiveDays={activeDays}
+        onRefresh={() => void loadLeaderboard(true)}
+        onOpenShare={openShareModal}
+      />
+
+      <StreakShareModal
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        payload={{
+          displayName: leaderboardData?.you?.displayName ?? displayName,
+          streak,
+          bestStreak,
+          activeDays,
+          leaderboardRank: leaderboardData?.you?.rank ?? null,
+          totalRanked: leaderboardData?.totalRanked ?? 1,
+          rank,
+          fire,
+          unlockedBadges,
+          totalBadges: badges.length,
+          origin,
+        }}
+      />
     </div>
   );
 }

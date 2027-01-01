@@ -16,6 +16,8 @@ export type D1UsageCategoryKey =
   | 'ratings'
   | 'shares'
   | 'bookmarks'
+  | 'flicky_prompts'
+  | 'streaks'
   | 'attribution'
   | 'moderation'
   | 'admin_cache'
@@ -73,6 +75,16 @@ export const D1_CATEGORY_META: Record<D1UsageCategoryKey, D1UsageCategoryMeta> =
     label: 'Bookmark Analytics',
     hint: 'resource_bookmarks, bookmark_daily_stats',
   },
+  flicky_prompts: {
+    key: 'flicky_prompts',
+    label: 'Fliky Talkie Prompt Logs',
+    hint: 'flicky_student_prompts',
+  },
+  streaks: {
+    key: 'streaks',
+    label: 'Study Streak Leaderboard',
+    hint: 'student_streaks',
+  },
   attribution: {
     key: 'attribution',
     label: 'Campaign & Outbound',
@@ -126,6 +138,8 @@ export function classifyD1QueryCategory(sql: string): D1UsageCategoryKey {
   if (/resource_ratings/.test(normalized)) return 'ratings';
   if (/resource_shares/.test(normalized)) return 'shares';
   if (/resource_bookmarks|bookmark_daily_stats/.test(normalized)) return 'bookmarks';
+  if (/flicky_student_prompts/.test(normalized)) return 'flicky_prompts';
+  if (/student_streaks/.test(normalized)) return 'streaks';
   if (/campaign_visits|outbound_clicks/.test(normalized)) return 'attribution';
   if (/resource_issues|contact_messages|resource_contributions/.test(normalized)) return 'moderation';
   if (/cloudflare_analytics_cache|cloudflare_rum_cache|drive_integration|github_integration|cloudflare_integration|schema_version/.test(normalized)) {

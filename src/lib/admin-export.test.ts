@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildExportFilename,
+  buildResourceStatsExportSections,
+  fitPdfTextToWidth,
   formatExportFileTimestamp,
   formatExportRangeSlug,
   prepareSvgLogoForRaster,
@@ -120,4 +122,110 @@ describe('admin-export branding & metadata', () => {
       }),
     ).toBe('lambda-pending-contributions-2026-12-24_22-16-30-ist.csv');
   });
+
+  it('truncates long PDF labels strictly within measured pt bounds', () => {
+    const measure = (s: string) => s.length * 5;
+    const fitted = fitPdfTextToWidth('ICSE Class 10 Specimen Paper Mathematics 2027 Solution.pdf', 80, measure);
+    expect(fitted.endsWith('...')).toBe(true);
+    expect(measure(fitted)).toBeLessThanOrEqual(80);
+
+    expect(fitPdfTextToWidth('Short', 80, measure)).toBe('Short');
+  });
+
+  it('builds resource stats export sections with vector charts and un-truncated tables', () => {
+    const sections = buildResourceStatsExportSections(
+      {
+        configured: true,
+        allTimeFileCounts: { views: 2, time: 1, ratings: 1, comments: 1, shares: 1 },
+        views: [
+          {
+            fileId: 'f1',
+            fileName: 'Physics Specimen Paper 2027.pdf',
+            classSlug: 'icse-10',
+            classLabel: 'ICSE 10',
+            subject: 'physics',
+            md5Checksum: null,
+            driveUrl: 'https://drive.google.com/file/d/f1/view',
+            viewCount: 42,
+            allTimeViewCount: 110,
+            lastViewedAt: '2026-12-30T10:00:00Z',
+            lastViewedOn: '2026-12-30',
+          },
+        ],
+        time: [
+          {
+            fileId: 'f1',
+            fileName: 'Physics Specimen Paper 2027.pdf',
+            classSlug: 'icse-10',
+            classLabel: 'ICSE 10',
+            subject: 'physics',
+            md5Checksum: null,
+            driveUrl: 'https://drive.google.com/file/d/f1/view',
+            activeMs: 420_000,
+            sessions: 6,
+            avgActiveMs: 70_000,
+            lastActiveAt: '2026-12-30T10:00:00Z',
+            lastActiveOn: '2026-12-30',
+          },
+        ],
+        timeSeries2h: [
+          { bucket: '2026-12-30T08:00:00Z', activeMs: 180_000, sessions: 3 },
+          { bucket: '2026-12-30T10:00:00Z', activeMs: 240_000, sessions: 3 },
+        ],
+        ratings: [
+          {
+            fileId: 'f1',
+            fileName: 'Physics Specimen Paper 2027.pdf',
+            classSlug: 'icse-10',
+            classLabel: 'ICSE 10',
+            subject: 'physics',
+            md5Checksum: null,
+            driveUrl: 'https://drive.google.com/file/d/f1/view',
+            average: 4.8,
+            count: 5,
+            lastRatedAt: '2026-12-30T10:00:00Z',
+          },
+        ],
+        comments: [
+          {
+            id: 1,
+            fileId: 'f1',
+            fileName: 'Physics Specimen Paper 2027.pdf',
+            classSlug: 'icse-10',
+            classLabel: 'ICSE 10',
+            subject: 'physics',
+            md5Checksum: null,
+            driveUrl: 'https://drive.google.com/file/d/f1/view',
+            body: 'Super helpful derivations!',
+            createdAt: '2026-12-30T10:00:00Z',
+          },
+        ],
+        shares: [
+          {
+            fileId: 'f1',
+            fileName: 'Physics Specimen Paper 2027.pdf',
+            classSlug: 'icse-10',
+            classLabel: 'ICSE 10',
+            subject: 'physics',
+            md5Checksum: null,
+            driveUrl: 'https://drive.google.com/file/d/f1/view',
+            shareCount: 9,
+            lastSharedAt: '2026-12-30T10:00:00Z',
+          },
+        ],
+      },
+      'Last 24 hours',
+      { range: '24h' },
+    );
+
+    const viewsSec = sections.find((s) => s.id === 'resource-views');
+    const timeSec = sections.find((s) => s.id === 'resource-time');
+    expect(viewsSec?.charts?.length).toBe(2);
+    expect(viewsSec?.rows.length).toBe(1);
+    expect(timeSec?.charts?.length).toBe(2);
+    expect(timeSec?.charts?.[1]?.type).toBe('line');
+    expect(sections.some((s) => s.id === 'resource-ratings-shares')).toBe(true);
+    expect(sections.some((s) => s.id === 'resource-comments')).toBe(true);
+  });
 });
+

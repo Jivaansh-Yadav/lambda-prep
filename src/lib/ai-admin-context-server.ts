@@ -187,9 +187,9 @@ function getDocsCorpus(): DocEntry[] {
     },
     {
       id: 'schema.sql',
-      title: 'schema.sql — D1 Database Schema (v6 · 27 tables, 15 lean indexes)',
+      title: 'schema.sql — D1 Database Schema (v7 · 28 tables, 16 lean indexes)',
       content: schemaSqlRaw,
-      lowerTitle: 'schema sql d1 database v6 tables indexes flicky_student_prompts schema_version',
+      lowerTitle: 'schema sql d1 database v7 tables indexes flicky_student_prompts student_streaks schema_version',
       lowerContent: schemaSqlRaw.toLowerCase(),
     },
   ];
@@ -345,7 +345,7 @@ const CODEBASE_ARCHITECTURE_MAP = `
 - **Server Modules (\`src/lib/*-server.ts\`)**:
   - AI & Chat: \`ai-chat-server.ts\` (NVIDIA NIM multi-model fallback, reads \`NVIDIA_FLICKY_API_KEY\` & \`NVIDIA_ADMIN_API_KEY\`, logs student prompts via \`flicky-prompt-log.ts\` with distinct \`user_id\` + text attachment signaller — zero cooldown, HTTP panic codes), \`ai-context-server.ts\` (Flicky-Talkie system prompt with full ICSE/ISC 2027 schedules), \`ai-admin-context-server.ts\` (Admin AI copilot + RAG), \`admin-flicky-prompts-server.ts\` (admin prompt analytics).
   - Inbox & Student Notifications: \`contribute-server.ts\`, \`contact-server.ts\`, \`resource-issues-server.ts\`, \`student-notifications-server.ts\` (surfaces contribution review notes, message replies, and issue status updates in Fliky's \`New\` tab), all guarded by bounded \`RateLimiter\` (\`src/lib/rate-limit.ts\`).
-  - D1 & Quotas: \`schema.sql\` (**Schema v6**, 27 tables, 15 lean indexes), \`src/lib/schema-version.ts\` (\`EXPECTED_SCHEMA_VERSION = 6\`), \`src/lib/schema-compat-server.ts\` (\`ensureV6PromptAndInboxSchema\` runtime guard), \`scripts/d1-migrate-v6.mjs\` (idempotent \`PRAGMA table_info\` + \`ALTER TABLE\` + \`schema.sql\` upgrade), \`admin-d1-usage-server.ts\` (in-memory cached D1 usage; never persisted back into D1).
+  - D1 & Quotas: \`schema.sql\` (**Schema v7**, 28 tables, 16 lean indexes), \`src/lib/schema-version.ts\` (\`EXPECTED_SCHEMA_VERSION = 7\`), \`src/lib/schema-compat-server.ts\` (\`ensureV6PromptAndInboxSchema\` runtime guard), \`scripts/d1-migrate-v6.mjs\` (idempotent \`PRAGMA table_info\` + \`ALTER TABLE\` + \`schema.sql\` upgrade), \`admin-d1-usage-server.ts\` (in-memory cached D1 usage; never persisted back into D1).
   - Drive & Analytics Sync: \`drive-integration-server.ts\`, \`drive-sync-server.ts\` (3-section Drive sync + cross-sync + RFC 1321 MD5 deduplication), \`cloudflare-integration-server.ts\` (DB-first credentials override env vars).
 - **Client State & UI (\`src/components/lambda-prep/\`, \`src/lib/\`)**: \`offline-pdf.ts\` (\`offline-pdfs-v1\` 30-day saved PDFs + \`pdf-chunks-v1\` 7-day full recent PDFs), \`study-storage.ts\` & \`study-companion.ts\`, \`ai-chat-storage.ts\` (localStorage + IndexedDB), \`fliky-island.tsx\` (Exam, Focus, New tabs), \`new-year-2027-popup.tsx\` + \`new-year-popup.ts\` (once per user Jan 1–3 IST), \`ai-chat-panel.tsx\` (responsive Gemini-style drawer on mobile/desktop).
 - **D1 Free-Tier Guardrails**: 100,000 \`rows_written\`/day and 5,000,000 \`rows_read\`/day (resets 00:00 UTC); zero secondary indexes on high-write rollup tables (\`page_daily_engagement\`, \`site_daily_dimensions\`, \`resource_hourly_time\`, \`resource_daily_time\`, \`resource_hourly_views\`, \`search_daily_terms\`); never overwrite immutable metadata columns on \`ON CONFLICT DO UPDATE\`; chunk \`IN (...)\` params at 90 (\`chunkArray\`).`.trim();
@@ -396,7 +396,7 @@ export const buildAdminChatPromptBundle = createServerOnlyFn(
 - Call yourself **Fliky** and keep technical advice crisp, accurate, and grounded in exact repo files, SQL tables, routes, and metrics.
 
 ## Responsibilities
-- Answer questions about Lambda Prep's **codebase, file ownership, TanStack Start/Router routes, Cloudflare D1 Schema v6 (27 tables, 15 lean indexes) & quota limits, Google Drive sync/cross-sync pipeline, Fliky Talkie student prompt telemetry, Fliky inbox notifications, offline cache, timetables, and analytics discrepancies**.
+- Answer questions about Lambda Prep's **codebase, file ownership, TanStack Start/Router routes, Cloudflare D1 Schema v7 (28 tables, 16 lean indexes) & quota limits, Google Drive sync/cross-sync pipeline, Fliky Talkie student prompt telemetry, Fliky inbox notifications, offline cache, timetables, and analytics discrepancies**.
 - Cite exact file paths, server functions, D1 tables, guardrails, and wiki pages from the provided documentation and Repomix XML whenever relevant.
 - Never invent metrics or secrets. If something is missing from the live snapshot or docs, say so clearly and point to the right file or command.
 - Respect all repository guardrails (never advise adding secondary indexes to high-write D1 rollup tables, never advise committing secrets, keep IST for user-facing labels and UTC for hourly buckets, never advise \`window.alert\`/\`window.confirm\`/\`window.open\` or raw \`<input type="color">\`).
@@ -435,16 +435,22 @@ export const buildAdminChatSystemPrompt = createServerOnlyFn(
   ): string => buildAdminChatPromptBundle(query, analytics, selectedFiles).systemPrompt,
 );
 
+export function buildAdminSummaryUserPrompt(analytics: AdminAnalyticsContextPayload): string {
+  return `Summarize ONLY this live analytics snapshot (no code files are attached). Return short, concise bullet points and the likely core root problem:\n\n${formatAnalyticsContext(analytics)}`;
+}
+
 export const buildAdminSummarySystemPrompt = createServerOnlyFn((): string => {
-  return `You are **Fliky** (Admin Mode), writing a crisp executive analytics brief for the Lambda Prep owner.
+  return `You are **Fliky** (Admin Mode), giving a short, sharp analytics brief for the Lambda Prep owner.
 
-Output **only** clean, scannable Markdown with these exact 3 short sections (no preamble, no fluff):
-### Snapshot
-2–3 concise bullets summarizing traffic, active study engagement, Fliky Talkie student prompts (and success ratio), and top content signals using the exact numbers supplied.
+Use **only** the analytics numbers supplied in the user message. Do not discuss source code, files, or internal implementation.
+Output **only** concise, scannable Markdown with these exact 3 short sections (no preamble, no filler, under 180 words total):
 
-### Risks & Watchlist
-1–3 concise bullets highlighting real issues (bounce spikes, D1 write/read quota %, Schema v6 drift, repeated reports, pending inbox items, missing MD5s). If everything looks healthy, say so plainly in one bullet.
+### Key Analytics
+- 3–4 short bullet points covering only the key numbers present (traffic/views/sessions, read time/bounce rate, Fliky Talkie prompts & success ratio, D1 quota %, open reports/inbox items).
 
-### Recommended Actions
-2–3 concrete, prioritized next steps tied strictly to the live metrics and Lambda Prep workflows (include clickable Lambda Prep or Doxxmarks URLs when recommending resource or outbound checks).`;
+### Core Root Problem
+1–2 brief, direct lines identifying the main bottleneck or root problem shown by the metrics (e.g., bounce spike, failing prompts, quota pressure, schema drift, repeated reports). If metrics look healthy, state that plainly in one short line.
+
+### Next Steps
+- 2–3 short, actionable bullet points tied strictly to the numbers above.`;
 });

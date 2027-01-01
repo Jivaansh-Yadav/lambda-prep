@@ -79,6 +79,14 @@ export function isReaderMaximized(): boolean {
   return false;
 }
 
+/** True when the browser tab is hidden or the window has lost focus. */
+export function isTabUnfocused(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.hidden) return true;
+  if (typeof document.hasFocus === 'function' && !document.hasFocus()) return true;
+  return false;
+}
+
 /**
  * True when doodles must stay completely quiet and inactive (no play, animations, sound, or Fliky GRR):
  * - User toggled Fliky's doodle family OFF
@@ -93,6 +101,14 @@ export function isDoodleQuietEnvironment(): boolean {
   if (isReaderMaximized()) return true;
   if (isAdminDoodleRoute()) return true;
   return false;
+}
+
+/**
+ * True when doodle audio must be muted (covers everything in `isDoodleQuietEnvironment`
+ * plus window/tab focus loss via `document.hasFocus()`).
+ */
+export function isDoodleAudioMuted(): boolean {
+  return isDoodleQuietEnvironment() || isTabUnfocused();
 }
 
 /** Subscribes to any change affecting whether doodles should stay quiet. */

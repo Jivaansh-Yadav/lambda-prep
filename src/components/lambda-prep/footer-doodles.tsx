@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  DOODLE_SCOLD_DURATION_S,
   createDoodleSim,
   endDoodleDrag,
   getRampX,
@@ -576,6 +575,7 @@ export function FooterDoodles() {
   const [snapshots, setSnapshots] = useState<DoodleSnapshot[]>([]);
   const [projectiles, setProjectiles] = useState<ProjectileSnapshot[]>([]);
   const [doodlesEnabled, setDoodlesEnabled] = useState(true);
+  const [sectionActive, setSectionActive] = useState(false);
   const [propView, setPropView] = useState({
     trampActive: false,
     trampX: 260,
@@ -704,13 +704,14 @@ export function FooterDoodles() {
       ) {
         return false;
       }
-      const statement = rail.closest('.footer-statement') ?? document.querySelector('.footer-statement');
-      if (statement) {
-        const sRect = statement.getBoundingClientRect();
-        return sRect.height > 0 && sRect.top < window.innerHeight - 24 && sRect.bottom > 24;
-      }
+      const contentEl = document.querySelector('.site-content');
+      const contentBottom = contentEl ? contentEl.getBoundingClientRect().bottom : 0;
       const railRect = rail.getBoundingClientRect();
-      return railRect.bottom > 0 && railRect.top < window.innerHeight - 16;
+      return (
+        railRect.top > contentBottom + 4 &&
+        railRect.top > 16 &&
+        railRect.top < window.innerHeight - 4
+      );
     };
 
     const onAllWild = () => {
@@ -793,25 +794,42 @@ export function FooterDoodles() {
             voice.maybeChirp(closest.id, closest.mood);
           }
 
-          if (events.flikyScoldX !== null) {
-            const targetX = railRect.left + events.flikyScoldX;
-            const targetY = railRect.top - 18;
-            voice.playFlikyGrr(events.flikyScoldDramatic);
-            window.dispatchEvent(
-              new CustomEvent<FlikyScoldEventDetail>(FLIKY_SCOLD_EVENT, {
-                detail: {
-                  targetX,
-                  targetY,
-                  durationMs: (DOODLE_SCOLD_DURATION_S + (events.flikyScoldDramatic ? 0.6 : 0)) * 1000,
-                  dramatic: events.flikyScoldDramatic,
-                },
-              }),
-            );
-          }
+          // Footer banner doodles must never trigger Fliky's scolding / GRR behavior;
+          // only header doodles trigger Fliky laser scolds.
         }
       }
 
       rafId = window.requestAnimationFrame(tick);
+    };
+
+    const resetDoodlesCalmly = () => {
+      dragRef.current = null;
+      sim.projectiles = [];
+      sim.isAllWild = false;
+      sim.trampoline.active = false;
+      sim.trampoline.puffTimer = 0;
+      sim.ramp.active = false;
+      sim.ramp.puffTimer = 0;
+      for (const e of sim.entities) {
+        e.state = 'sit';
+        e.mood = 'calm';
+        e.bubble = null;
+        e.swearText = '';
+        e.liftY = 0;
+        e.vy = 0;
+        e.angleDeg = 0;
+      }
+      applyTransforms();
+      syncSnapshots();
+      setProjectiles([]);
+      setPropView((prev) => ({
+        ...prev,
+        trampActive: false,
+        trampPuff: false,
+        trampBouncing: false,
+        rampActive: false,
+        rampPuff: false,
+      }));
     };
 
     const startLoop = () => {
@@ -828,11 +846,15 @@ export function FooterDoodles() {
     };
 
     const evaluateVisibility = () => {
-      const nextVis = isFooterUncovered() && !isDoodleQuietEnvironment();
+      const nextVis = isFooterUncovered() && !isDoodleQuietEnvironment() && loadDoodlesEnabled();
+      setSectionActive(nextVis);
       if (nextVis !== visibleRef.current) {
         visibleRef.current = nextVis;
         if (nextVis) startLoop();
-        else stopLoop();
+        else {
+          stopLoop();
+          resetDoodlesCalmly();
+        }
       } else if (!nextVis) {
         voice.stopAll();
       }
@@ -971,7 +993,7 @@ export function FooterDoodles() {
   return (
     <div
       ref={railRef}
-      className={`lp-footer-doodles-rail${doodlesEnabled ? '' : ' is-disabled'}`}
+      className={`lp-footer-doodles-rail${doodlesEnabled ? '' : ' is-disabled'}${sectionActive && doodlesEnabled ? '' : ' is-section-inactive'}`}
       aria-label="Playful study doodles sitting on the success card bottom border"
     >
       {doodlesEnabled && propView.trampActive && (

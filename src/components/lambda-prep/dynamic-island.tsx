@@ -15,9 +15,11 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { AiChatPanel, type AiChatIncomingAction, type AiChatStarter } from '@/components/lambda-prep/ai-chat-panel';
+import { AiChatPanel, type AiChatIncomingAction } from '@/components/lambda-prep/ai-chat-panel';
 import { askFlickyTalkie, getFlickyTalkieStatus } from '@/lib/ai-chat-server';
 import { FLICKY_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
+import { FLIKY_PROMPT_STARTERS } from '@/lib/fliky-starters';
+import { readCachedFlikyStatus, writeCachedFlikyStatus } from '@/lib/fliky-status-cache';
 import {
   FLIKY_OPEN_CHAT_EVENT,
   buildAiPageContext,
@@ -43,10 +45,12 @@ import {
 import {
   DoodleGraphic,
   FLIKY_LASER_EVENT,
-  FLIKY_SCOLD_EVENT,
   type FlikyLaserEventDetail,
-  type FlikyScoldEventDetail,
 } from '@/components/lambda-prep/footer-doodles';
+import {
+  FLIKY_ISLAND_CONTROL_EVENT,
+  type FlikyIslandControlDetail,
+} from '@/lib/ai-action-executor';
 import {
   isDoodleQuietEnvironment,
   isSmallScreenDoodleViewport,
@@ -123,17 +127,6 @@ const PRESETS: readonly PomodoroPreset[] = [
 ];
 
 type IslandMode = 'chat' | 'countdown' | 'pomodoro' | 'updates';
-
-const COMPACT_TALKIE_STARTERS: readonly AiChatStarter[] = [
-  {
-    label: 'Quick Physics formula',
-    prompt: 'Give me the key ICSE Class 10 electricity formulas with units in clean LaTeX.',
-  },
-  {
-    label: 'Site features & tips',
-    prompt: 'How do offline PDFs, bookmarks, and the 2027 timetable poster work on Lambda Prep?',
-  },
-];
 
 const NOTIF_READ_AT_KEY = 'lp:mem-notif-read-at:v1';
 
@@ -216,6 +209,9 @@ export function DynamicIsland() {
   const timerSectionRef = useRef<HTMLDivElement | null>(null);
   const pauseBtnRef = useRef<HTMLButtonElement | null>(null);
   const runningRef = useRef(false);
+  const presetRef = useRef(preset);
+  presetRef.current = preset;
+  const markNotificationsReadRef = useRef<() => void>(() => {});
   const autoPausedCauseRef = useRef<'tab' | 'scroll' | null>(null);
 
   useEffect(() => {
@@ -247,18 +243,31 @@ export function DynamicIsland() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Lazily check Flicky-Talkie key availability when popover first opens.
+  // Hydrate cached Fliky-Talkie readiness immediately, and refresh silently when popover opens.
   useEffect(() => {
-    if (!expanded || talkieConfigured !== null) return;
+    const cached = readCachedFlikyStatus();
+    if (cached !== null) {
+      setTalkieConfigured(cached);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const cached = readCachedFlikyStatus();
+    if (cached !== null && talkieConfigured === null) {
+      setTalkieConfigured(cached);
+    }
+    if (cached !== null) return;
     let cancelled = false;
     void getFlickyTalkieStatus()
       .then((res) => {
         if (!cancelled) {
+          writeCachedFlikyStatus(res.configured);
           setTalkieConfigured(res.configured);
         }
       })
       .catch(() => {
-        if (!cancelled) setTalkieConfigured(null);
+        if (!cancelled && talkieConfigured === null) setTalkieConfigured(null);
       });
     return () => {
       cancelled = true;
@@ -355,18 +364,6 @@ export function DynamicIsland() {
 
     const isBlocked = () => !loadDoodlesEnabled() || isDoodleQuietEnvironment() || isAdmin;
 
-    const onScold = (ev: Event) => {
-      if (isBlocked()) return;
-      const detail = (ev as CustomEvent<FlikyScoldEventDetail>).detail;
-      const ms = Math.max(1500, Math.min(5500, detail?.durationMs ?? 3100));
-      setScoldState({ active: true, dramatic: Boolean(detail?.dramatic) });
-      window.clearTimeout(scoldTimer);
-      scoldTimer = window.setTimeout(
-        () => setScoldState({ active: false, dramatic: false }),
-        ms,
-      );
-    };
-
     const onLaser = (ev: Event) => {
       if (isBlocked() || isSmallScreenDoodleViewport()) return;
       const detail = (ev as CustomEvent<FlikyLaserEventDetail>).detail;
@@ -402,10 +399,9 @@ export function DynamicIsland() {
       );
     };
 
-    window.addEventListener(FLIKY_SCOLD_EVENT, onScold);
+    // Fliky only grrs when doodles misbehave on the header border (never for footer banner doodles).
     window.addEventListener(FLIKY_LASER_EVENT, onLaser);
     return () => {
-      window.removeEventListener(FLIKY_SCOLD_EVENT, onScold);
       window.removeEventListener(FLIKY_LASER_EVENT, onLaser);
       window.clearTimeout(scoldTimer);
       window.clearTimeout(laserTimer);
@@ -432,6 +428,60 @@ export function DynamicIsland() {
     };
     window.addEventListener(FLIKY_OPEN_CHAT_EVENT, onOpenChat);
     return () => window.removeEventListener(FLIKY_OPEN_CHAT_EVENT, onOpenChat);
+  }, []);
+
+  // Allow Fliky AI actions to switch tabs or control the Pomodoro Focus timer directly.
+  useEffect(() => {
+    const onIslandControl = (ev: Event) => {
+      const detail = (ev as CustomEvent<FlikyIslandControlDetail>).detail;
+      if (!detail) return;
+      if (detail.tab) {
+        setMode(detail.tab);
+        setExpanded(true);
+        if (detail.tab === 'updates') markNotificationsReadRef.current();
+      }
+      if (detail.presetId) {
+        const chosenPreset = PRESETS.find((p) => p.id === detail.presetId);
+        if (chosenPreset) {
+          setPreset(chosenPreset);
+          setPhase('study');
+          setSecondsLeft(chosenPreset.studyMin * 60);
+        }
+      }
+      if (detail.timerCommand) {
+        setMode('pomodoro');
+        setExpanded(true);
+        setFinishedBanner(null);
+        setAlarmActive(false);
+        autoPausedCauseRef.current = null;
+        setAutoPauseReason(null);
+        setPauseRippleOrigin(null);
+        if (detail.timerCommand === 'start') {
+          setManuallyPaused(false);
+          setRunning(true);
+        } else if (detail.timerCommand === 'pause') {
+          setRunning(false);
+          setManuallyPaused(true);
+        } else if (detail.timerCommand === 'reset') {
+          setRunning(false);
+          setManuallyPaused(false);
+          setPhase('study');
+          const targetPreset =
+            (detail.presetId && PRESETS.find((p) => p.id === detail.presetId)) || presetRef.current;
+          setSecondsLeft(targetPreset.studyMin * 60);
+        } else if (detail.timerCommand === 'toggle') {
+          if (runningRef.current) {
+            setRunning(false);
+            setManuallyPaused(true);
+          } else {
+            setManuallyPaused(false);
+            setRunning(true);
+          }
+        }
+      }
+    };
+    window.addEventListener(FLIKY_ISLAND_CONTROL_EVENT, onIslandControl);
+    return () => window.removeEventListener(FLIKY_ISLAND_CONTROL_EVENT, onIslandControl);
   }, []);
 
   const scoldActive = scoldState.active && doodlesEnabled && !quietEnv && !isAdmin;
@@ -465,6 +515,7 @@ export function DynamicIsland() {
       // ignore storage errors
     }
   }
+  markNotificationsReadRef.current = markNotificationsRead;
 
   // Smart auto-pause & auto-resume:
   // - Leaving the tab pauses immediately and automagically resumes when you return.
@@ -912,7 +963,7 @@ export function DynamicIsland() {
                 variant="compact"
                 title="Fliky Talkie"
                 placeholder="Ask Fliky a doubt"
-                starters={COMPACT_TALKIE_STARTERS}
+                starters={FLIKY_PROMPT_STARTERS}
                 configured={talkieConfigured}
                 unconfiguredHint="Set NVIDIA_FLICKY_API_KEY in server secrets to enable Fliky Talkie."
                 expandTo="/fliky-talkie"
@@ -939,7 +990,7 @@ export function DynamicIsland() {
                     onUpdate,
                     onStatus: meta?.onStatus,
                     onSources: meta?.onSources,
-                    timeoutMs: 32_000,
+                    timeoutMs: 95_000,
                   })
                 }
               />

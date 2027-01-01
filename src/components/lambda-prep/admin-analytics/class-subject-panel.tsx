@@ -96,11 +96,72 @@ export const ClassSubjectSummaryRow = memo(function ClassSubjectSummaryRow({
               Class hub &amp; subject page views alongside opened resource files
             </p>
           </div>
-          <AdminCardInfo title="Analytics by class">
-            <AdminInfoNote lead="Combines route views and resource activity.">
-              Counts every /classes/* page view plus file views attributed to ICSE 9, ICSE 10, ISC 11, and ISC 12.
-            </AdminInfoNote>
-          </AdminCardInfo>
+          <div className="flex items-center gap-2">
+            <AnalyticsExportMenu
+              title="Class Breakdown"
+              rangeLabel={rangeLabel}
+              label="Export classes"
+              iconOnly
+              includeIndex={false}
+              exportMeta={{
+                reportType: 'Class Tops & Summary Breakdown',
+                analyticRange: rangeLabel,
+                dataSources: ['Page Views', 'Resource Stats', 'Doxxmarks Exits'],
+              }}
+              getSections={() => [
+                {
+                  id: 'by-class',
+                  title: 'Class-Sorted Analytics',
+                  subtitle: `ICSE 9, ICSE 10, ISC 11, and ISC 12 ranked by combined page and resource views (${rangeLabel}).`,
+                  accent: [59, 102, 245],
+                  charts: [
+                    {
+                      type: 'bar',
+                      title: 'Combined views by class (Page + Resource)',
+                      items: breakdown.byClass.map((c, idx) => ({
+                        label: c.classLabel,
+                        value: c.pageViews + c.resourceViews,
+                        displayValue: `${(c.pageViews + c.resourceViews).toLocaleString()} (${c.pageViews} pg | ${c.resourceViews} file)`,
+                        color: (
+                          [
+                            [59, 102, 245],
+                            [34, 139, 93],
+                            [124, 77, 204],
+                            [201, 138, 28],
+                          ] as const
+                        )[idx % 4] as [number, number, number],
+                      })),
+                    },
+                    {
+                      type: 'bar',
+                      title: 'Total active reading time by class',
+                      items: [...breakdown.byClass]
+                        .sort((a, b) => b.activeMs + b.resourceTimeMs - (a.activeMs + a.resourceTimeMs))
+                        .map((c) => ({
+                          label: c.classLabel,
+                          value: c.activeMs + c.resourceTimeMs,
+                          displayValue: formatDurationMs(c.activeMs + c.resourceTimeMs),
+                          color: [30, 138, 138] as [number, number, number],
+                        })),
+                    },
+                  ],
+                  headers: ['Class', 'Page Views', 'Resource Views', 'Total Time', 'Doxx Exits'],
+                  rows: breakdown.byClass.map((c) => [
+                    c.classLabel,
+                    c.pageViews,
+                    c.resourceViews,
+                    formatDurationMs(c.activeMs + c.resourceTimeMs),
+                    c.doxxClicks,
+                  ]),
+                },
+              ]}
+            />
+            <AdminCardInfo title="Analytics by class">
+              <AdminInfoNote lead="Combines route views and resource activity.">
+                Counts every /classes/* page view plus file views attributed to ICSE 9, ICSE 10, ISC 11, and ISC 12.
+              </AdminInfoNote>
+            </AdminCardInfo>
+          </div>
         </div>
         {!hasAnyClassData ? (
           <p className="flex h-64 items-center justify-center text-sm text-muted-foreground">
@@ -151,6 +212,31 @@ export const ClassSubjectSummaryRow = memo(function ClassSubjectSummaryRow({
                   id: 'subjects',
                   title: 'Subject-Sorted Analytics',
                   subtitle: `All subjects ranked by combined page and resource views (${rangeLabel}).`,
+                  accent: [34, 139, 93],
+                  charts:
+                    breakdown.bySubject.length > 0
+                      ? [
+                          {
+                            type: 'bar',
+                            title: 'Top subjects by combined views',
+                            items: breakdown.bySubject.slice(0, 12).map((s, idx) => ({
+                              label: s.subjectLabel,
+                              value: s.pageViews + s.resourceViews,
+                              displayValue: `${(s.pageViews + s.resourceViews).toLocaleString()} (${s.pageViews} pg | ${s.resourceViews} file)`,
+                              color: (
+                                [
+                                  [59, 102, 245],
+                                  [34, 139, 93],
+                                  [124, 77, 204],
+                                  [201, 138, 28],
+                                  [30, 138, 138],
+                                  [201, 74, 88],
+                                ] as const
+                              )[idx % 6] as [number, number, number],
+                            })),
+                          },
+                        ]
+                      : [],
                   headers: ['Subject', 'Page Views', 'Resource Views', 'Total Time', 'Doxx Exits'],
                   rows: breakdown.bySubject.map((s) => [
                     s.subjectLabel,
@@ -210,6 +296,7 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
   const [sortKey, setSortKey] = useState<SortKey>('views');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [subjectQuery, setSubjectQuery] = useState('');
+  const [showAllSubjects, setShowAllSubjects] = useState(false);
 
   const activeClassLabel = useMemo(
     () =>
@@ -438,6 +525,38 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                 id: 'by-class',
                 title: 'Class-Sorted Analytics',
                 subtitle: `Complete breakdown across ICSE 9, ICSE 10, ISC 11, and ISC 12 (${rangeLabel}).`,
+                accent: [59, 102, 245],
+                charts: [
+                  {
+                    type: 'bar',
+                    title: 'Class tops by combined views (Page + Resource)',
+                    items: sortedClasses.map((c, idx) => ({
+                      label: c.classLabel,
+                      value: c.pageViews + c.resourceViews,
+                      displayValue: `${(c.pageViews + c.resourceViews).toLocaleString()} (${c.pageViews} pg | ${c.resourceViews} file)`,
+                      color: (
+                        [
+                          [59, 102, 245],
+                          [34, 139, 93],
+                          [124, 77, 204],
+                          [201, 138, 28],
+                        ] as const
+                      )[idx % 4] as [number, number, number],
+                    })),
+                  },
+                  {
+                    type: 'bar',
+                    title: 'Total active reading time by class (Page + File)',
+                    items: [...sortedClasses]
+                      .sort((a, b) => b.activeMs + b.resourceTimeMs - (a.activeMs + a.resourceTimeMs))
+                      .map((c) => ({
+                        label: c.classLabel,
+                        value: c.activeMs + c.resourceTimeMs,
+                        displayValue: formatDurationMs(c.activeMs + c.resourceTimeMs),
+                        color: [30, 138, 138] as [number, number, number],
+                      })),
+                  },
+                ],
                 headers: ['Class', 'Page Views', 'D1', 'RUM', 'Page Time', 'Scroll %', 'Bounce %', 'Res. Views', 'Res. Time', 'Rating', 'Comments', 'Shares', 'Exits'],
                 rows: sortedClasses.map((c) => [
                   c.classLabel,
@@ -459,6 +578,39 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                 id: 'by-subject',
                 title: `Subject-Sorted Analytics (${activeClassLabel})`,
                 subtitle: `All subjects (${filteredAndSortedSubjects.length}) sorted by ${sortKey}${subjectQuery.trim() ? ` matching "${subjectQuery.trim()}"` : ''}.`,
+                accent: [34, 139, 93],
+                charts:
+                  filteredAndSortedSubjects.length > 0
+                    ? [
+                        {
+                          type: 'bar',
+                          title: `Top subjects in ${activeClassLabel}`,
+                          items: filteredAndSortedSubjects.slice(0, 14).map((s, idx) => ({
+                            label: s.subjectLabel,
+                            value:
+                              sortKey === 'readTime'
+                                ? s.activeMs + s.resourceTimeMs
+                                : sortKey === 'resourceViews'
+                                  ? s.resourceViews
+                                  : s.pageViews + s.resourceViews,
+                            displayValue:
+                              sortKey === 'readTime'
+                                ? formatDurationMs(s.activeMs + s.resourceTimeMs)
+                                : `${(s.pageViews + s.resourceViews).toLocaleString()} (${s.pageViews} pg | ${s.resourceViews} file)`,
+                            color: (
+                              [
+                                [59, 102, 245],
+                                [34, 139, 93],
+                                [124, 77, 204],
+                                [201, 138, 28],
+                                [30, 138, 138],
+                                [201, 74, 88],
+                              ] as const
+                            )[idx % 6] as [number, number, number],
+                          })),
+                        },
+                      ]
+                    : [],
                 headers: ['Subject', 'Page Views', 'Page Time', 'Res. Views', 'Res. Time', 'Rating', 'Comments', 'Shares', 'Exits'],
                 rows: filteredAndSortedSubjects.map((s) => [
                   s.subjectLabel,
@@ -755,7 +907,10 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredAndSortedSubjects.map((s) => (
+                {(showAllSubjects
+                  ? filteredAndSortedSubjects
+                  : filteredAndSortedSubjects.slice(0, 8)
+                ).map((s) => (
                   <TableRow key={`${classFilter}:${s.subjectSlug}`} className="hover:bg-muted/50">
                     <TableCell className="px-4 py-2.5 font-medium text-foreground">
                       {s.subjectLabel}
@@ -786,6 +941,19 @@ export const ClassSubjectDetailedPanel = memo(function ClassSubjectDetailedPanel
                 ))}
               </TableBody>
             </Table>
+            {filteredAndSortedSubjects.length > 8 && (
+              <div className="flex justify-center border-t border-border py-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowAllSubjects((prev) => !prev)}
+                  className="rounded-lg border border-border bg-card px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  {showAllSubjects
+                    ? 'Show top 8 subjects'
+                    : `View more (${filteredAndSortedSubjects.length - 8} more)`}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -34,7 +34,7 @@ const MAX_LENGTHS = {
 export const OUTBOUND_DESTINATIONS = ["doxxmarks"] as const;
 export type OutboundDestination = (typeof OUTBOUND_DESTINATIONS)[number];
 
-export const OUTBOUND_ENTRIES = ["lp", "class-hub"] as const;
+export const OUTBOUND_ENTRIES = ["lp", "class-hub", "new-year-2027"] as const;
 export type OutboundEntry = (typeof OUTBOUND_ENTRIES)[number];
 
 /** Normalises a display-ish value (board, subject) into a storable slug:
@@ -61,28 +61,18 @@ export function normalizeOutboundValue(value: unknown, maxLength: number): strin
 // Per-IP brake on the public write, same shape as campaign_visits: in-memory,
 // resets on deploy, generous enough that a real session (which writes at most
 // once per entry point) never reaches it.
-const WRITE_WINDOW_MS = 10 * 60 * 1000;
-const MAX_WRITES_PER_WINDOW = 30;
-const writesByIp = new Map<string, { count: number; windowStart: number }>();
+import { clientIp } from "./client-ip";
+import { RateLimiter } from "./rate-limit";
+
+const outboundLimiter = new RateLimiter();
+const OUTBOUND_RULE = { max: 30, windowMs: 10 * 60 * 1000 };
 
 function withinWriteLimit(ip: string): boolean {
-  const now = Date.now();
-  const rec = writesByIp.get(ip);
-  if (!rec || now - rec.windowStart > WRITE_WINDOW_MS) {
-    writesByIp.set(ip, { count: 1, windowStart: now });
-    return true;
-  }
-  if (rec.count >= MAX_WRITES_PER_WINDOW) return false;
-  rec.count += 1;
-  return true;
+  return !outboundLimiter.hit(ip, OUTBOUND_RULE).limited;
 }
 
 function readClientIp(): string {
-  try {
-    return getRequestIP({ xForwardedFor: true }) ?? "unknown";
-  } catch {
-    return "unknown";
-  }
+  return clientIp();
 }
 
 function readCountry(): string | null {

@@ -102,23 +102,32 @@ In CI the orchestrator is **not** used. `.github/workflows/update-resources.yml`
 
 `.github/workflows/update-resources.yml`
 
-- **Trigger:** `workflow_dispatch` (the admin panel's “Update resource datasets” button) **plus a weekly cron, Monday 03:23 UTC**. Nothing in the datasets expires, so the cron is not a freshness requirement — it just means a Drive edit lands on the site by itself within a week instead of waiting for someone to press the button. The minute is off the hour on purpose: GitHub queues `:00` cron requests behind each other and delays them most at peak times. A run whose crawl output is byte-identical to the committed datasets commits nothing (see the deterministic-counts note below).
-- **Permissions:** `contents: write` (the job commits), nothing else.
+- **Trigger:** `workflow_dispatch` (the admin panel's “Update resource datasets” button) **plus a daily schedule gate at 03:23 UTC** (`23 3 * * *`). Because cron expressions cannot express *“every 5 days from the last crawl run”* (month-day steps reset on the 1st and ignore manual triggers), the fast `Schedule Gate` job (`scripts/drive-crawl/check-crawl-schedule.mjs`) inspects the **last successful crawl job** (`Drive Crawl & MD5 Scan` or legacy `update-resources`, ignoring gate-only skipped runs) and proceeds only when **≥ 5 days (`120h`, `-1h` jitter tolerance)** have elapsed. Manual triggers always bypass the gate.
+- **Jobs (4-stage pipeline):**
+  1. **Schedule Gate** (`check-schedule`, 3 min timeout) — checks elapsed time since last successful crawl job and writes UTC + IST timestamps and next due date to `$GITHUB_STEP_SUMMARY`.
+  2. **Drive Crawl & MD5 Scan** (`crawl`, 25 min timeout) — fetches D1 Drive credentials, runs `generate-drive-json.js` with timestamped heartbeat logs, removes `service-account.json` (`if: always()`), prints a verbose per-class/API/MD5 summary, and uploads `crawl-output` (`output/`, including `crawl-report.json`).
+  3. **Build Datasets** (`build-datasets`, 10 min timeout) — downloads `crawl-output`, runs `transform`, `split`, `sort`, and `count`, stages `src/data/crawl-report.json`, and uploads `processed-data`.
+  4. **Verify & Commit** (`publish`, 5 min timeout, `contents: write`) — validates JSON integrity across `src/data/`, prints the dataset diff (excluding volatile `crawl-report.json`), and commits all of `src/data/` (including the fresh `crawl-report.json` + total/MD5 commit summary) only when actual datasets changed.
+- **Permissions:** `contents: read` + `actions: read` at workflow level; `contents: write` scoped only to the `publish` job.
 - **Concurrency:** group `update-resource-datasets`, `cancel-in-progress: false` — two crawls racing the same generated files would conflict and the second push would be rejected after a full run.
-- **Timeout:** `30` minutes. A hung Drive crawl used to be able to burn GitHub's 6-hour default.
-- **Step naming:** every step begins with a `[Category]` tag (`[Setup]`, `[Crawl]`, `[Datasets]`, `[Commit]`). The admin tracker groups by that tag — **keep the tag when adding or renaming a step**, or it lands in “Other”.
-- **Credentials:** the run reads the Drive service-account key from Cloudflare D1 (`drive_integration`, `id = 1`) via `scripts/drive-crawl/d1-config.mjs`, using the GitHub Actions secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_D1_API_TOKEN` (`CLOUDFLARE_D1_DATABASE_ID` is optional and auto-read from `wrangler.toml`). `[Setup]`'s `fetch-credentials.mjs` validates `client_email` and `private_key` and writes `scripts/drive-crawl/service-account.json` with mode `600`. `SERVICE_ACCOUNT` (raw JSON) is supported as an optional fallback for runners without D1 access.
-- **Commit step:** deletes the service-account file first, writes a `git diff --stat -- src/data` summary into the job summary, then commits only if something changed:
+- **Step naming:** every step begins with a `[Category]` tag (`[Schedule]`, `[Setup]`, `[Crawl]`, `[Datasets]`, `[Commit]`). The admin tracker groups both jobs and steps by category — **keep the tag when adding or renaming a step**, or it lands in “Other”.
+- **Credentials:** the `crawl` job reads the Drive service-account key from Cloudflare D1 (`drive_integration`, `id = 1`) via `scripts/drive-crawl/d1-config.mjs`, using the GitHub Actions secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_D1_API_TOKEN` (`CLOUDFLARE_D1_DATABASE_ID` is optional and auto-read from `wrangler.toml`). `fetch-credentials.mjs` validates `client_email` and `private_key` and writes `scripts/drive-crawl/service-account.json` with mode `600`. `SERVICE_ACCOUNT` (raw JSON) is supported as an optional fallback for runners without D1 access.
+- **Commit step:** ignores volatile timestamps in `crawl-report.json` when checking whether to commit, deletes nothing on unchanged runs except restoring `crawl-report.json`, and commits with total count + binary MD5 % when datasets changed:
 
 ```bash
 git add src/data
-if git diff --cached --quiet; then echo "No dataset changes — nothing to commit."
-else git commit -m "chore: regenerate resource datasets" && git push; fi
+git reset -- src/data/crawl-report.json
+if git diff --cached --quiet; then
+  git checkout -- src/data/crawl-report.json 2>/dev/null || rm -f src/data/crawl-report.json
+else
+  git add src/data/crawl-report.json
+  git commit -m "chore: regenerate resource datasets — <N> resources (<M> crawled, MD5 <P>%)" && git push
+fi
 ```
 
 No `[skip ci]` in that message, deliberately. Cloudflare Pages treats `[skip ci]` (and `[CI Skip]`, `[CF-Pages-Skip]`) as "don't build this commit", which would leave the freshly regenerated datasets out of production. The guard against a commit loop is structural instead: this workflow has no `push` trigger, so the bot's own commit cannot start it again.
 
-**Deterministic outputs.** Everything the run writes under `src/data` is a pure function of the crawl, with one deliberate exception removed: `scripts/count-resources.py` used to stamp a `generatedAt` timestamp into `resource-counts.json`, which made every run a diff even when Drive had not changed. With a weekly cron that would have meant an empty commit and a pointless Pages rebuild every Monday. The file now carries no timestamp (nothing read it — `git log` is the provenance), so a quiet week genuinely produces no commit.
+**Deterministic outputs.** Everything the run writes under `src/data` is a pure function of the crawl, with `scripts/count-resources.py` carrying no timestamp. `src/data/crawl-report.json` carries timestamps/duration/API telemetry for the Admin Panel's end-of-job brief, and is **only committed alongside actual dataset changes** so unchanged runs still produce zero empty commits and zero pointless Pages rebuilds.
 
 ## Failure modes and what they mean
 

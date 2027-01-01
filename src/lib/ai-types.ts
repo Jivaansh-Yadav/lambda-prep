@@ -28,6 +28,13 @@ export interface AiStatusEventPayload {
   message: string;
 }
 
+export interface AiResponseMeta {
+  httpStatus?: number | undefined;
+  cached?: boolean | undefined;
+  elapsedMs?: number | undefined;
+  partial?: boolean | undefined;
+}
+
 export interface AiMessage {
   id: string;
   role: AiRole;
@@ -35,6 +42,10 @@ export interface AiMessage {
   createdAt: string;
   attachments?: AiAttachment[] | undefined;
   sources?: AiSourceItem[] | undefined;
+  /** Captured SSE status steps (e.g. searching, reading CISCE PDF) preserved across reloads. */
+  statusLog?: AiStatusEventPayload[] | undefined;
+  /** Compact delivery metadata (HTTP code, cache hit, duration) preserved across reloads. */
+  responseMeta?: AiResponseMeta | undefined;
   /** True when the turn failed and can be retried. */
   isError?: boolean | undefined;
 }
@@ -112,6 +123,8 @@ export interface AiChatResponse {
   reply?: string | undefined;
   sources?: AiSourceItem[] | undefined;
   httpStatus?: number | undefined;
+  cached?: boolean | undefined;
+  elapsedMs?: number | undefined;
   errorCode?: 'missing_key' | 'rate_limited' | 'unauthorized' | 'upstream' | 'invalid_input' | undefined;
   errorMessage?: string | undefined;
 }

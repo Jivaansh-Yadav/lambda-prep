@@ -8,6 +8,7 @@ import {
 import { buildFlickySystemPrompt } from './ai-context-server';
 import { buildFlikyLibrarySteps } from './ai-web-search-server';
 import { searchAndReadCisceLibrary } from './cisce-rag-server';
+import { selectPublicWikiContext } from './fliky-public-wiki-server';
 import type { AiPageContextPayload } from './active-pdf-context';
 import type { AiStreamEvent } from './ai-stream-client';
 import type { AdminAnalyticsContextPayload, AiAttachment, AiMessage } from './ai-types';
@@ -15,6 +16,7 @@ import { getDb, getEnvVar, nowIso, todayIST } from './db';
 import {
   buildServerFallbackUserId,
   extractLatestStudentPrompt,
+  normalizeFlickyPromptOutcome,
   sanitizeFlickyUserId,
 } from './flicky-prompt-log';
 import { AI_DEFAULT_CONFIG, streamNemotronChat } from './nvidia-nemotron-server';
@@ -158,20 +160,14 @@ function sanitizePageContext(raw: unknown): AiPageContextPayload | null {
 async function logStudentPrompt(
   userId: string,
   messages: readonly AiMessage[],
-  outcome: { ok: boolean; httpStatus?: number | undefined },
+  outcome: { ok: boolean; httpStatus?: number | null | undefined; errorCode?: string | undefined },
 ): Promise<void> {
   const db = getDb();
   if (!db) return;
   const info = extractLatestStudentPrompt(messages);
   if (!info) return;
   const nowDate = new Date();
-  const responded = outcome.ok ? 1 : 0;
-  const httpStatus =
-    typeof outcome.httpStatus === 'number' && Number.isFinite(outcome.httpStatus)
-      ? Math.trunc(outcome.httpStatus)
-      : outcome.ok
-        ? 200
-        : null;
+  const { responded, httpStatus } = normalizeFlickyPromptOutcome(outcome);
   try {
     await ensureV6PromptAndInboxSchema(db);
     await db
@@ -339,6 +335,16 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
       if (!isAdmin) activeStudentStreams.add(lockKey);
       let collectedReply = '';
       const collectedSources = [...internalSources];
+      let promptLogged = false;
+      const logOnce = async (outcome: {
+        ok: boolean;
+        httpStatus?: number | null | undefined;
+        errorCode?: string | undefined;
+      }) => {
+        if (isAdmin || promptLogged) return;
+        promptLogged = true;
+        await logStudentPrompt(distinctUserId, messages, outcome);
+      };
       try {
         for (const st of steps) {
           emit({ type: 'status', step: st.step, message: st.message });
@@ -360,7 +366,8 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           emit({ type: 'sources', items: cisceRag.sources });
         }
 
-        const groundedSystemPrompt = `${buildFlickySystemPrompt(pageContext)}${doxxmarksContext}${cisceRag.contextText}`;
+        const publicWikiContext = selectPublicWikiContext(lastQuery, pageContext?.pathname);
+        const groundedSystemPrompt = `${buildFlickySystemPrompt(pageContext)}${doxxmarksContext}${cisceRag.contextText}${publicWikiContext}`;
 
         const outcome = await streamNemotronChat({
           keyName: 'NVIDIA_FLICKY_API_KEY',
@@ -370,6 +377,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           timeoutMs: AI_DEFAULT_CONFIG.studentTimeoutMs,
           errorStyle: 'flicky',
           enableWebSearch: true,
+          enableGithubTool: true,
           signal,
           onStatus: (st) => emit({ type: 'status', step: st.step, message: st.message }),
           onSources: (items) => {
@@ -382,30 +390,55 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           },
         });
 
-        if (outcome.ok && answerCacheKey && collectedReply.trim()) {
+        const hasVisibleReply = collectedReply.trim().length > 0;
+        const normalized = normalizeFlickyPromptOutcome({
+          ok: outcome.ok && hasVisibleReply,
+          httpStatus:
+            outcome.httpStatus ??
+            (outcome.ok && !hasVisibleReply ? 502 : undefined),
+          errorCode:
+            outcome.errorCode ??
+            (outcome.ok && !hasVisibleReply ? 'upstream' : undefined),
+        });
+        const isTrueSuccess = normalized.responded === 1;
+
+        if (isTrueSuccess && normalized.httpStatus === 200 && answerCacheKey && hasVisibleReply) {
           const dedupedSources = Array.from(
             new Map(collectedSources.map((s) => [`${s.url}|${s.title}`, s])).values(),
           );
           setCachedStudentAnswer(answerCacheKey, collectedReply, dedupedSources);
         }
 
-        if (!isAdmin) {
-          await logStudentPrompt(distinctUserId, messages, {
-            ok: outcome.ok,
-            httpStatus: outcome.httpStatus,
-          });
-        }
+        await logOnce({
+          ok: isTrueSuccess,
+          httpStatus: normalized.httpStatus,
+          errorCode: isTrueSuccess ? undefined : (outcome.errorCode ?? 'upstream'),
+        });
 
-        if (outcome.ok) {
-          emit({ type: 'done', httpStatus: outcome.httpStatus ?? 200 });
+        if (isTrueSuccess) {
+          emit({ type: 'done', httpStatus: normalized.httpStatus ?? 200 });
         } else {
           emit({
             type: 'error',
             message: outcome.errorMessage ?? 'Fliky hit a snag. Try once more.',
-            httpStatus: outcome.httpStatus,
-            errorCode: outcome.errorCode,
+            httpStatus: normalized.httpStatus ?? undefined,
+            errorCode: outcome.errorCode ?? 'upstream',
           });
         }
+      } catch (err) {
+        const failStatus = signal.aborted ? 499 : 502;
+        console.error('[flicky-stream] unexpected error:', err);
+        await logOnce({
+          ok: false,
+          httpStatus: failStatus,
+          errorCode: 'upstream',
+        });
+        emit({
+          type: 'error',
+          message: signal.aborted ? 'Request cancelled.' : 'Fliky hit a snag. Try once more.',
+          httpStatus: failStatus,
+          errorCode: 'upstream',
+        });
       } finally {
         activeStudentStreams.delete(lockKey);
       }

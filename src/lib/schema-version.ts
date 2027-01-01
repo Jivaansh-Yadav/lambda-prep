@@ -1,6 +1,6 @@
 // Single source of truth for the expected Cloudflare D1 schema version.
 // Bump this whenever a new migration/table is added to `schema.sql`.
-export const EXPECTED_SCHEMA_VERSION = 6;
+export const EXPECTED_SCHEMA_VERSION = 7;
 
 export const EXPECTED_SCHEMA_TABLES = [
   'site_daily_stats',
@@ -12,6 +12,7 @@ export const EXPECTED_SCHEMA_TABLES = [
   'resource_bookmarks',
   'bookmark_daily_stats',
   'flicky_student_prompts',
+  'student_streaks',
   'schema_version',
 ] as const;
 

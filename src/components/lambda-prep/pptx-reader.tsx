@@ -85,6 +85,7 @@ export function PptxReader({
   onToggleFullscreen,
   onCacheSourceChange,
   onInkDocChange,
+  onQuotaFallback,
   labels,
 }: DocumentReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -114,6 +115,7 @@ export function PptxReader({
     offlineBytes,
     reloadNonce,
     onCacheSourceChange,
+    onQuotaFallback,
   });
 
   const [deck, setDeck] = useState<PptxDeckOutline | null>(null);

@@ -1,6 +1,7 @@
 import { formatFileSize } from '@/lib/format';
 import { classes, SITE_URL, sortBySubjectOrder } from '@/lib/lambda-prep';
 import {
+  buildResourceShareUrl,
   flattenFolderFilesWithPath,
   getFileKind,
   getGroupLabel,
@@ -23,6 +24,9 @@ export interface HubResource {
   group: string;
   sizeLabel: string | null;
   modifiedTime: string | null;
+  /** Relative in-app Lambda Prep resource URL (`/resources/cisce?...` or `/resources/community?...`). */
+  path: string;
+  /** Canonical full Lambda Prep URL (`https://lambda-prep.pages.dev/resources/...`) for SEO JSON-LD. */
   url: string;
 }
 
@@ -117,11 +121,32 @@ function toSizeLabel(size: ResourceItem['size']): string | null {
   return formatFileSize(numeric);
 }
 
-function driveViewUrl(id: string): string {
-  return `https://drive.google.com/file/d/${id}/view`;
+function buildLambdaPrepLinks(
+  item: ResourceItem,
+  source: HubSource,
+  classSlug: string,
+  subject: string,
+): { path: string; url: string } {
+  const sourcePath = source === 'cisce' ? '/resources/cisce' : '/resources/community';
+  const url = buildResourceShareUrl({
+    origin: SITE_URL,
+    sourcePath,
+    classSlug,
+    subject,
+    item,
+  });
+  const path = url.startsWith(SITE_URL) ? url.slice(SITE_URL.length) : url;
+  return { path, url };
 }
 
-function toHubResource(item: ResourceItem, source: HubSource, group: string): HubResource {
+function toHubResource(
+  item: ResourceItem,
+  source: HubSource,
+  group: string,
+  classSlug: string,
+  subject: string,
+): HubResource {
+  const links = buildLambdaPrepLinks(item, source, classSlug, subject);
   return {
     id: item.id,
     title: stripExtension(item.name),
@@ -131,7 +156,8 @@ function toHubResource(item: ResourceItem, source: HubSource, group: string): Hu
     group,
     sizeLabel: toSizeLabel(item.size),
     modifiedTime: item.modifiedTime ?? null,
-    url: driveViewUrl(item.id),
+    path: links.path,
+    url: links.url,
   };
 }
 
@@ -332,10 +358,11 @@ export async function loadSubjectHub(
     const generalGroups = groupedLoose.filter(g => g.group.toLowerCase() === 'general');
     const otherGroups = groupedLoose.filter(g => g.group.toLowerCase() !== 'general');
 
+    const resolvedSubject = subjectData.subject || match.subject;
     const pushResource = (item: ResourceItem, groupLabel: string) => {
       if (seenIds.has(item.id)) return;
       seenIds.add(item.id);
-      resources.push(toHubResource(item, source, groupLabel));
+      resources.push(toHubResource(item, source, groupLabel, classMeta.slug, resolvedSubject));
       if (source === 'cisce') cisceCount += 1;
       else communityCount += 1;
     };

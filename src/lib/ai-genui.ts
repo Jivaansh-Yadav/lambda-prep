@@ -26,11 +26,15 @@ export type AiFrontendActionKind =
   | 'set_theme'
   | 'toggle_doodles'
   | 'open_pdf_picker'
+  | 'open_fliky_tab'
+  | 'control_focus_timer'
+  | 'toggle_pdf_invert'
   | 'navigate';
 
 export interface AiFrontendActionData {
   action: AiFrontendActionKind;
   value?: string | boolean | undefined;
+  presetId?: '25-5' | '50-10' | '15-3' | undefined;
   label?: string | undefined;
   to?: string | undefined;
 }
@@ -40,8 +44,15 @@ const ALLOWED_ACTION_KINDS = new Set<AiFrontendActionKind>([
   'set_theme',
   'toggle_doodles',
   'open_pdf_picker',
+  'open_fliky_tab',
+  'control_focus_timer',
+  'toggle_pdf_invert',
   'navigate',
 ]);
+
+const ALLOWED_FLIKY_TABS = new Set(['chat', 'countdown', 'pomodoro', 'updates']);
+const ALLOWED_TIMER_COMMANDS = new Set(['start', 'pause', 'reset', 'toggle']);
+const ALLOWED_TIMER_PRESETS = new Set(['25-5', '50-10', '15-3']);
 
 const ALLOWED_NAV_PREFIXES = [
   '/',
@@ -62,6 +73,20 @@ function safeJsonParse(raw: string): unknown {
   } catch {
     return null;
   }
+}
+
+function coerceOptionalBoolean(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') {
+    if (raw === 1) return true;
+    if (raw === 0) return false;
+  }
+  if (typeof raw === 'string') {
+    const norm = raw.trim().toLowerCase();
+    if (norm === 'true' || norm === '1' || norm === 'on' || norm === 'yes') return true;
+    if (norm === 'false' || norm === '0' || norm === 'off' || norm === 'no') return false;
+  }
+  return undefined;
 }
 
 function normalizeQuizQuestion(item: unknown): AiQuizQuestion | null {
@@ -124,7 +149,6 @@ export function parseAiQuizBlock(raw: string): AiQuizData | null {
     return questions.length > 0 ? { title, questions } : null;
   }
 
-  // Single-question shorthand: { question, options, answer, explanation? }
   const single = normalizeQuizQuestion(rec);
   return single ? { title, questions: [single] } : null;
 }
@@ -163,7 +187,6 @@ export function parseAiFlashcardBlock(raw: string): AiFlashcardDeckData | null {
     return cards.length > 0 ? { title, cards } : null;
   }
 
-  // Single-card shorthand: { front, back }
   const single = normalizeFlashcard(rec);
   return single ? { title, cards: [single] } : null;
 }
@@ -176,7 +199,7 @@ function isAllowedInternalRoute(to: string): boolean {
   );
 }
 
-/** Parses a fenced ```action JSON block strictly against the allowlisted frontend toolset. */
+/** Parses a fenced or bare action JSON block strictly against the allowlisted frontend toolset. */
 export function parseAiActionBlock(raw: string): AiFrontendActionData | null {
   const parsed = safeJsonParse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -194,9 +217,26 @@ export function parseAiActionBlock(raw: string): AiFrontendActionData | null {
     return { action, value: val, label };
   }
 
-  if (action === 'toggle_doodles') {
-    const val = typeof rec.value === 'boolean' ? rec.value : undefined;
+  if (action === 'toggle_doodles' || action === 'toggle_pdf_invert') {
+    const val = coerceOptionalBoolean(rec.value);
     return { action, value: val, label };
+  }
+
+  if (action === 'open_fliky_tab') {
+    const val = typeof rec.value === 'string' ? rec.value.trim().toLowerCase() : 'chat';
+    if (!ALLOWED_FLIKY_TABS.has(val)) return null;
+    return { action, value: val, label };
+  }
+
+  if (action === 'control_focus_timer') {
+    const valRaw = typeof rec.value === 'string' ? rec.value.trim().toLowerCase() : 'toggle';
+    const cmd = valRaw === 'resume' ? 'start' : valRaw === 'stop' ? 'pause' : valRaw;
+    if (!ALLOWED_TIMER_COMMANDS.has(cmd)) return null;
+    const presetRaw =
+      typeof rec.presetId === 'string' && ALLOWED_TIMER_PRESETS.has(rec.presetId.trim())
+        ? (rec.presetId.trim() as '25-5' | '50-10' | '15-3')
+        : undefined;
+    return { action, value: cmd, presetId: presetRaw, label };
   }
 
   if (action === 'navigate') {
@@ -211,4 +251,138 @@ export function parseAiActionBlock(raw: string): AiFrontendActionData | null {
   }
 
   return { action, label };
+}
+
+/**
+ * Wraps bare standalone `{"action":...}` JSON lines into ```action code blocks
+ * so AiMarkdown renders an interactive control chip instead of raw JSON.
+ */
+export function wrapBareActionJsonBlocks(markdown: string): string {
+  if (!markdown || !markdown.includes('"action"')) return markdown;
+  const segments = markdown.split(/(```[\s\S]*?```)/g);
+  return segments
+    .map((segment, idx) => {
+      if (idx % 2 === 1) return segment;
+      return segment.replace(/^[ \t]*(\{[^\n]*?"action"[^\n]*\})[ \t]*$/gm, (full, jsonCandidate: string) => {
+        const parsed = parseAiActionBlock(jsonCandidate);
+        return parsed ? `\n\`\`\`action\n${jsonCandidate.trim()}\n\`\`\`\n` : full;
+      });
+    })
+    .join('');
+}
+
+/**
+ * Extracts all valid frontend actions from an assistant reply (both fenced ```action blocks
+ * and bare single-line `{"action":...}` JSON objects).
+ */
+export function extractAiActionsFromContent(content: string): AiFrontendActionData[] {
+  if (!content) return [];
+  const actions: AiFrontendActionData[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (item: AiFrontendActionData | null) => {
+    if (!item) return;
+    const key = JSON.stringify([item.action, item.value ?? null, item.presetId ?? null, item.to ?? null]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    actions.push(item);
+  };
+
+  const fencedRegex = /```action\s*\n([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fencedRegex.exec(content)) !== null) {
+    pushUnique(parseAiActionBlock(match[1] ?? ''));
+  }
+
+  const outsideFences = content.split(/```[\s\S]*?```/g);
+  const bareLineRegex = /^[ \t]*(\{[^\n]*?"action"[^\n]*\})[ \t]*$/gm;
+  for (const part of outsideFences) {
+    let lineMatch: RegExpExecArray | null;
+    while ((lineMatch = bareLineRegex.exec(part)) !== null) {
+      pushUnique(parseAiActionBlock(lineMatch[1] ?? ''));
+    }
+  }
+
+  return actions;
+}
+
+/**
+ * Deterministic fallback intent resolver for clear student site-control requests when
+ * an LLM reply acknowledges a command in prose without emitting a structured action block.
+ */
+export function resolveDirectSiteControlIntent(userPrompt: string): AiFrontendActionData[] {
+  const q = userPrompt.trim().toLowerCase();
+  if (!q || q.length > 220) return [];
+
+  const actions: AiFrontendActionData[] = [];
+
+  // Doodles / Fliky GRR / Lone Wanderer / Family Man
+  if (
+    /\b(shut up|be quiet|keep quiet|go quiet|mute doodles?|turn doodles? off|disable doodles?|hide doodles?|stop doodles?|no doodles?|lone wanderer|turn yourself off|turn fliky off|turn off yourself)\b/.test(
+      q,
+    ) ||
+    /\b(?:don'?t|do not|stop|no more|quit)\s+(?:grr|grring|scold|scolding|bark|laser)\b/.test(q) ||
+    (/\b(?:grr|grring|scold|scolding)\b/.test(q) && /\b(?:off|stop|no more|never|quit|quiet)\b/.test(q))
+  ) {
+    actions.push({ action: 'toggle_doodles', value: false });
+  } else if (
+    /\b(turn doodles? on|enable doodles?|show doodles?|bring doodles? back|family man|unmute doodles?|wake doodles? up)\b/.test(
+      q,
+    )
+  ) {
+    actions.push({ action: 'toggle_doodles', value: true });
+  }
+
+  // Theme controls
+  if (/\b(dark mode|dark theme|night mode|switch to dark|set theme to dark|turn on dark)\b/.test(q)) {
+    actions.push({ action: 'set_theme', value: 'dark' });
+  } else if (
+    /\b(light mode|light theme|day mode|switch to light|set theme to light|turn on light)\b/.test(q)
+  ) {
+    actions.push({ action: 'set_theme', value: 'light' });
+  } else if (/\b(system theme|auto theme|default theme)\b/.test(q)) {
+    actions.push({ action: 'set_theme', value: 'system' });
+  } else if (/\b(toggle theme|switch theme|flip theme)\b/.test(q)) {
+    actions.push({ action: 'toggle_theme' });
+  }
+
+  // PDF dark reading / invert mode
+  if (
+    /\b(invert(?:ed)? pdf|pdf dark(?: reading)? mode|dark pdf|toggle pdf invert)\b/.test(q)
+  ) {
+    const val = /\b(off|disable|normal)\b/.test(q)
+      ? false
+      : /\b(on|enable)\b/.test(q)
+        ? true
+        : undefined;
+    actions.push({ action: 'toggle_pdf_invert', value: val });
+  }
+
+  // Focus / Pomodoro timer
+  if (/\b(start|begin|resume)\b.*\b(timer|pomodoro|focus)\b/.test(q)) {
+    actions.push({ action: 'control_focus_timer', value: 'start' });
+  } else if (/\b(pause|stop)\b.*\b(timer|pomodoro|focus)\b/.test(q)) {
+    actions.push({ action: 'control_focus_timer', value: 'pause' });
+  } else if (/\b(reset)\b.*\b(timer|pomodoro|focus)\b/.test(q)) {
+    actions.push({ action: 'control_focus_timer', value: 'reset' });
+  } else if (/\b(open|show|switch to)\b.*\b(pomodoro|focus tab|focus timer)\b/.test(q)) {
+    actions.push({ action: 'open_fliky_tab', value: 'pomodoro' });
+  } else if (/\b(open|show|switch to)\b.*\b(exam countdown|countdown tab)\b/.test(q)) {
+    actions.push({ action: 'open_fliky_tab', value: 'countdown' });
+  } else if (/\b(open|show|switch to)\b.*\b(updates? tab|notifications? tab)\b/.test(q)) {
+    actions.push({ action: 'open_fliky_tab', value: 'updates' });
+  }
+
+  // Explicit route navigation
+  if (/\b(open|go to|navigate to|take me to|show me)\b/.test(q)) {
+    if (/\b(bookmarks?|saved)\b/.test(q)) actions.push({ action: 'navigate', to: '/bookmarks' });
+    else if (/\b(timetables?|exam dates?|date sheet)\b/.test(q))
+      actions.push({ action: 'navigate', to: '/timetables' });
+    else if (/\b(offline)\b/.test(q)) actions.push({ action: 'navigate', to: '/offline' });
+    else if (/\b(contribute|upload)\b/.test(q))
+      actions.push({ action: 'navigate', to: '/contribute' });
+    else if (/\b(resources?|library|search)\b/.test(q))
+      actions.push({ action: 'navigate', to: '/resources' });
+  }
+
+  return actions;
 }

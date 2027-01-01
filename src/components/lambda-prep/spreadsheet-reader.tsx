@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { escapeCsvCell } from "@/lib/csv-escape";
 import {
   ArrowDown,
   ArrowUp,
@@ -54,6 +55,7 @@ export function SpreadsheetReader({
   isFullscreen,
   onToggleFullscreen,
   onCacheSourceChange,
+  onQuotaFallback,
   labels,
 }: DocumentReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -68,6 +70,7 @@ export function SpreadsheetReader({
     offlineBytes,
     reloadNonce,
     onCacheSourceChange,
+    onQuotaFallback,
   });
 
   const [sheets, setSheets] = useState<ParsedSheet[]>([]);
@@ -218,11 +221,9 @@ export function SpreadsheetReader({
 
   const buildCsvString = () => {
     if (!activeSheet) return "";
-    const esc = (v: string) =>
-      /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
     return [
-      activeSheet.headers.map(esc).join(","),
-      ...processedRows.map((row) => row.map(esc).join(",")),
+      activeSheet.headers.map((h) => escapeCsvCell(h)).join(","),
+      ...processedRows.map((row) => row.map((cell) => escapeCsvCell(cell)).join(",")),
     ].join("\n");
   };
 

@@ -60,8 +60,10 @@ import { AnalyticsExportMenu } from './export-menu';
 import { buildAnalyticsExportSections, type ExportMeta } from '@/lib/admin-export';
 import { AdminCardInfo, AdminInfoNote } from './info-popover';
 import type { AdminD1UsageResult } from '@/lib/admin-d1-usage-server';
+import type { AdminFunctionsUsageResult } from '@/lib/admin-functions-usage-server';
 import type { AdminFlickyPromptsResult } from '@/lib/admin-flicky-prompts-server';
 import { D1UsagePanel } from './d1-usage-panel';
+import { FunctionStatusPanel } from './function-status-panel';
 import { FlickyPromptsPanel } from './flicky-prompts-panel';
 import { SummaryTopPagesTable } from './pages-matrix';
 import {
@@ -99,6 +101,9 @@ export interface DeepAnalyticsViewProps {
   d1Usage?: AdminD1UsageResult | null;
   d1UsageLoading?: boolean;
   onRefreshD1Usage?: () => void;
+  functionsUsage?: AdminFunctionsUsageResult | null;
+  functionsUsageLoading?: boolean;
+  onRefreshFunctionsUsage?: () => void;
   flickyPrompts?: AdminFlickyPromptsResult | null;
   flickyPromptsLoading?: boolean;
   loading: boolean;
@@ -118,6 +123,9 @@ export function DeepAnalyticsView({
   d1Usage = null,
   d1UsageLoading = false,
   onRefreshD1Usage,
+  functionsUsage = null,
+  functionsUsageLoading = false,
+  onRefreshFunctionsUsage,
   flickyPrompts = null,
   flickyPromptsLoading = false,
   loading,
@@ -130,6 +138,9 @@ export function DeepAnalyticsView({
   const [deviceFilter, setDeviceFilter] = useState('all');
   const [audienceOrder, setAudienceOrder] = useState<'visits' | 'activeTime' | 'label'>('visits');
   const [audienceView, setAudienceView] = useState<'bars' | 'table'>('bars');
+  const [showAllSections, setShowAllSections] = useState(false);
+  const [showAllSummarySearches, setShowAllSummarySearches] = useState(false);
+  const [expandedAudienceTables, setExpandedAudienceTables] = useState<Record<string, boolean>>({});
 
   const merged = useMemo(
     () => mergeDeepAnalytics({ traffic, rum, engagement, campaign, doxx }),
@@ -289,8 +300,8 @@ export function DeepAnalyticsView({
     const topCountries = merged.countries.slice(0, 6);
     const maxRef = Math.max(1, ...topReferrers.map((r) => r.primaryCount));
     const maxCountry = Math.max(1, ...topCountries.map((c) => c.primaryCount));
-    const topSearches = merged.searchTerms.slice(0, 8);
-    const maxSearch = Math.max(1, ...topSearches.map((t) => t.searches));
+    const topSearches = showAllSummarySearches ? merged.searchTerms.slice(0, 12) : merged.searchTerms.slice(0, 5);
+    const maxSearch = Math.max(1, ...merged.searchTerms.slice(0, 12).map((t) => t.searches));
 
     return (
       <div className="space-y-6">
@@ -455,6 +466,32 @@ export function DeepAnalyticsView({
                     id: 'trend',
                     title: 'Traffic & Engagement Trend',
                     subtitle: merged.bucket === 'hour' ? 'Hourly bucket breakdown.' : 'Daily bucket breakdown.',
+                    accent: [59, 102, 245],
+                    charts:
+                      summaryTrend.length >= 2
+                        ? [
+                            {
+                              type: 'line',
+                              title: 'Views & Sessions Trend',
+                              subtitle: merged.bucket === 'hour' ? 'Hourly trajectory' : 'Daily trajectory',
+                              labels: summaryTrend.map((pt) =>
+                                merged.bucket === 'hour' ? formatHourLabel(pt.key) : formatDayLabel(pt.key),
+                              ),
+                              series: [
+                                {
+                                  label: 'Views',
+                                  color: [59, 102, 245],
+                                  values: summaryTrend.map((pt) => pt.views),
+                                },
+                                {
+                                  label: 'Sessions',
+                                  color: [34, 139, 93],
+                                  values: summaryTrend.map((pt) => pt.sessions),
+                                },
+                              ],
+                            },
+                          ]
+                        : [],
                     headers: ['Bucket', 'Views', 'Sessions', 'Avg Read (s)'],
                     rows: summaryTrend.map((pt) => [pt.key, pt.views, pt.sessions, pt.readingSec]),
                   },
@@ -734,6 +771,31 @@ export function DeepAnalyticsView({
                     id: 'top-pages',
                     title: 'Top Pages Summary',
                     subtitle: `Top 20 routes ranked by views (${rangeLabel}).`,
+                    accent: [51, 65, 85],
+                    charts:
+                      merged.pages.length > 0
+                        ? [
+                            {
+                              type: 'bar',
+                              title: 'Top routes by combined views',
+                              items: merged.pages.slice(0, 12).map((p, idx) => ({
+                                label: p.path,
+                                value: p.mergedViews,
+                                displayValue: `${p.mergedViews.toLocaleString()}${p.avgActiveMs > 0 ? ` (${formatDurationMs(p.avgActiveMs)})` : ''}`,
+                                color: (
+                                  [
+                                    [59, 102, 245],
+                                    [34, 139, 93],
+                                    [124, 77, 204],
+                                    [201, 138, 28],
+                                    [30, 138, 138],
+                                    [201, 74, 88],
+                                  ] as const
+                                )[idx % 6] as [number, number, number],
+                              })),
+                            },
+                          ]
+                        : [],
                     headers: ['Page', 'Section', 'Views', 'Avg reading', 'Avg scroll %', 'Bounce %'],
                     rows: merged.pages.slice(0, 20).map((p) => [
                       p.path,
@@ -881,6 +943,19 @@ export function DeepAnalyticsView({
                   </li>
                 ))}
               </ul>
+            )}
+            {merged.searchTerms.length > 5 && (
+              <div className="mt-3 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowAllSummarySearches((prev) => !prev)}
+                  className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  {showAllSummarySearches
+                    ? 'Show top 5'
+                    : `View more (${Math.min(merged.searchTerms.length, 12) - 5} more)`}
+                </button>
+              </div>
             )}
           </AdminPanel>
         </div>
@@ -1171,6 +1246,37 @@ export function DeepAnalyticsView({
                   id: 'detailed-trend',
                   title: 'Detailed Trend Series',
                   subtitle: merged.bucket === 'hour' ? 'Hourly buckets (UTC ISO).' : 'Daily buckets.',
+                  accent: [59, 102, 245],
+                  charts:
+                    merged.trendSeries.length >= 2
+                      ? [
+                          {
+                            type: 'line',
+                            title: 'Edge Page Loads vs D1 In-site Views',
+                            subtitle: merged.bucket === 'hour' ? 'Hourly comparison' : 'Daily comparison',
+                            labels: merged.trendSeries.map((pt) =>
+                              merged.bucket === 'hour' ? formatHourLabel(pt.key) : formatDayLabel(pt.key),
+                            ),
+                            series: [
+                              {
+                                label: 'Edge Loads',
+                                color: [59, 102, 245],
+                                values: merged.trendSeries.map((pt) => pt.cfPageLoads ?? 0),
+                              },
+                              {
+                                label: 'D1 Views',
+                                color: [34, 139, 93],
+                                values: merged.trendSeries.map((pt) => pt.d1PageViews ?? 0),
+                              },
+                              {
+                                label: 'D1 Sessions',
+                                color: [124, 77, 204],
+                                values: merged.trendSeries.map((pt) => pt.d1Sessions ?? 0),
+                              },
+                            ],
+                          },
+                        ]
+                      : [],
                   headers: ['Bucket', 'Edge Loads', 'D1 Views', 'CF Visits', 'D1 Sessions', 'Avg Read (s)', 'Bounce %'],
                   rows: merged.trendSeries.map((pt) => [
                     pt.key,
@@ -1403,7 +1509,7 @@ export function DeepAnalyticsView({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {merged.sections.map((s) => (
+                    {(showAllSections ? merged.sections : merged.sections.slice(0, 6)).map((s) => (
                       <TableRow key={s.key}>
                         <TableCell className="px-3 py-2 text-sm font-medium">{s.label}</TableCell>
                         <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums text-primary">
@@ -1422,6 +1528,17 @@ export function DeepAnalyticsView({
                     ))}
                   </TableBody>
                 </Table>
+                {merged.sections.length > 6 && (
+                  <div className="flex justify-center border-t border-border py-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllSections((prev) => !prev)}
+                      className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                    >
+                      {showAllSections ? 'Show less' : `View more (${merged.sections.length - 6} more)`}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1514,37 +1631,59 @@ export function DeepAnalyticsView({
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-            {detailedDimensionRows.map((group) => (
-              <div key={group.title} className="overflow-x-auto rounded-xl border border-border">
-                <div className="border-b border-border bg-muted px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  {group.title} ({group.rows.length})
-                </div>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="px-3 py-2 text-xs">Value</TableHead>
-                      <TableHead className="px-3 py-2 text-right text-xs text-[var(--purple-ink)]">RUM</TableHead>
-                      <TableHead className="px-3 py-2 text-right text-xs text-[var(--green-ink)]">D1</TableHead>
-                      <TableHead className="px-3 py-2 text-right text-xs">Share</TableHead>
-                      <TableHead className="px-3 py-2 text-right text-xs">Avg time</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {group.rows.slice(0, 20).map((r) => (
-                      <TableRow key={r.value}>
-                        <TableCell className="max-w-[180px] truncate px-3 py-2 font-mono text-xs font-medium">{group.format(r.value)}</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--purple-ink)]">{r.rumVisits.toLocaleString()}</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--green-ink)]">{r.d1Views.toLocaleString()}</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-muted-foreground">{r.sharePct.toFixed(1)}%</TableCell>
-                        <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--teal-ink)]">
-                          {r.avgActiveMs > 0 ? formatDurationMs(r.avgActiveMs) : '—'}
-                        </TableCell>
+            {detailedDimensionRows.map((group) => {
+              const isExpanded = Boolean(expandedAudienceTables[group.title]);
+              const visibleRows = isExpanded ? group.rows.slice(0, 20) : group.rows.slice(0, 6);
+              return (
+                <div key={group.title} className="overflow-x-auto rounded-xl border border-border">
+                  <div className="border-b border-border bg-muted px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {group.title} ({group.rows.length})
+                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="px-3 py-2 text-xs">Value</TableHead>
+                        <TableHead className="px-3 py-2 text-right text-xs text-[var(--purple-ink)]">RUM</TableHead>
+                        <TableHead className="px-3 py-2 text-right text-xs text-[var(--green-ink)]">D1</TableHead>
+                        <TableHead className="px-3 py-2 text-right text-xs">Share</TableHead>
+                        <TableHead className="px-3 py-2 text-right text-xs">Avg time</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            ))}
+                    </TableHeader>
+                    <TableBody>
+                      {visibleRows.map((r) => (
+                        <TableRow key={r.value}>
+                          <TableCell className="max-w-[180px] truncate px-3 py-2 font-mono text-xs font-medium">{group.format(r.value)}</TableCell>
+                          <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--purple-ink)]">{r.rumVisits.toLocaleString()}</TableCell>
+                          <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--green-ink)]">{r.d1Views.toLocaleString()}</TableCell>
+                          <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-muted-foreground">{r.sharePct.toFixed(1)}%</TableCell>
+                          <TableCell className="px-3 py-2 text-right font-mono text-xs tabular-nums text-[var(--teal-ink)]">
+                            {r.avgActiveMs > 0 ? formatDurationMs(r.avgActiveMs) : '—'}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                  {group.rows.length > 6 && (
+                    <div className="flex justify-center border-t border-border py-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedAudienceTables((prev) => ({
+                            ...prev,
+                            [group.title]: !isExpanded,
+                          }))
+                        }
+                        className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                      >
+                        {isExpanded
+                          ? 'Show less'
+                          : `View more (${Math.min(group.rows.length, 20) - 6} more)`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
 
             <div className="overflow-x-auto rounded-xl border border-border">
               <div className="border-b border-border bg-muted px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -1558,7 +1697,10 @@ export function DeepAnalyticsView({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {merged.browsers.slice(0, 20).map((b) => (
+                  {(expandedAudienceTables['Browsers']
+                    ? merged.browsers.slice(0, 20)
+                    : merged.browsers.slice(0, 6)
+                  ).map((b) => (
                     <TableRow key={b.label}>
                       <TableCell className="px-3 py-2 text-sm font-medium">{b.label}</TableCell>
                       <TableCell className="px-3 py-2 text-right font-mono text-sm tabular-nums">{b.visits.toLocaleString()}</TableCell>
@@ -1566,6 +1708,24 @@ export function DeepAnalyticsView({
                   ))}
                 </TableBody>
               </Table>
+              {merged.browsers.length > 6 && (
+                <div className="flex justify-center border-t border-border py-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedAudienceTables((prev) => ({
+                        ...prev,
+                        Browsers: !prev['Browsers'],
+                      }))
+                    }
+                    className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                  >
+                    {expandedAudienceTables['Browsers']
+                      ? 'Show less'
+                      : `View more (${Math.min(merged.browsers.length, 20) - 6} more)`}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1594,6 +1754,13 @@ export function DeepAnalyticsView({
           {...(onRefreshD1Usage ? { onRefresh: onRefreshD1Usage } : {})}
         />
       )}
+
+      {/* Cloudflare Functions daily quota & API endpoint invocation breakdown */}
+      <FunctionStatusPanel
+        functionsUsage={functionsUsage}
+        loading={functionsUsageLoading}
+        {...(onRefreshFunctionsUsage ? { onRefresh: onRefreshFunctionsUsage } : {})}
+      />
     </div>
   );
 }

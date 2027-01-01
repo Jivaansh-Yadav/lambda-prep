@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ChevronRight,
@@ -48,6 +48,10 @@ import {
   getAdminD1Usage,
   type AdminD1UsageResult,
 } from '@/lib/admin-d1-usage-server';
+import {
+  getAdminFunctionsUsage,
+  type AdminFunctionsUsageResult,
+} from '@/lib/admin-functions-usage-server';
 import {
   getAdminFlickyPrompts,
   type AdminFlickyPromptsResult,
@@ -120,6 +124,7 @@ function AdminPage() {
   // null = still asking the server; false = locked; true = unlocked.
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [passcode, setPasscode] = useState('');
+  const passcodeInputRef = useRef<HTMLInputElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AdminTrafficResult | null>(null);
@@ -144,6 +149,8 @@ function AdminPage() {
   const [engagementLoading, setEngagementLoading] = useState(false);
   const [d1Usage, setD1Usage] = useState<AdminD1UsageResult | null>(null);
   const [d1UsageLoading, setD1UsageLoading] = useState(false);
+  const [functionsUsage, setFunctionsUsage] = useState<AdminFunctionsUsageResult | null>(null);
+  const [functionsUsageLoading, setFunctionsUsageLoading] = useState(false);
   const [flickyPrompts, setFlickyPrompts] = useState<AdminFlickyPromptsResult | null>(null);
   const [flickyPromptsLoading, setFlickyPromptsLoading] = useState(false);
   const [resourceStats, setResourceStats] = useState<AdminResourceStatsResult | null>(null);
@@ -411,6 +418,26 @@ function AdminPage() {
     }
   }
 
+  async function loadFunctionsUsage(forceRefresh = false) {
+    setFunctionsUsageLoading(true);
+    try {
+      const data = await getAdminFunctionsUsage({ data: { forceRefresh } });
+      setFunctionsUsage(data);
+    } catch (error) {
+      const message = error instanceof Error ? error.message.trim() : '';
+      if (/unauthor/i.test(message)) {
+        setError('Passcode rejected — unlock again.');
+        setAuthed(false);
+        void lockAdminSession();
+        setFunctionsUsage(null);
+        return;
+      }
+      setFunctionsUsage(null);
+    } finally {
+      setFunctionsUsageLoading(false);
+    }
+  }
+
   async function loadFlickyPrompts(forRange: AnalyticsRange, from = customFrom, to = customTo) {
     setFlickyPromptsLoading(true);
     try {
@@ -540,6 +567,9 @@ function AdminPage() {
     if ((!openSection || openSection === 'analytics') && !d1Usage && !d1UsageLoading) {
       void loadD1Usage(false);
     }
+    if ((!openSection || openSection === 'analytics') && !functionsUsage && !functionsUsageLoading) {
+      void loadFunctionsUsage(false);
+    }
     if ((!openSection || openSection === 'analytics' || openSection === 'ai-chat') && !flickyPrompts && !flickyPromptsLoading) {
       void loadFlickyPrompts(range);
     }
@@ -647,6 +677,8 @@ function AdminPage() {
     setCampaignResult(null);
     setDoxxResult(null);
     setEngagementResult(null);
+    setD1Usage(null);
+    setFunctionsUsage(null);
     setFlickyPrompts(null);
     setResourceStats(null);
     setResourceStatsError(null);
@@ -726,7 +758,7 @@ function AdminPage() {
 
   if (!authed) {
     return (
-      <AdminPasscodeCanvas>
+      <AdminPasscodeCanvas focusTargetRef={passcodeInputRef}>
         <form
           onSubmit={handleUnlock}
           className="w-full max-w-md space-y-6 rounded-2xl border border-border bg-card/95 p-8 shadow-lg backdrop-blur-sm"
@@ -742,6 +774,7 @@ function AdminPage() {
           </div>
           <div className="relative">
             <Input
+              ref={passcodeInputRef}
               type={showPasscode || supportsTextSecurity ? 'text' : 'password'}
               value={passcode}
               onChange={(e) => setPasscode(e.target.value)}
@@ -761,6 +794,7 @@ function AdminPage() {
             />
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => setShowPasscode((prev) => !prev)}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-xl p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
@@ -1458,6 +1492,9 @@ function AdminPage() {
             d1Usage={d1Usage}
             d1UsageLoading={d1UsageLoading}
             onRefreshD1Usage={() => void loadD1Usage(true)}
+            functionsUsage={functionsUsage}
+            functionsUsageLoading={functionsUsageLoading}
+            onRefreshFunctionsUsage={() => void loadFunctionsUsage(true)}
             flickyPrompts={flickyPrompts}
             flickyPromptsLoading={flickyPromptsLoading}
             loading={deepAnalyticsNeedsData}
@@ -1490,7 +1527,9 @@ function AdminPage() {
           />
         )}
 
-        {activeKey === 'manage' && <ManageResourcesCard initialTab={initialManageTab} />}
+        {activeKey === 'manage' && (
+          <ManageResourcesCard initialTab={initialManageTab} resourceStats={resourceStats} />
+        )}
 
         {activeKey === 'contributions' && (
           <ContributedResourcesCard onPendingCountChange={setPendingContributionsCount} />

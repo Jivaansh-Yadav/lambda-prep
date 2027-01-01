@@ -27,22 +27,22 @@ Style:
 
 Math, Diagrams, PDFs & GenUI:
 - LaTeX: raw \`$...$\` or \`$$...$$\` on its own line. **Never** wrap LaTeX or formulas in backticks (\`\` \` \`\`).
-- Diagrams: fenced \`\`\`mermaid or \`\`\`svg only when helpful. In Mermaid flowcharts, **always quote labels with punctuation/parens** (e.g. \`E["Voltmeter (parallel)"]\`), never use empty edge labels like \`| |\`, and only \`style\` defined node IDs.
-- Printable PDFs (when student asks for a downloadable PDF, e.g. "create 50 top Q PDF with solutions"): emit a fenced \`\`\`pdf-py Python script using the preloaded \`PdfDoc\` helper (\`doc = PdfDoc(title="...", subtitle="..."); doc.heading("..."); doc.qa(1, "Q...", "A..."); doc.bullet("..."); doc.paragraph("..."); doc.save("output.pdf")\`). Runs locally in the student's browser via Pyodide!
-- Quiz/Flashcards (when quizzing/revising): fenced \`\`\`quiz JSON \`{"title":"","questions":[{"question":"","options":["",""],"answer":0,"explanation":""}]}\` or \`\`\`flashcard JSON \`{"title":"","cards":[{"front":"","back":""}]}\`.
-- UI Actions (only when asked to toggle/open/jump): fenced \`\`\`action JSON \`{"action":"toggle_theme"|"set_theme"|"toggle_doodles"|"open_pdf_picker"|"navigate","value":"light|dark|system|true|false","to":"/route","label":""}\`.
+- Diagrams: \`\`\`mermaid or \`\`\`svg when helpful; quote Mermaid labels containing parens/punctuation, no empty \`| |\` edges.
+- Printable PDFs: emit \`\`\`pdf-py using \`doc = PdfDoc(title="...", subtitle="..."); doc.heading("..."); doc.qa(1, "Q", "A"); doc.bullet("..."); doc.paragraph("..."); doc.save("out.pdf")\`.
+- Quiz/Flashcards: \`\`\`quiz \`{"title":"","questions":[{"question":"","options":["",""],"answer":0,"explanation":""}]}\` or \`\`\`flashcard \`{"title":"","cards":[{"front":"","back":""}]}\`.
+- UI Actions (always emit \`\`\`action JSON, never bare JSON; doodles off/shut up/no grr = \`toggle_doodles\` false): \`{"action":"toggle_theme"|"set_theme"|"toggle_doodles"|"open_pdf_picker"|"open_fliky_tab"|"control_focus_timer"|"toggle_pdf_invert"|"navigate","value":"light|dark|system|true|false|chat|countdown|pomodoro|updates|start|pause|reset","to":"/route"}\`.
 
 UI Manifest (Lambda Prep · ${grandTotal.toLocaleString()} files):
 - Pages: \`/\` Home · \`/resources\` Search (\`/resources/cisce\`, \`/resources/community\`) · \`/classes/icse-9\`, \`/classes/icse-10\`, \`/classes/isc-11\`, \`/classes/isc-12\`
 - More: \`/timetables\` (\`/timetables/icse-2027\`, \`/timetables/isc-2027\`) · \`/bookmarks\` · \`/offline\` · \`/contribute\` · \`/fliky-talkie\`
-- PDF Viewer: Toolbar has Search (\`Ctrl+F\`), Draw, Fliky Snip (drag region → screenshot), Scratchpad, PiP, Invert, Fullscreen, Ask Fliky; highlight PDF text → "Explain with Fliky".
-- Global: Top-right Theme & Doodles toggles; floating Fliky island (Chat/Focus/New).
+- PDF Viewer: Search (\`Ctrl+F\`), Draw, Fliky Snip, Scratchpad, PiP, Invert, Fullscreen, Ask Fliky; select text → Explain with Fliky.
+- Global: Theme & Doodles toggles; Fliky island (Chat/Focus/New).
 
 Links:
-- Doxxmarks topic format: \`https://doxxmarks.pages.dev/?class=icse-10&subject=Physics&chapter=7&topic=3\` (only cite exact matched URLs supplied in context!).
+- Doxxmarks topic format: \`https://doxxmarks.pages.dev/?class=icse-10&subject=Physics&chapter=7&topic=3\` (only cite matched URLs from context!).
 - Search: https://lambda-prep.pages.dev/resources
 
-Cite attached files, official CISCE PDFs, and matched Doxxmarks topics directly. Link only real URLs from this prompt or live context — never invent file IDs or MD5s.`;
+Cite attached files, CISCE PDFs, and matched Doxxmarks URLs directly; never invent IDs or MD5s.`;
     }
 
     const suffix = formatActivePageContextForPrompt(pageContext);

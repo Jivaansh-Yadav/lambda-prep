@@ -2,12 +2,14 @@ import type {
   AdminCampaignResult,
   AdminOutboundResult,
   AdminResourceStatsResult,
+  AnalyticsRange,
 } from './admin-server';
 import type { AdminFlickyPromptsResult } from './admin-flicky-prompts-server';
 import type { ClassSubjectAnalytics } from './analytics-breakdown';
 import type { MergedDeepAnalytics } from './analytics-merge';
 import { formatDurationMs } from './engagement-metrics';
 import { formatMomentLabel, SITE_TIMEZONE, SITE_TIMEZONE_LABEL } from './time-labels';
+import { escapeCsvCell } from './csv-escape';
 
 export type ExportFormat = 'pdf' | 'md' | 'csv';
 
@@ -126,13 +128,236 @@ function sanitizePdfText(raw: unknown): string {
     .trim();
 }
 
-function escapeCsvCell(value: unknown): string {
-  const str = String(value ?? '').replace(/\r\n|\r|\n/g, ' ');
-  if (/[",]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+/**
+ * Truncates text to fit strictly inside `maxWidth` points using the provided
+ * width measurer (e.g. `doc.getTextWidth`), preventing hard overflows or overlaps.
+ */
+export function fitPdfTextToWidth(
+  raw: unknown,
+  maxWidth: number,
+  measureWidth: (text: string) => number,
+): string {
+  const clean = sanitizePdfText(raw);
+  if (!clean || maxWidth <= 0) return clean;
+  if (measureWidth(clean) <= maxWidth) return clean;
+  const suffix = '...';
+  if (measureWidth(suffix) > maxWidth) return '';
+  let lo = 0;
+  let hi = clean.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${clean.slice(0, mid).trimEnd()}${suffix}`;
+    if (measureWidth(candidate) <= maxWidth) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
   }
-  return str;
+  return lo <= 0 ? suffix : `${clean.slice(0, lo).trimEnd()}${suffix}`;
 }
+
+/**
+ * Builds PDF/MD/CSV export sections (with native vector charts + full tables)
+ * for Resource Activity & Resource Tops (`views`, `time`, `2h frames`,
+ * `activity distribution`, `ratings`, `shares`, `comments`).
+ */
+export function buildResourceStatsExportSections(
+  resourceStats: Extract<AdminResourceStatsResult, { configured: true }>,
+  rangeLabel: string,
+  options: { range?: AnalyticsRange } = {},
+): ExportSectionPayload[] {
+  const out: ExportSectionPayload[] = [];
+  const totalTimeMs = resourceStats.time.reduce((sum, r) => sum + r.activeMs, 0);
+  const totalSessions = resourceStats.time.reduce((sum, r) => sum + r.sessions, 0);
+  const totalViews = resourceStats.views.reduce((sum, r) => sum + r.viewCount, 0);
+
+  const activityDistributionItems: ExportBarItem[] = [
+    {
+      label: 'Views',
+      value: resourceStats.views.length,
+      displayValue: `${resourceStats.views.length.toLocaleString()} files (${totalViews.toLocaleString()} views)`,
+      color: ACCENT_INDIGO,
+    },
+    {
+      label: 'Time spent',
+      value: resourceStats.time.length,
+      displayValue: `${resourceStats.time.length.toLocaleString()} files (${formatDurationMs(totalTimeMs)})`,
+      color: ACCENT_TEAL,
+    },
+    {
+      label: 'Ratings',
+      value: resourceStats.ratings.length,
+      displayValue: `${resourceStats.ratings.length.toLocaleString()} files`,
+      color: ACCENT_AMBER,
+    },
+    {
+      label: 'Comments',
+      value: resourceStats.comments.length,
+      displayValue: `${resourceStats.comments.length.toLocaleString()} comments`,
+      color: [14, 165, 233],
+    },
+    {
+      label: 'Shares',
+      value: resourceStats.shares.length,
+      displayValue: `${resourceStats.shares.length.toLocaleString()} files`,
+      color: ACCENT_VIOLET,
+    },
+  ];
+
+  const topViewsChartItems: ExportBarItem[] = [...resourceStats.views]
+    .sort((a, b) => b.viewCount - a.viewCount || b.allTimeViewCount - a.allTimeViewCount)
+    .slice(0, 12)
+    .map((v, idx) => ({
+      label: v.fileName,
+      value: v.viewCount,
+      displayValue: `${v.viewCount.toLocaleString()} (${v.allTimeViewCount.toLocaleString()} all)`,
+      color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
+    }));
+
+  const viewsSectionCharts: ExportChart[] = [];
+  if (topViewsChartItems.length > 0) {
+    viewsSectionCharts.push({
+      type: 'bar',
+      title: `Top resources by views (${rangeLabel})`,
+      items: topViewsChartItems,
+    });
+  }
+  if (activityDistributionItems.some((item) => item.value > 0)) {
+    viewsSectionCharts.push({
+      type: 'bar',
+      title: `Activity distribution across signals (${rangeLabel})`,
+      items: activityDistributionItems,
+    });
+  }
+
+  if (resourceStats.views.length > 0 || viewsSectionCharts.length > 0) {
+    out.push({
+      id: 'resource-views',
+      title: `Resource File Views - All Files (${resourceStats.views.length})`,
+      subtitle: 'Every viewed resource file in this window, ranked by views with class, subject, and all-time totals.',
+      accent: ACCENT_INDIGO,
+      summaryNotes: [
+        { label: 'Window Views', value: totalViews.toLocaleString() },
+        { label: 'Active Files', value: resourceStats.views.length.toLocaleString() },
+        { label: 'Study Time', value: totalTimeMs > 0 ? formatDurationMs(totalTimeMs) : '-' },
+        { label: 'Sessions', value: totalSessions.toLocaleString() },
+      ],
+      charts: viewsSectionCharts,
+      headers: ['File Name', 'Class', 'Subject', 'Window Views', 'All-Time Views', 'Last Viewed'],
+      rows: resourceStats.views.map((v) => [
+        v.fileName,
+        v.classLabel,
+        v.subject ?? '-',
+        v.viewCount,
+        v.allTimeViewCount,
+        v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : v.lastViewedOn,
+      ]),
+    });
+  }
+
+  const topTimeChartItems: ExportBarItem[] = [...resourceStats.time]
+    .sort((a, b) => b.activeMs - a.activeMs)
+    .slice(0, 12)
+    .map((t, idx) => ({
+      label: t.fileName,
+      value: Math.round(t.activeMs / 1000),
+      displayValue: `${formatDurationMs(t.activeMs)} (${t.sessions} sess)`,
+      color: BAR_PALETTE[(idx + 2) % BAR_PALETTE.length]!,
+    }));
+
+  const timeCharts: ExportChart[] = [];
+  if (topTimeChartItems.length > 0) {
+    timeCharts.push({
+      type: 'bar',
+      title: `Top resources by reading time (${rangeLabel})`,
+      items: topTimeChartItems,
+    });
+  }
+  if (options.range === '24h' && resourceStats.timeSeries2h.length >= 2) {
+    timeCharts.push({
+      type: 'line',
+      title: 'Reading time (2-hour frames)',
+      subtitle: 'Visible study minutes grouped into 2-hour windows',
+      labels: resourceStats.timeSeries2h.map((b) => b.bucket),
+      series: [
+        {
+          label: 'Minutes',
+          color: ACCENT_TEAL,
+          values: resourceStats.timeSeries2h.map((b) => Number((b.activeMs / 60000).toFixed(1))),
+        },
+      ],
+    });
+  }
+
+  if (resourceStats.time.length > 0) {
+    out.push({
+      id: 'resource-time',
+      title: `Resource Reading Time - All Files (${resourceStats.time.length})`,
+      subtitle: 'Cumulative active reading time measured per file, sorted longest first.',
+      accent: ACCENT_AMBER,
+      charts: timeCharts,
+      headers: ['File Name', 'Class', 'Subject', 'Total Time', 'Sessions', 'Avg / Session', 'Last Active'],
+      rows: resourceStats.time.map((t) => [
+        t.fileName,
+        t.classLabel,
+        t.subject ?? '-',
+        formatDurationMs(t.activeMs),
+        t.sessions,
+        formatDurationMs(t.avgActiveMs),
+        t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : t.lastActiveOn,
+      ]),
+    });
+  }
+
+  if (resourceStats.ratings.length > 0 || resourceStats.shares.length > 0) {
+    out.push({
+      id: 'resource-ratings-shares',
+      title: `Resource Ratings (${resourceStats.ratings.length}) & Shares (${resourceStats.shares.length})`,
+      subtitle: 'Community quality ratings and share activity in the selected window.',
+      accent: ACCENT_EMERALD,
+      headers: ['Type', 'File Name', 'Class', 'Subject', 'Metric', `Last Activity (${SITE_TIMEZONE_LABEL})`],
+      rows: [
+        ...resourceStats.ratings.map((r) => [
+          'Rating',
+          r.fileName,
+          r.classLabel,
+          r.subject ?? '-',
+          `${r.average.toFixed(2)} stars (${r.count} votes)`,
+          formatMomentLabel(r.lastRatedAt),
+        ]),
+        ...resourceStats.shares.map((s) => [
+          'Share',
+          s.fileName,
+          s.classLabel,
+          s.subject ?? '-',
+          `${s.shareCount} total shares`,
+          formatMomentLabel(s.lastSharedAt),
+        ]),
+      ],
+    });
+  }
+
+  if (resourceStats.comments.length > 0) {
+    out.push({
+      id: 'resource-comments',
+      title: `Resource Comments (${resourceStats.comments.length})`,
+      subtitle: 'All student comments posted during the selected window.',
+      accent: ACCENT_VIOLET,
+      headers: ['File Name', 'Class', 'Subject', 'Comment', `Posted (${SITE_TIMEZONE_LABEL})`],
+      rows: resourceStats.comments.map((c) => [
+        c.fileName,
+        c.classLabel,
+        c.subject ?? '-',
+        c.body.replace(/\s+/g, ' ').trim(),
+        formatMomentLabel(c.createdAt),
+      ]),
+    });
+  }
+
+  return out;
+}
+
+// escapeCsvCell imported from ./csv-escape
 
 /**
  * Normalizes the raw `lambda-prep-logo.svg` markup so headless/DOM `<canvas>`
@@ -660,6 +885,21 @@ export function buildAnalyticsExportSections(
     title: isDetailed ? `All Pages - Sorted by Views (${merged.pages.length})` : 'Top Pages Summary (By Views)',
     subtitle: 'Full outer join of Cloudflare RUM paths and D1 engagement rollups across every recorded route.',
     accent: ACCENT_SLATE,
+    charts:
+      merged.pages.length > 0
+        ? [
+            {
+              type: 'bar',
+              title: 'Top routes by combined views',
+              items: merged.pages.slice(0, 12).map((p, idx) => ({
+                label: p.path,
+                value: p.mergedViews,
+                displayValue: `${p.mergedViews.toLocaleString()}${p.avgActiveMs > 0 ? ` (${formatDurationMs(p.avgActiveMs)})` : ''}`,
+                color: BAR_PALETTE[idx % BAR_PALETTE.length]!,
+              })),
+            },
+          ]
+        : [],
     headers: ['Path', 'Section', 'Views', 'D1', 'RUM', 'Total Time', 'Avg Time', 'Scroll', 'Bounce', 'Opens / Srch'],
     rows: (isDetailed ? merged.pages : merged.pages.slice(0, 30)).map((p) => [
       p.path,
@@ -685,6 +925,18 @@ export function buildAnalyticsExportSections(
         title: `All Pages - Sorted by Active Reading Time (${pagesByTime.length})`,
         subtitle: 'Routes where students spent the most total visible reading time, ranked highest first.',
         accent: ACCENT_AMBER,
+        charts: [
+          {
+            type: 'bar',
+            title: 'Top routes by active reading time',
+            items: pagesByTime.slice(0, 12).map((p, idx) => ({
+              label: p.path,
+              value: Math.round(p.totalActiveMs / 1000),
+              displayValue: `${formatDurationMs(p.totalActiveMs)} (${p.d1Views.toLocaleString()} views)`,
+              color: BAR_PALETTE[(idx + 1) % BAR_PALETTE.length]!,
+            })),
+          },
+        ],
         headers: ['Path', 'Section', 'Total Active', 'Avg Active', 'D1 Views', 'Avg Scroll', 'Bounce %'],
         rows: pagesByTime.map((p) => [
           p.path,
@@ -876,89 +1128,9 @@ export function buildAnalyticsExportSections(
     });
   }
 
-  // 12. Resource Stats
+  // 12. Resource Stats (with top views, reading time & activity charts)
   if (isDetailed && resourceStats?.configured) {
-    if (resourceStats.views.length > 0) {
-      sections.push({
-        id: 'resource-views',
-        title: `Resource File Views - All Files (${resourceStats.views.length})`,
-        subtitle: 'Every viewed resource file in this window, ranked by views with class, subject, and all-time totals.',
-        accent: ACCENT_INDIGO,
-        headers: ['File Name', 'Class', 'Subject', 'Window Views', 'All-Time Views', 'Last Viewed'],
-        rows: resourceStats.views.map((v) => [
-          v.fileName,
-          v.classLabel,
-          v.subject ?? '-',
-          v.viewCount,
-          v.allTimeViewCount,
-          v.lastViewedAt ? formatMomentLabel(v.lastViewedAt) : v.lastViewedOn,
-        ]),
-      });
-    }
-
-    if (resourceStats.time.length > 0) {
-      sections.push({
-        id: 'resource-time',
-        title: `Resource Reading Time - All Files (${resourceStats.time.length})`,
-        subtitle: 'Cumulative active reading time measured per file, sorted longest first.',
-        accent: ACCENT_AMBER,
-        headers: ['File Name', 'Class', 'Subject', 'Total Time', 'Sessions', 'Avg / Session', 'Last Active'],
-        rows: resourceStats.time.map((t) => [
-          t.fileName,
-          t.classLabel,
-          t.subject ?? '-',
-          formatDurationMs(t.activeMs),
-          t.sessions,
-          formatDurationMs(t.avgActiveMs),
-          t.lastActiveAt ? formatMomentLabel(t.lastActiveAt) : t.lastActiveOn,
-        ]),
-      });
-    }
-
-    if (resourceStats.ratings.length > 0 || resourceStats.shares.length > 0) {
-      sections.push({
-        id: 'resource-ratings-shares',
-        title: `Resource Ratings (${resourceStats.ratings.length}) & Shares (${resourceStats.shares.length})`,
-        subtitle: 'Community quality ratings and share activity in the selected window.',
-        accent: ACCENT_EMERALD,
-        headers: ['Type', 'File Name', 'Class', 'Subject', 'Metric', `Last Activity (${SITE_TIMEZONE_LABEL})`],
-        rows: [
-          ...resourceStats.ratings.map((r) => [
-            'Rating',
-            r.fileName,
-            r.classLabel,
-            r.subject ?? '-',
-            `${r.average.toFixed(2)} stars (${r.count} votes)`,
-            formatMomentLabel(r.lastRatedAt),
-          ]),
-          ...resourceStats.shares.map((s) => [
-            'Share',
-            s.fileName,
-            s.classLabel,
-            s.subject ?? '-',
-            `${s.shareCount} total shares`,
-            formatMomentLabel(s.lastSharedAt),
-          ]),
-        ],
-      });
-    }
-
-    if (resourceStats.comments.length > 0) {
-      sections.push({
-        id: 'resource-comments',
-        title: `Resource Comments (${resourceStats.comments.length})`,
-        subtitle: 'All student comments posted during the selected window.',
-        accent: ACCENT_VIOLET,
-        headers: ['File Name', 'Class', 'Subject', 'Comment', `Posted (${SITE_TIMEZONE_LABEL})`],
-        rows: resourceStats.comments.map((c) => [
-          c.fileName,
-          c.classLabel,
-          c.subject ?? '-',
-          c.body.replace(/\s+/g, ' ').trim(),
-          formatMomentLabel(c.createdAt),
-        ]),
-      });
-    }
+    sections.push(...buildResourceStatsExportSections(resourceStats, merged.rangeLabel));
   }
 
   // 13. Student Fliky Talkie Prompts
@@ -1212,15 +1384,23 @@ export async function exportSectionsAsPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11.5);
     doc.setTextColor(15, 23, 42);
+    const brandEndX = (logoDataUrl ? marginX + logoSize + 7 : marginX) + doc.getTextWidth(BRAND_NAME);
     doc.text(BRAND_NAME, logoDataUrl ? marginX + logoSize + 7 : marginX, 36);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
-    doc.text(`${resolvedMeta.reportType}  |  ${resolvedMeta.analyticRange}`, pageWidth - marginX, 30, { align: 'right' });
+    const maxMetaW = Math.max(160, pageWidth - marginX - brandEndX - 18);
+    const headerMeta = fitPdfTextToWidth(
+      `${resolvedMeta.reportType}  |  ${resolvedMeta.analyticRange}`,
+      maxMetaW,
+      (s) => doc.getTextWidth(s),
+    );
+    doc.text(headerMeta, pageWidth - marginX, 30, { align: 'right' });
     doc.setFontSize(7.2);
     doc.setTextColor(148, 163, 184);
-    doc.text(`Exported ${cleanExported}`, pageWidth - marginX, 41, { align: 'right' });
+    const exportedLine = fitPdfTextToWidth(`Exported ${cleanExported}`, maxMetaW, (s) => doc.getTextWidth(s));
+    doc.text(exportedLine, pageWidth - marginX, 41, { align: 'right' });
 
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.7);
@@ -1251,7 +1431,7 @@ export async function exportSectionsAsPdf(
     const titleLines = doc.splitTextToSize(sanitizePdfText(heading), contentWidth) as string[];
     doc.text(titleLines, marginX, 90);
 
-    let nextY = 90 + (titleLines.length - 1) * 19 + 14;
+    let nextY = 90 + Math.max(0, titleLines.length - 1) * 19 + 14;
     if (subtitle) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
@@ -1270,32 +1450,52 @@ export async function exportSectionsAsPdf(
     // On standalone section PDFs (no cover page), include compact Export Metadata ribbon right below header
     if (!includeIndex && sectionNumber === 1) {
       const metaY = nextY + 8;
+      const col1X = marginX + 10;
+      const col2X = marginX + 174;
+      const col3X = marginX + 332;
+      const col1W = 152;
+      const col2W = 146;
+      const col3W = Math.max(100, pageWidth - marginX - col3X - 10);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      const splitLimited = (val: string, w: number) => {
+        const lines = doc.splitTextToSize(sanitizePdfText(val), w) as string[];
+        if (lines.length <= 2) return lines;
+        return [lines[0]!, fitPdfTextToWidth(lines.slice(1).join(' '), w, (s) => doc.getTextWidth(s))];
+      };
+      const tLines = splitLimited(resolvedMeta.reportType, col1W);
+      const rLines = splitLimited(resolvedMeta.analyticRange, col2W);
+      const dLines = splitLimited(resolvedMeta.dataSummary, col3W);
+      const maxMetaLines = Math.max(tLines.length, rLines.length, dLines.length, 1);
+      const metaBoxH = 22 + maxMetaLines * 10.5 + 6;
+
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(226, 232, 240);
       doc.setLineWidth(0.65);
-      doc.roundedRect(marginX, metaY, contentWidth, 34, 6, 6, 'FD');
+      doc.roundedRect(marginX, metaY, contentWidth, metaBoxH, 6, 6, 'FD');
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.8);
+      doc.setFontSize(6.6);
       doc.setTextColor(100, 116, 139);
-      doc.text('TYPE', marginX + 10, metaY + 13);
-      doc.text('ANALYTIC RANGE', marginX + 175, metaY + 13);
-      doc.text('DATA', marginX + 335, metaY + 13);
+      doc.text('TYPE', col1X, metaY + 12);
+      doc.text('ANALYTIC RANGE', col2X, metaY + 12);
+      doc.text('DATA', col3X, metaY + 12);
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.8);
+      doc.setFontSize(7.6);
       doc.setTextColor(15, 23, 42);
-      doc.text(resolvedMeta.reportType, marginX + 10, metaY + 25, { maxWidth: 155 });
-      doc.text(resolvedMeta.analyticRange, marginX + 175, metaY + 25, { maxWidth: 150 });
-      doc.text(resolvedMeta.dataSummary, marginX + 335, metaY + 25, { maxWidth: contentWidth - 345 });
+      doc.text(tLines, col1X, metaY + 24);
+      doc.text(rLines, col2X, metaY + 24);
+      doc.text(dLines, col3X, metaY + 24);
 
-      return metaY + 46;
+      return metaY + metaBoxH + 12;
     }
 
     return nextY + 14;
   };
 
-  /** Draws a clean vector horizontal bar chart inside a rounded light card. */
+  /** Draws a clean vector horizontal bar chart inside a rounded light card, automatically paginating if tall. */
   const drawBarChart = (
     chart: ExportBarChart,
     startY: number,
@@ -1306,62 +1506,85 @@ export async function exportSectionsAsPdf(
     const valid = chart.items.filter((i) => Number.isFinite(i.value) && i.value >= 0);
     if (valid.length === 0) return startY;
 
-    const rowHeight = 18;
-    const neededHeight = 32 + valid.length * rowHeight + 10;
-    let y = startY;
-    if (y + neededHeight > pageHeight - 62) {
-      doc.addPage();
-      registerPageMeta(doc.getNumberOfPages(), sectionNumber, sectionTitle);
-      drawRunningHeader(accent);
-      y = 64;
-    }
-
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.65);
-    doc.roundedRect(marginX, y, contentWidth, neededHeight, 7, 7, 'FD');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(30, 41, 59);
-    doc.text(sanitizePdfText(chart.title), marginX + 14, y + 18);
-
     const maxVal = Math.max(1, ...valid.map((i) => i.value));
-    const labelColW = 148;
-    const valColW = 118;
-    const barTrackX = marginX + 14 + labelColW;
-    const barTrackW = Math.max(60, contentWidth - 28 - labelColW - valColW);
+    const rowHeight = 19;
+    const footerSafeBottom = pageHeight - 58;
 
-    let barY = y + 32;
-    for (const item of valid) {
-      const cleanLbl = sanitizePdfText(item.label);
-      const lbl = cleanLbl.length > 26 ? `${cleanLbl.slice(0, 24)}...` : cleanLbl;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(51, 65, 85);
-      doc.text(lbl, marginX + 14, barY + 7);
+    // Measure label & display-value column bounds using jsPDF font metrics so text never overlaps tracks
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    const maxDisplayMeasured = valid.reduce(
+      (best, it) => Math.max(best, doc.getTextWidth(sanitizePdfText(it.displayValue))),
+      0,
+    );
+    const valColW = Math.min(Math.round(contentWidth * 0.32), Math.max(76, Math.ceil(maxDisplayMeasured) + 12));
+    const labelColW = Math.min(182, Math.max(122, Math.round(contentWidth * 0.31)));
+    const barTrackX = marginX + 14 + labelColW + 8;
+    const barTrackW = Math.max(72, contentWidth - 28 - labelColW - 8 - valColW);
 
-      doc.setFillColor(226, 232, 240);
-      doc.roundedRect(barTrackX, barY, barTrackW, 8, 2.5, 2.5, 'F');
+    let y = startY;
+    let cursor = 0;
 
-      const color = item.color ?? accent;
-      const pct = Math.max(0, Math.min(1, item.value / maxVal));
-      if (item.value > 0) {
-        doc.setFillColor(color[0], color[1], color[2]);
-        doc.roundedRect(barTrackX, barY, Math.max(5, barTrackW * pct), 8, 2.5, 2.5, 'F');
+    while (cursor < valid.length) {
+      const minNeeded = 32 + Math.min(4, valid.length - cursor) * rowHeight + 12;
+      if (y + minNeeded > footerSafeBottom) {
+        doc.addPage();
+        registerPageMeta(doc.getNumberOfPages(), sectionNumber, sectionTitle);
+        drawRunningHeader(accent);
+        y = 64;
       }
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(sanitizePdfText(item.displayValue), marginX + contentWidth - 14, barY + 7, {
-        align: 'right',
-      });
+      const maxRowsThatFit = Math.max(1, Math.floor((footerSafeBottom - y - 44) / rowHeight));
+      const chunk = valid.slice(cursor, cursor + maxRowsThatFit);
+      const cardHeight = 32 + chunk.length * rowHeight + 10;
+      const chunkTitle =
+        cursor === 0
+          ? sanitizePdfText(chart.title)
+          : `${sanitizePdfText(chart.title)} (cont.)`;
 
-      barY += rowHeight;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.65);
+      doc.roundedRect(marginX, y, contentWidth, cardHeight, 7, 7, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(30, 41, 59);
+      const safeChartTitle = fitPdfTextToWidth(chunkTitle, contentWidth - 28, (s) => doc.getTextWidth(s));
+      doc.text(safeChartTitle, marginX + 14, y + 18);
+
+      let barY = y + 32;
+      for (const item of chunk) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.9);
+        doc.setTextColor(51, 65, 85);
+        const fittedLabel = fitPdfTextToWidth(item.label, labelColW, (s) => doc.getTextWidth(s));
+        doc.text(fittedLabel, marginX + 14, barY + 7);
+
+        doc.setFillColor(226, 232, 240);
+        doc.roundedRect(barTrackX, barY, barTrackW, 8, 2.5, 2.5, 'F');
+
+        const color = item.color ?? accent;
+        const pct = Math.max(0, Math.min(1, item.value / maxVal));
+        if (item.value > 0) {
+          doc.setFillColor(color[0], color[1], color[2]);
+          doc.roundedRect(barTrackX, barY, Math.max(5, barTrackW * pct), 8, 2.5, 2.5, 'F');
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
+        const fittedVal = fitPdfTextToWidth(item.displayValue, valColW - 6, (s) => doc.getTextWidth(s));
+        doc.text(fittedVal, marginX + contentWidth - 14, barY + 7, { align: 'right' });
+
+        barY += rowHeight;
+      }
+
+      y += cardHeight + 14;
+      cursor += chunk.length;
     }
 
-    return y + neededHeight + 14;
+    return y;
   };
 
   /** Draws a crisp native vector line chart (trend lines, grid, ticks, legend) inside a rounded frame. */
@@ -1375,9 +1598,20 @@ export async function exportSectionsAsPdf(
     const count = chart.labels.length;
     if (count < 2 || chart.series.length === 0) return startY;
 
-    const cardH = 168;
+    // Measure legend width beforehand to decide whether it shares the top row or drops cleanly to row 2
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    const legendWidth = chart.series.reduce((sum, s) => sum + doc.getTextWidth(sanitizePdfText(s.label)) + 22, 0);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    const titleStr = sanitizePdfText(chart.title);
+    const titleWidth = doc.getTextWidth(titleStr);
+    const legendDropsToRow2 = marginX + 14 + titleWidth + 18 + legendWidth > marginX + contentWidth - 14;
+
+    const cardH = legendDropsToRow2 ? 182 : 170;
     let y = startY;
-    if (y + cardH > pageHeight - 62) {
+    if (y + cardH > pageHeight - 58) {
       doc.addPage();
       registerPageMeta(doc.getNumberOfPages(), sectionNumber, sectionTitle);
       drawRunningHeader(accent);
@@ -1389,37 +1623,57 @@ export async function exportSectionsAsPdf(
     doc.setLineWidth(0.65);
     doc.roundedRect(marginX, y, contentWidth, cardH, 7, 7, 'FD');
 
-    // Title & legend
+    // Title & optional subtitle
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(30, 41, 59);
-    doc.text(sanitizePdfText(chart.title), marginX + 14, y + 18);
+    const maxTitleW = legendDropsToRow2 ? contentWidth - 28 : Math.max(140, contentWidth - 28 - legendWidth - 12);
+    doc.text(fitPdfTextToWidth(titleStr, maxTitleW, (s) => doc.getTextWidth(s)), marginX + 14, y + 18);
+
+    let subY = y + 29;
+    if (legendDropsToRow2) {
+      // Draw legend aligned cleanly from left under title
+      let lx = marginX + 20;
+      const ly = y + 32;
+      for (const s of chart.series) {
+        const lbl = sanitizePdfText(s.label);
+        doc.setFillColor(s.color[0], s.color[1], s.color[2]);
+        doc.circle(lx, ly - 2.5, 2.8, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(51, 65, 85);
+        doc.text(lbl, lx + 7, ly);
+        lx += doc.getTextWidth(lbl) + 22;
+      }
+      subY = y + 43;
+    } else {
+      let legendX = marginX + contentWidth - 14;
+      for (let i = chart.series.length - 1; i >= 0; i--) {
+        const s = chart.series[i]!;
+        const lbl = sanitizePdfText(s.label);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        const tw = doc.getTextWidth(lbl);
+        doc.setTextColor(51, 65, 85);
+        doc.text(lbl, legendX, y + 18, { align: 'right' });
+        doc.setFillColor(s.color[0], s.color[1], s.color[2]);
+        doc.circle(legendX - tw - 6, y + 15.5, 2.8, 'F');
+        legendX -= tw + 22;
+      }
+    }
 
     if (chart.subtitle) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(100, 116, 139);
-      doc.text(sanitizePdfText(chart.subtitle), marginX + 14, y + 29);
+      const subFit = fitPdfTextToWidth(chart.subtitle, contentWidth - 28, (s) => doc.getTextWidth(s));
+      doc.text(subFit, marginX + 14, subY);
     }
 
-    let legendX = marginX + contentWidth - 14;
-    for (let i = chart.series.length - 1; i >= 0; i--) {
-      const s = chart.series[i]!;
-      const lbl = sanitizePdfText(s.label);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      const tw = doc.getTextWidth(lbl);
-      doc.setTextColor(51, 65, 85);
-      doc.text(lbl, legendX, y + 18, { align: 'right' });
-      doc.setFillColor(s.color[0], s.color[1], s.color[2]);
-      doc.circle(legendX - tw - 6, y + 15.5, 2.8, 'F');
-      legendX -= tw + 22;
-    }
-
-    const plotLeft = marginX + 42;
+    const plotLeft = marginX + 44;
     const plotRight = marginX + contentWidth - 16;
-    const plotTop = y + 42;
-    const plotBottom = y + cardH - 28;
+    const plotTop = legendDropsToRow2 ? y + (chart.subtitle ? 56 : 44) : y + 42;
+    const plotBottom = y + cardH - 26;
     const plotW = plotRight - plotLeft;
     const plotH = plotBottom - plotTop;
 
@@ -1451,7 +1705,8 @@ export async function exportSectionsAsPdf(
     for (const ti of tickIndices) {
       const tx = plotLeft + (ti / (count - 1)) * plotW;
       const align = ti === 0 ? 'left' : ti === count - 1 ? 'right' : 'center';
-      doc.text(sanitizePdfText(chart.labels[ti] ?? ''), tx, plotBottom + 13, { align });
+      const tickText = fitPdfTextToWidth(chart.labels[ti] ?? '', 68, (s) => doc.getTextWidth(s));
+      doc.text(tickText, tx, plotBottom + 13, { align });
     }
 
     // Series lines & point markers
@@ -1725,12 +1980,14 @@ export async function exportSectionsAsPdf(
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.3);
         doc.setTextColor(100, 116, 139);
-        doc.text(sanitizePdfText(n.label), x + 11, kpiY + 15, { maxWidth: boxW - 22 });
+        const fittedNoteLbl = fitPdfTextToWidth(n.label, boxW - 22, (s) => doc.getTextWidth(s));
+        doc.text(fittedNoteLbl, x + 11, kpiY + 15);
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(13);
         doc.setTextColor(15, 23, 42);
-        doc.text(sanitizePdfText(n.value), x + 11, kpiY + 33, { maxWidth: boxW - 22 });
+        const fittedNoteVal = fitPdfTextToWidth(n.value, boxW - 22, (s) => doc.getTextWidth(s));
+        doc.text(fittedNoteVal, x + 11, kpiY + 33);
       });
     }
 

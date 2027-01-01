@@ -4,27 +4,24 @@ name: Update resource datasets
 # transform/split/sort/count datasets, and commits the regenerated JSON
 # datasets back to the repo.
 #
-# Runs every Monday (03:23 UTC) and on demand: the admin panel's "Update
-# resource datasets" button dispatches it with workflow_dispatch. Nothing in the
-# datasets expires, so the cron is not a freshness requirement — it just means a
-# Drive edit reaches the site without anyone pressing the button. A run with no
-# upstream changes commits nothing — see the deterministic-counts note in
-# scripts/count-resources.py.
+# Runs EVERY 5 DAYS FROM THE LAST CRAWL RUN (not a fixed weekday or day-of-month):
+# GitHub triggers the lightweight `check-schedule` job once daily at 03:23 UTC,
+# which inspects the last completed `Drive Crawl & MD5 Scan` job and skips all
+# downstream jobs when < 5 days (120h, -1h jitter tolerance) have elapsed.
+# Manual triggers (`workflow_dispatch`) always bypass the 5-day gate.
 #
-# Every step name starts with a "[Category]" tag. The admin panel groups
-# steps by that tag and shows live per-category progress while a run is in
-# flight (GitHub's REST API exposes step status live, job logs only after
-# the run finishes), so keep the tag when adding or renaming steps — an
-# untagged step still shows up, under "Other".
+# Every step name starts with a "[Category]" tag. The admin panel groups both
+# jobs and steps by category to show live progress while a run is in flight.
 on:
   workflow_dispatch: {}
   schedule:
-    # Monday 03:23 UTC — deliberately off the hour: GitHub queues scheduled runs
-    # behind cron jobs requested at :00, and delays them most around peak times.
-    - cron: "23 3 * * 1"
+    # Daily check at 03:23 UTC (off-the-hour to avoid GitHub cron queue peaks).
+    # Actual crawl runs only when >= 5 days have elapsed since the last crawl job.
+    - cron: "23 3 * * *"
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 # Never let two dataset refreshes overlap: two crawls racing to push the
 # same generated files would conflict, and the second commit would be
@@ -34,29 +31,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update-resources:
+  # --------------------------------------------------------------------
+  # Job 1: Schedule Gate (fast ~5s check — enforces 5 days since last crawl)
+  # --------------------------------------------------------------------
+  check-schedule:
+    name: Schedule Gate
     runs-on: ubuntu-latest
-    # A hung Drive crawl used to be able to burn GitHub's 6h default.
-    timeout-minutes: 30
-
+    timeout-minutes: 3
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+      last_crawl_at: ${{ steps.gate.outputs.last_crawl_at }}
+      next_due_at: ${{ steps.gate.outputs.next_due_at }}
+      elapsed_hours: ${{ steps.gate.outputs.elapsed_hours }}
     steps:
-      # ------------------------------------------------------------------
-      # [Setup] — checkout + toolchains + Drive credentials
-      # ------------------------------------------------------------------
-      - name: "[Setup] Checkout repository"
+      - name: "[Schedule] Checkout schedule gate script"
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          sparse-checkout: scripts/drive-crawl/check-crawl-schedule.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: "[Schedule] Set up Node.js"
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: "[Schedule] Check 5-day window since last crawl run"
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          WORKFLOW_FILE: update-resources.yml
+        run: node scripts/drive-crawl/check-crawl-schedule.mjs
+
+  # --------------------------------------------------------------------
+  # Job 2: Drive Crawl & MD5 Scan (verbose crawl + telemetry artifact)
+  # --------------------------------------------------------------------
+  crawl:
+    name: Drive Crawl & MD5 Scan
+    needs: check-schedule
+    if: needs.check-schedule.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: "[Setup] Checkout repository"
+        uses: actions/checkout@v4
 
       - name: "[Setup] Set up Node.js"
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-
-      - name: "[Setup] Set up Python"
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
       - name: "[Setup] Fetch Google Drive credentials"
         env:
@@ -64,70 +89,234 @@ jobs:
           CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
           SERVICE_ACCOUNT: ${{ secrets.SERVICE_ACCOUNT }}
-        run: |
-          # The service-account key lives in Cloudflare D1 (drive_integration, id = 1),
-          # the same row the app reads at runtime, so the crawl never holds a second
-          # copy that can go stale after a key rotation. CLOUDFLARE_D1_DATABASE_ID
-          # is auto-read from wrangler.toml if left blank, and SERVICE_ACCOUNT is a
-          # fallback for a runner without database access.
-          #
-          # googleapis falls back to anonymous Application Default Credentials
-          # when the key file is empty, which reports as "Method doesn't allow
-          # unregistered callers" — a credential problem dressed up as a Drive
-          # permission problem. Failing here keeps that confusion out of the log.
-          node scripts/drive-crawl/fetch-credentials.mjs
+        run: node scripts/drive-crawl/fetch-credentials.mjs
 
       - name: "[Setup] Install Drive crawl dependencies"
         working-directory: scripts/drive-crawl
-        run: npm install
+        run: npm install --no-audit --no-fund
 
-      # ------------------------------------------------------------------
-      # [Crawl] — the slowest phase; own step so its progress is visible
-      # ------------------------------------------------------------------
-      - name: "[Crawl] Crawl Google Drive folder tree"
+      - name: "[Crawl] Crawl Google Drive tree & scan MD5 checksums"
         working-directory: scripts/drive-crawl
         run: node generate-drive-json.js
 
-      # ------------------------------------------------------------------
-      # [Datasets] — transform the crawl output into the committed JSON
-      # ------------------------------------------------------------------
+      - name: "[Crawl] Write verbose crawl report summary"
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "scripts/drive-crawl/output/crawl-report.json";
+            if (!fs.existsSync(p)) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### Drive Crawl Report\n\nNo crawl-report.json produced (crawl may have failed early).\n");
+              process.exit(0);
+            }
+            const r = JSON.parse(fs.readFileSync(p, "utf8"));
+            const fmtB = (b) => {
+              if (!b) return "0 B";
+              const u = ["B", "KB", "MB", "GB", "TB"];
+              let v = b, i = 0;
+              while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+              return `${v.toFixed(v >= 100 || i === 0 ? 0 : 2)} ${u[i]}`;
+            };
+            const sec = Math.round((r.durationMs || 0) / 1000);
+            const dur = sec >= 60 ? `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s` : `${sec}s`;
+            const lines = [
+              "### Drive Crawl & MD5 Scan Summary",
+              "",
+              "| Metric | Value |",
+              "| :--- | :--- |",
+              `| Duration & throughput | **${dur}** (${r.throughputFilesPerSec} files/s) |`,
+              `| Folders visited | **${r.foldersVisited.toLocaleString()}** |`,
+              `| Files crawled (unique) | **${r.filesTotal.toLocaleString()}** (${r.filesDiscovered.toLocaleString()} discovered, ${r.duplicatesSkipped} duplicates skipped) |`,
+              `| Total size indexed | **${fmtB(r.totalBytes)}** |`,
+              `| MD5 scanned (binary) | **${r.md5.binaryWithMd5.toLocaleString()} / ${r.md5.binaryFiles.toLocaleString()} (${r.md5.binaryCoveragePct}%)** · ${r.md5.binaryMissingMd5} missing |`,
+              `| MD5 backfill | attempted **${r.md5.backfillAttempted}** · recovered **${r.md5.backfillRecovered}** · failed **${r.md5.backfillFailed}** |`,
+              `| Native Google Docs skipped | ${r.md5.workspaceFiles} |`,
+              `| Missing file sizes | ${r.md5.missingSize} |`,
+              `| Drive API calls | \`files.list\` **${r.apiCalls.list}** · \`files.get\` **${r.apiCalls.get}** · retries **${r.apiCalls.retries}** · rate-limits **${r.apiCalls.rateLimitHits}** |`,
+              `| Shortcuts | total **${r.shortcuts.total}** (folders ${r.shortcuts.folders}, files ${r.shortcuts.files}, broken ${r.shortcuts.broken}) |`,
+              `| Warnings | **${r.warningsCount}** |`,
+              "",
+              "#### Per-Class Breakdown",
+              "| Class | Source | Files | Folders | Size | Binary MD5 |",
+              "| :--- | :--- | ---: | ---: | ---: | ---: |",
+            ];
+            for (const [slug, sources] of Object.entries(r.byClass || {})) {
+              for (const [src, info] of Object.entries(sources || {})) {
+                if (!info) continue;
+                lines.push(`| \`${slug}\` | ${src.toUpperCase()} | ${info.files.toLocaleString()} | ${info.folders} | ${fmtB(info.bytes)} | ${info.binaryWithMd5}/${info.binaryFiles} (${info.binaryCoveragePct}%) |`);
+              }
+            }
+            if (r.warnings && r.warnings.length > 0) {
+              lines.push("", "#### Sample Warnings", "```", ...r.warnings.slice(0, 15), "```");
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: "[Crawl] Remove service-account credentials"
+        if: always()
+        run: rm -f scripts/drive-crawl/service-account.json
+
+      - name: "[Crawl] Upload crawl output artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawl-output
+          path: scripts/drive-crawl/output
+          retention-days: 7
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------
+  # Job 3: Build Datasets (transform + split + sort + count + stage report)
+  # --------------------------------------------------------------------
+  build-datasets:
+    name: Build Datasets
+    needs: crawl
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: "[Setup] Checkout repository"
+        uses: actions/checkout@v4
+
+      - name: "[Setup] Download crawl output artifact"
+        uses: actions/download-artifact@v4
+        with:
+          name: crawl-output
+          path: scripts/drive-crawl/output
+
+      - name: "[Setup] Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: "[Datasets] Transform CISCE + Community resources"
-        run: python3 scripts/transform-resources.py
+        run: |
+          echo "=== Transforming raw Drive trees into resource JSON ==="
+          python3 scripts/transform-resources.py
+          ls -lh src/data/resources-*.json 2>/dev/null || true
 
       - name: "[Datasets] Split oversized datasets per subject"
-        run: python3 scripts/split-resources-dataset.py
+        run: |
+          echo "=== Splitting oversized datasets into subject shards ==="
+          python3 scripts/split-resources-dataset.py
 
       - name: "[Datasets] Sort manifest subject order (Featured first, then A-Z)"
-        run: python3 scripts/sort-manifest-subjects.py
+        run: |
+          echo "=== Sorting manifest subjects ==="
+          python3 scripts/sort-manifest-subjects.py
 
       - name: "[Datasets] Count resources across all datasets"
-        run: python3 scripts/count-resources.py
+        run: |
+          echo "=== Computing deterministic resource counts ==="
+          python3 scripts/count-resources.py
+          echo "=== Staging crawl-report.json for admin telemetry ==="
+          cp scripts/drive-crawl/output/crawl-report.json src/data/crawl-report.json
+          echo "=== Dataset counts summary ===" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const fs = require("fs");
+            const counts = JSON.parse(fs.readFileSync("src/data/resource-counts.json", "utf8"));
+            const brief = { grandTotal: counts.grandTotal, bySource: {} };
+            for (const [src, classes] of Object.entries(counts.bySource || {})) {
+              brief.bySource[src] = Object.fromEntries(
+                Object.entries(classes).map(([cls, bucket]) => [cls, bucket.total])
+              );
+            }
+            console.log(JSON.stringify(brief, null, 2));
+          ' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      # ------------------------------------------------------------------
-      # [Commit] — clean up the secret, then commit whatever changed
-      # ------------------------------------------------------------------
-      - name: "[Commit] Remove service-account credentials"
-        run: rm -f scripts/drive-crawl/service-account.json
+      - name: "[Datasets] Upload processed datasets artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: processed-data
+          path: src/data
+          retention-days: 7
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------
+  # Job 4: Verify & Commit (JSON integrity check + diff summary + push)
+  # --------------------------------------------------------------------
+  publish:
+    name: Verify & Commit
+    needs: build-datasets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: "[Commit] Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "[Commit] Set up Node.js"
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: "[Commit] Download processed datasets artifact"
+        uses: actions/download-artifact@v4
+        with:
+          name: processed-data
+          path: src/data
+
+      - name: "[Commit] Validate JSON integrity"
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            let checked = 0;
+            const walk = (dir) => {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (entry.name.endsWith(".json")) {
+                  JSON.parse(fs.readFileSync(full, "utf8"));
+                  checked += 1;
+                }
+              }
+            };
+            walk("src/data");
+            console.log(`✅ Validated ${checked} JSON files in src/data/`);
+          '
 
       - name: "[Commit] Summarize dataset diff"
         run: |
-          echo "### Dataset diff" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Dataset Diff" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          git diff --stat -- src/data | tail -40 >> "$GITHUB_STEP_SUMMARY"
+          git diff --stat -- src/data ':!src/data/crawl-report.json' | tail -40 >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: "[Commit] Commit regenerated datasets"
         run: |
+          # Only commit when actual deterministic dataset files changed (ignore
+          # volatile timestamps in crawl-report.json so unchanged runs never
+          # trigger empty commits or pointless Cloudflare Pages redeploys).
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+
           git add src/data
+          git reset -- src/data/crawl-report.json >/dev/null 2>&1 || true
+
           if git diff --cached --quiet; then
-            echo "No dataset changes — nothing to commit."
+            echo "ℹ️ No dataset changes detected — restoring crawl-report.json and skipping commit."
+            git checkout -- src/data/crawl-report.json 2>/dev/null || rm -f src/data/crawl-report.json
           else
+            git add src/data/crawl-report.json
+            MSG=$(node -e '
+              const fs = require("fs");
+              const c = JSON.parse(fs.readFileSync("src/data/resource-counts.json", "utf8"));
+              let extra = "";
+              if (fs.existsSync("src/data/crawl-report.json")) {
+                const r = JSON.parse(fs.readFileSync("src/data/crawl-report.json", "utf8"));
+                extra = ` (${r.filesTotal} crawled, MD5 ${r.md5.binaryCoveragePct}%)`;
+              }
+              console.log(`chore: regenerate resource datasets — ${c.grandTotal} resources${extra}`);
+            ')
+            echo "📝 Committing: $MSG"
             # No "[skip ci]" here on purpose: Cloudflare Pages honours it and
             # skips the build, which would leave the new datasets out of
-            # production. This workflow is dispatch/cron only, so the bot's own
-            # commit cannot re-trigger it — there is no loop to guard against.
-            git commit -m "chore: regenerate resource datasets"
+            # production. This workflow is dispatch/cron only, so the bot commit
+            # cannot re-trigger it.
+            git commit -m "$MSG"
             git push
           fi

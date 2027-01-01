@@ -5,7 +5,15 @@
 //  - Strips raw high-res base64 image payloads when writing to disk so quotas stay healthy,
 //    while preserving filenames, attachment kinds, metadata, and extracted text summaries.
 
-import type { AiAttachment, AiChatScope, AiConversation, AiMessage } from './ai-types';
+import type {
+  AiAttachment,
+  AiChatScope,
+  AiConversation,
+  AiMessage,
+  AiResponseMeta,
+  AiSourceItem,
+  AiStatusEventPayload,
+} from './ai-types';
 import { logSilentError } from './dev-console';
 
 export type ChatStoragePersistenceState = 'persisted' | 'best-effort' | 'blocked' | 'unsupported';
@@ -80,6 +88,57 @@ function stripHeavyAttachmentData(attachments?: AiAttachment[]): AiAttachment[] 
   }));
 }
 
+function sanitizeSources(raw: unknown): AiSourceItem[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: AiSourceItem[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Partial<AiSourceItem>;
+    if (typeof s.title !== 'string' || typeof s.url !== 'string') continue;
+    const kind =
+      s.kind === 'web' || s.kind === 'library' || s.kind === 'repo' || s.kind === 'wiki'
+        ? s.kind
+        : undefined;
+    out.push({
+      title: s.title.slice(0, 180),
+      url: s.url.slice(0, 500),
+      domain: typeof s.domain === 'string' ? s.domain.slice(0, 120) : '',
+      kind,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeStatusLog(raw: unknown): AiStatusEventPayload[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: AiStatusEventPayload[] = [];
+  for (const item of raw.slice(-12)) {
+    if (!item || typeof item !== 'object') continue;
+    const st = item as Partial<AiStatusEventPayload>;
+    if (typeof st.message !== 'string' || !st.message.trim()) continue;
+    out.push({
+      step: typeof st.step === 'string' && st.step.trim() ? st.step.trim().slice(0, 40) : 'working',
+      message: st.message.trim().slice(0, 180),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeResponseMeta(raw: unknown): AiResponseMeta | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const m = raw as Partial<AiResponseMeta>;
+  const meta: AiResponseMeta = {};
+  if (typeof m.httpStatus === 'number' && Number.isFinite(m.httpStatus)) {
+    meta.httpStatus = Math.trunc(m.httpStatus);
+  }
+  if (typeof m.cached === 'boolean') meta.cached = m.cached;
+  if (typeof m.partial === 'boolean') meta.partial = m.partial;
+  if (typeof m.elapsedMs === 'number' && Number.isFinite(m.elapsedMs) && m.elapsedMs >= 0) {
+    meta.elapsedMs = Math.round(m.elapsedMs);
+  }
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
 function sanitizeConversations(raw: unknown): AiConversation[] {
   if (!Array.isArray(raw)) return [];
   const seenIds = new Set<string>();
@@ -96,12 +155,18 @@ function sanitizeConversations(raw: unknown): AiConversation[] {
         const msg = m as Partial<AiMessage>;
         if (msg.role !== 'user' && msg.role !== 'assistant') continue;
         if (typeof msg.content !== 'string') continue;
+        const sources = sanitizeSources(msg.sources);
+        const statusLog = sanitizeStatusLog(msg.statusLog);
+        const responseMeta = sanitizeResponseMeta(msg.responseMeta);
         messages.push({
           id: typeof msg.id === 'string' && msg.id ? msg.id : `m-${messages.length}`,
           role: msg.role,
           content: msg.content,
           createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date().toISOString(),
           attachments: stripHeavyAttachmentData(Array.isArray(msg.attachments) ? msg.attachments : undefined),
+          sources,
+          statusLog,
+          responseMeta,
           isError: Boolean(msg.isError),
         });
       }

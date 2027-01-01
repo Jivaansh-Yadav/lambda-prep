@@ -5,13 +5,14 @@ import { getDb, nowIso, todayIST } from './db';
 import {
   buildServerFallbackUserId,
   extractLatestStudentPrompt,
+  normalizeFlickyPromptOutcome,
   sanitizeFlickyUserId,
 } from './flicky-prompt-log';
 import { ensureV6PromptAndInboxSchema } from './schema-compat-server';
 import {
   buildAdminChatPromptBundle,
   buildAdminSummarySystemPrompt,
-  formatAnalyticsContext,
+  buildAdminSummaryUserPrompt,
   getAdminDocsCount,
   getAdminRepomixFileList,
 } from './ai-admin-context-server';
@@ -21,6 +22,7 @@ import {
   setCachedStudentAnswer,
 } from './ai-answer-cache';
 import { buildFlickySystemPrompt } from './ai-context-server';
+import { selectPublicWikiContext } from './fliky-public-wiki-server';
 import { AI_DEFAULT_CONFIG, callNemotronChat, isNemotronKeyConfigured } from './nvidia-nemotron-server';
 import type { AiPageContextPayload } from './active-pdf-context';
 import type {
@@ -35,7 +37,7 @@ import type {
 async function recordStudentFlickyPrompt(
   userId: string,
   messages: readonly AiMessage[],
-  outcome: { ok: boolean; httpStatus?: number | undefined },
+  outcome: { ok: boolean; httpStatus?: number | null | undefined; errorCode?: string | undefined },
 ): Promise<void> {
   const extracted = extractLatestStudentPrompt(messages);
   if (!extracted) return;
@@ -43,13 +45,7 @@ async function recordStudentFlickyPrompt(
   const db = getDb();
   if (!db) return;
 
-  const responded = outcome.ok ? 1 : 0;
-  const httpStatus =
-    typeof outcome.httpStatus === 'number' && Number.isFinite(outcome.httpStatus)
-      ? Math.trunc(outcome.httpStatus)
-      : outcome.ok
-        ? 200
-        : null;
+  const { responded, httpStatus } = normalizeFlickyPromptOutcome(outcome);
 
   try {
     await ensureV6PromptAndInboxSchema(db);
@@ -153,6 +149,13 @@ function sanitizePageContext(raw: unknown): AiPageContextPayload | null {
 }
 
 /** Student Fliky Talkie chat endpoint powered by NVIDIA_FLICKY_API_KEY (single D1 write logging status & HTTP code; no cooldown). */
+import { RateLimiter, formatRetryAfter } from './rate-limit';
+
+const studentMinuteLimiter = new RateLimiter();
+const studentHourLimiter = new RateLimiter();
+const STUDENT_MINUTE_LIMIT = { max: 12, windowMs: 60_000 };
+const STUDENT_HOUR_LIMIT = { max: 80, windowMs: 60 * 60_000 };
+
 export const askFlickyTalkie = createServerFn({ method: 'POST' })
   .validator(
     (data: {
@@ -166,13 +169,30 @@ export const askFlickyTalkie = createServerFn({ method: 'POST' })
     if (messages.length === 0) {
       return {
         ok: false,
+        httpStatus: 400,
         errorCode: 'invalid_input',
         errorMessage: 'Type a question or attach a study file first.',
       };
     }
 
-    const distinctUserId = sanitizeFlickyUserId(data?.userId) ?? buildServerFallbackUserId(clientIp());
     const isAdmin = await isAdminRequestAuthenticated();
+    const distinctUserId = sanitizeFlickyUserId(data?.userId) ?? buildServerFallbackUserId(clientIp());
+
+    if (!isAdmin) {
+      const ip = clientIp();
+      const minuteCheck = studentMinuteLimiter.hit(`${ip}:${distinctUserId}`, STUDENT_MINUTE_LIMIT);
+      const hourCheck = studentHourLimiter.hit(`${ip}:${distinctUserId}`, STUDENT_HOUR_LIMIT);
+      if (minuteCheck.limited || hourCheck.limited) {
+        const retryAfter = Math.max(minuteCheck.retryAfterMs, hourCheck.retryAfterMs);
+        return {
+          ok: false,
+          httpStatus: 429,
+          errorCode: 'rate_limited',
+          errorMessage: `Fliky is resting. Please try again in ${formatRetryAfter(retryAfter)}.`,
+        };
+      }
+    }
+
     const pageContext = sanitizePageContext(data?.pageContext);
     const cacheKey = buildStudentAnswerCacheKey(messages, pageContext);
     const cached = getCachedStudentAnswer(cacheKey);
@@ -188,24 +208,47 @@ export const askFlickyTalkie = createServerFn({ method: 'POST' })
       };
     }
 
+    const lastQuery = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    const publicWikiContext = selectPublicWikiContext(lastQuery, pageContext?.pathname);
     const response = await callNemotronChat({
       keyName: 'NVIDIA_FLICKY_API_KEY',
-      systemPrompt: buildFlickySystemPrompt(pageContext),
+      systemPrompt: `${buildFlickySystemPrompt(pageContext)}${publicWikiContext}`,
       messages,
       maxTokens: AI_DEFAULT_CONFIG.studentMaxTokens,
       timeoutMs: AI_DEFAULT_CONFIG.studentTimeoutMs,
       errorStyle: 'flicky',
+      enableGithubTool: true,
     });
 
-    if (response.ok && response.reply && cacheKey) {
+    const hasReply = Boolean(response.reply && response.reply.trim().length > 0);
+    const normalized = normalizeFlickyPromptOutcome({
+      ok: response.ok && hasReply,
+      httpStatus:
+        response.httpStatus ?? (response.ok && !hasReply ? 502 : undefined),
+      errorCode:
+        response.errorCode ?? (response.ok && !hasReply ? 'upstream' : undefined),
+    });
+    const isTrueSuccess = normalized.responded === 1;
+
+    if (isTrueSuccess && normalized.httpStatus === 200 && response.reply && cacheKey) {
       setCachedStudentAnswer(cacheKey, response.reply, response.sources);
     }
 
     if (!isAdmin) {
       await recordStudentFlickyPrompt(distinctUserId, messages, {
-        ok: response.ok,
-        httpStatus: response.httpStatus,
+        ok: isTrueSuccess,
+        httpStatus: normalized.httpStatus,
+        errorCode: isTrueSuccess ? undefined : (response.errorCode ?? 'upstream'),
       });
+    }
+
+    if (!isTrueSuccess && response.ok) {
+      return {
+        ok: false,
+        httpStatus: normalized.httpStatus ?? 502,
+        errorCode: 'upstream',
+        errorMessage: 'Fliky returned an empty reply. Please try once more.',
+      };
     }
 
     return response;
@@ -239,6 +282,7 @@ export const askAdminAiChat = createServerFn({ method: 'POST' })
     if (messages.length === 0) {
       return {
         ok: false,
+        httpStatus: 400,
         errorCode: 'invalid_input',
         errorMessage: 'Enter a codebase or analytics question first.',
       };
@@ -295,6 +339,7 @@ export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
     if (!data?.analytics) {
       return {
         ok: false,
+        httpStatus: 400,
         errorCode: 'invalid_input',
         errorMessage: 'Analytics snapshot is not loaded yet.',
       };
@@ -307,7 +352,7 @@ export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
       return cached.response;
     }
 
-    const promptText = `Analyze this live Lambda Prep analytics snapshot and produce the executive brief:\n\n${formatAnalyticsContext(data.analytics)}`;
+    const promptText = buildAdminSummaryUserPrompt(data.analytics);
 
     const res = await callNemotronChat({
       keyName: 'NVIDIA_ADMIN_API_KEY',
@@ -320,10 +365,11 @@ export const generateAdminAnalyticsSummary = createServerFn({ method: 'POST' })
           createdAt: new Date().toISOString(),
         },
       ],
-      maxTokens: 2048,
+      maxTokens: AI_DEFAULT_CONFIG.adminSummaryMaxTokens,
       temperature: AI_DEFAULT_CONFIG.adminSummaryTemp,
       timeoutMs: 0,
       errorStyle: 'exact',
+      disableThinking: true,
     });
 
     if (res.ok && res.reply) {

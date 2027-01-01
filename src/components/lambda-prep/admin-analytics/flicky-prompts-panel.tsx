@@ -132,16 +132,24 @@ function FileSignalBadge({ signal }: { signal: string | null }) {
 }
 
 function ResponseStatusBadge({ row }: { row: FlickyPromptLogRow }) {
-  const label = row.httpStatus !== null ? String(row.httpStatus) : row.responded ? 'OK' : 'ERR';
-  const ok = row.responded;
+  const isHttpError = row.httpStatus !== null && (row.httpStatus < 200 || row.httpStatus >= 400);
+  const ok = row.responded && !isHttpError;
+  const isPartial = ok && row.httpStatus === 206;
+  const label = row.httpStatus !== null ? String(row.httpStatus) : ok ? 'OK' : 'ERR';
+  const toneClass = !ok
+    ? 'border-[var(--rose-ink)]/35 bg-[var(--rose-soft)] text-[var(--rose-ink)]'
+    : isPartial
+      ? 'border-[var(--amber-ink)]/35 bg-[var(--amber-soft)] text-[var(--amber-ink)]'
+      : 'border-[var(--green-ink)]/35 bg-[var(--green-soft)] text-[var(--green-ink)]';
+  const title = !ok
+    ? `Failed (${label})`
+    : isPartial
+      ? `Partial response (${label})`
+      : `Responded (${label})`;
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-        ok
-          ? 'border-[var(--green-ink)]/35 bg-[var(--green-soft)] text-[var(--green-ink)]'
-          : 'border-[var(--rose-ink)]/35 bg-[var(--rose-soft)] text-[var(--rose-ink)]'
-      }`}
-      title={ok ? `Responded (${label})` : `Failed (${label})`}
+      className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${toneClass}`}
+      title={title}
     >
       {label}
     </span>

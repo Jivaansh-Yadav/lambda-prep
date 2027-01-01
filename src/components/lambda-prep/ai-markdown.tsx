@@ -27,7 +27,11 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import 'katex/dist/katex.min.css';
-import { dispatchOpenFlikyChat, parseInternalResourceLink } from '@/lib/active-pdf-context';
+import { parseInternalResourceLink } from '@/lib/active-pdf-context';
+import {
+  executeFrontendAction,
+  getAiActionLabel,
+} from '@/lib/ai-action-executor';
 import {
   layoutFlowchartGraph,
   parseFlowchartFallback,
@@ -37,12 +41,12 @@ import {
   parseAiActionBlock,
   parseAiFlashcardBlock,
   parseAiQuizBlock,
+  wrapBareActionJsonBlocks,
   type AiFlashcardDeckData,
   type AiFrontendActionData,
   type AiQuizData,
 } from '@/lib/ai-genui';
 import { normalizeAssistantMarkdown, sanitizeMarkdownUrl } from '@/lib/ai-markdown';
-import { loadDoodlesEnabled, saveDoodlesEnabled } from '@/lib/doodle-prefs';
 import {
   generatePdfWithPyodide,
   inferPdfMetaFromScript,
@@ -526,57 +530,14 @@ function AiFlashcardDeck({ data }: { data: AiFlashcardDeckData }) {
   );
 }
 
-function getDefaultActionLabel(data: AiFrontendActionData): string {
-  switch (data.action) {
-    case 'toggle_theme':
-      return 'Toggle theme';
-    case 'set_theme':
-      return data.value === 'dark'
-        ? 'Switch to dark mode'
-        : data.value === 'light'
-          ? 'Switch to light mode'
-          : 'Use system theme';
-    case 'toggle_doodles':
-      return data.value === false
-        ? 'Turn doodles off'
-        : data.value === true
-          ? 'Turn doodles on'
-          : 'Toggle doodles';
-    case 'open_pdf_picker':
-      return 'Find a PDF';
-    case 'navigate':
-      return `Open ${data.to ?? 'page'}`;
-  }
-}
-
 function AiActionChip({ data }: { data: AiFrontendActionData }) {
   const { setTheme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [done, setDone] = useState(false);
 
   const runAction = () => {
-    switch (data.action) {
-      case 'toggle_theme':
-        toggleTheme();
-        break;
-      case 'set_theme':
-        if (data.value === 'light' || data.value === 'dark' || data.value === 'system') {
-          setTheme(data.value);
-        }
-        break;
-      case 'toggle_doodles': {
-        const next =
-          typeof data.value === 'boolean' ? data.value : !loadDoodlesEnabled();
-        saveDoodlesEnabled(next);
-        break;
-      }
-      case 'open_pdf_picker':
-        dispatchOpenFlikyChat({ openPdfPicker: true });
-        break;
-      case 'navigate':
-        if (data.to) void navigate({ href: data.to });
-        break;
-    }
+    const ok = executeFrontendAction(data, { setTheme, toggleTheme, navigate });
+    if (!ok) return;
     setDone(true);
     window.setTimeout(() => setDone(false), 1800);
   };
@@ -594,7 +555,7 @@ function AiActionChip({ data }: { data: AiFrontendActionData }) {
         ) : (
           <Sparkles size={13} aria-hidden="true" />
         )}
-        <span>{done ? 'Done' : (data.label ?? getDefaultActionLabel(data))}</span>
+        <span>{done ? 'Done' : (data.label ?? getAiActionLabel(data))}</span>
         {!done && data.action === 'navigate' && (
           <ArrowUpRight size={13} aria-hidden="true" />
         )}
@@ -861,7 +822,10 @@ export const AiMarkdown = memo(function AiMarkdown({
   content: string;
   compact?: boolean;
 }) {
-  const normalized = useMemo(() => normalizeAssistantMarkdown(content), [content]);
+  const normalized = useMemo(
+    () => normalizeAssistantMarkdown(wrapBareActionJsonBlocks(content)),
+    [content],
+  );
   return (
     <div className={`lp-ai-md${compact ? ' is-compact' : ''}`}>
       <ReactMarkdown

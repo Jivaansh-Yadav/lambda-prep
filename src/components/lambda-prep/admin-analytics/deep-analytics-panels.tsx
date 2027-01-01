@@ -18,6 +18,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { MergedDimensionRow, MergedPageRow } from '@/lib/analytics-merge';
@@ -640,7 +646,7 @@ export const PagesMatrixPanel = memo(function PagesMatrixPanel({
   );
 });
 
-/** Isolated leaf component so search-term filtering never re-renders charts. */
+/** Isolated leaf component displaying a compact summary card that opens the search-terms popup table. */
 export const SearchQueriesPanel = memo(function SearchQueriesPanel({
   searchTerms,
   rangeLabel,
@@ -648,13 +654,30 @@ export const SearchQueriesPanel = memo(function SearchQueriesPanel({
   searchTerms: Array<{ term: string; searches: number; sharePct: number; lastSearchedAt: string }>;
   rangeLabel: string;
 }) {
+  const [modalOpen, setModalOpen] = useState(false);
   const [searchTermQuery, setSearchTermQuery] = useState('');
+  const [showAllTerms, setShowAllTerms] = useState(false);
+
+  const totalSearches = useMemo(
+    () => searchTerms.reduce((sum, t) => sum + t.searches, 0),
+    [searchTerms],
+  );
+  const topTerm = searchTerms[0] ?? null;
+  const latestTermAt = useMemo(() => {
+    let best = '';
+    for (const t of searchTerms) {
+      if (t.lastSearchedAt > best) best = t.lastSearchedAt;
+    }
+    return best;
+  }, [searchTerms]);
 
   const filteredSearchTerms = useMemo(() => {
     const q = searchTermQuery.trim().toLowerCase();
     if (!q) return searchTerms;
     return searchTerms.filter((t) => t.term.toLowerCase().includes(q));
   }, [searchTerms, searchTermQuery]);
+
+  const visibleTerms = showAllTerms ? filteredSearchTerms : filteredSearchTerms.slice(0, 50);
 
   function exportSearchTermsCsv() {
     downloadCsv(
@@ -666,26 +689,100 @@ export const SearchQueriesPanel = memo(function SearchQueriesPanel({
   }
 
   return (
-    <AdminPanel tone="amber">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-            <SearchIcon size={17} className="text-[var(--amber-ink)]" />
-            All search queries — {rangeLabel}
-          </h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Privacy-safe normalized terms committed across quick search and the resource library.
-          </p>
+    <>
+      <AdminPanel tone="amber">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${ADMIN_TONE_STYLES.amber.iconBg}`}>
+              <SearchIcon size={17} aria-hidden="true" />
+            </span>
+            <div>
+              <h3 className="text-base font-semibold text-foreground">
+                Search queries — {rangeLabel}
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Click to filter and export normalized student search terms.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={searchTerms.length === 0}
+            onClick={() => setModalOpen(true)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--amber-ink)]/35 bg-[var(--amber-soft)] px-3 text-xs font-semibold text-[var(--amber-ink)] transition-colors hover:border-[var(--amber-ink)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            View table
+          </button>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative w-56">
+
+        {searchTerms.length === 0 ? (
+          <p className="mt-4 py-4 text-center text-xs text-muted-foreground">
+            No searches recorded for this window yet.
+          </p>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="mt-4 block w-full rounded-xl text-left transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            aria-label={`Open search queries table (${searchTerms.length} terms, ${totalSearches} searches)`}
+          >
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <MiniStatTile
+                label="Unique terms"
+                value={searchTerms.length.toLocaleString()}
+                hint="Click to open table"
+                tone="amber"
+              />
+              <MiniStatTile
+                label="Total searches"
+                value={totalSearches.toLocaleString()}
+                hint={rangeLabel}
+                tone="indigo"
+              />
+              <MiniStatTile
+                label="Top term"
+                value={topTerm ? topTerm.term : '—'}
+                hint={topTerm ? `${topTerm.searches.toLocaleString()} searches` : undefined}
+                tone="teal"
+              />
+              <MiniStatTile
+                label="Last searched"
+                value={latestTermAt ? formatMomentLabel(latestTermAt) : '—'}
+                hint="Privacy scrubbed"
+                tone="neutral"
+              />
+            </div>
+          </button>
+        )}
+      </AdminPanel>
+
+      <Dialog open={modalOpen} onOpenChange={setModalOpen}>
+        <DialogContent className="flex max-h-[88dvh] max-w-4xl flex-col gap-3 overflow-hidden p-4 sm:p-6">
+          <DialogHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pr-7 text-left">
+            <div>
+              <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+                <SearchIcon size={16} className="text-[var(--amber-ink)]" aria-hidden="true" />
+                All search queries — {rangeLabel}
+              </DialogTitle>
+              <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                {searchTerms.length.toLocaleString()} unique terms · {totalSearches.toLocaleString()} total searches
+              </p>
+            </div>
+            <ExportCsvButton onClick={exportSearchTermsCsv} disabled={filteredSearchTerms.length === 0} />
+          </DialogHeader>
+
+          <div className="relative w-full sm:w-64">
             <SearchIcon size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
               data-admin-search="true"
               value={searchTermQuery}
-              onChange={(e) => setSearchTermQuery(e.target.value)}
-              placeholder="Filter terms… (/)"
-              className="h-9 rounded-lg border-border pl-8 pr-8 text-xs"
+              onChange={(e) => {
+                setSearchTermQuery(e.target.value);
+                setShowAllTerms(false);
+              }}
+              placeholder="Filter terms…"
+              className="h-8 rounded-lg border-border pl-8 pr-8 text-xs"
             />
             {searchTermQuery && (
               <button
@@ -698,43 +795,49 @@ export const SearchQueriesPanel = memo(function SearchQueriesPanel({
               </button>
             )}
           </div>
-          <ExportCsvButton onClick={exportSearchTermsCsv} disabled={filteredSearchTerms.length === 0} />
-          <AdminCardInfo title="Search queries">
-            <AdminInfoNote lead="Scrubbed of emails and long numbers before storage.">
-              Filter terms live or export the full list to CSV.
-            </AdminInfoNote>
-          </AdminCardInfo>
-        </div>
-      </div>
 
-      {filteredSearchTerms.length === 0 ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">
-          {searchTermQuery ? 'No search terms match your filter.' : 'No searches recorded for this window yet.'}
-        </p>
-      ) : (
-        <div className="overflow-x-auto rounded-xl border border-border">
-          <Table>
-            <TableHeader>
-              <TableRow className="bg-muted hover:bg-muted">
-                <TableHead className="px-4 py-2.5 text-xs font-semibold uppercase">Query</TableHead>
-                <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Searches</TableHead>
-                <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Share</TableHead>
-                <TableHead className="px-4 py-2.5 text-right text-xs font-semibold uppercase">Last searched</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredSearchTerms.slice(0, 50).map((t) => (
-                <TableRow key={t.term} className="transition-colors hover:bg-muted/60">
-                  <TableCell className="px-4 py-2.5 font-mono text-sm font-medium text-foreground">{t.term}</TableCell>
-                  <TableCell className="px-4 py-2.5 text-right font-mono text-sm tabular-nums">{t.searches.toLocaleString()}</TableCell>
-                  <TableCell className="px-4 py-2.5 text-right font-mono text-sm tabular-nums text-muted-foreground">{t.sharePct.toFixed(1)}%</TableCell>
-                  <TableCell className="px-4 py-2.5 text-right text-sm text-muted-foreground">{formatMomentLabel(t.lastSearchedAt)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
-    </AdminPanel>
+          <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-border">
+            {filteredSearchTerms.length === 0 ? (
+              <p className="py-10 text-center text-xs text-muted-foreground">
+                No search terms match your filter.
+              </p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted hover:bg-muted">
+                    <TableHead className="px-4 py-2 text-xs font-semibold uppercase">Query</TableHead>
+                    <TableHead className="px-4 py-2 text-right text-xs font-semibold uppercase">Searches</TableHead>
+                    <TableHead className="px-4 py-2 text-right text-xs font-semibold uppercase">Share</TableHead>
+                    <TableHead className="px-4 py-2 text-right text-xs font-semibold uppercase">Last searched</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visibleTerms.map((t) => (
+                    <TableRow key={t.term} className="transition-colors hover:bg-muted/60">
+                      <TableCell className="px-4 py-2 font-mono text-xs font-medium text-foreground">{t.term}</TableCell>
+                      <TableCell className="px-4 py-2 text-right font-mono text-xs tabular-nums">{t.searches.toLocaleString()}</TableCell>
+                      <TableCell className="px-4 py-2 text-right font-mono text-xs tabular-nums text-muted-foreground">{t.sharePct.toFixed(1)}%</TableCell>
+                      <TableCell className="px-4 py-2 text-right text-xs text-muted-foreground">{formatMomentLabel(t.lastSearchedAt)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+
+          {filteredSearchTerms.length > 50 && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAllTerms((prev) => !prev)}
+                className="rounded-lg border border-border bg-card px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                {showAllTerms ? 'Show top 50 terms' : `View more (${filteredSearchTerms.length - 50} more)`}
+              </button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 });

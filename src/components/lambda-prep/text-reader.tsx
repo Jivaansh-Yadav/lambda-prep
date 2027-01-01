@@ -46,6 +46,7 @@ export function TextReader({
   isFullscreen,
   onToggleFullscreen,
   onCacheSourceChange,
+  onQuotaFallback,
   labels,
 }: DocumentReaderProps) {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -60,6 +61,7 @@ export function TextReader({
     offlineBytes,
     reloadNonce,
     onCacheSourceChange,
+    onQuotaFallback,
   });
 
   const isMarkdown = useMemo(() => {

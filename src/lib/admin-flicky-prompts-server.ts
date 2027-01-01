@@ -100,7 +100,17 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
            COUNT(*) AS total_prompts,
            COUNT(DISTINCT user_id) AS unique_users,
            COALESCE(SUM(has_attachment), 0) AS with_attachment_count,
-           COALESCE(SUM(CASE WHEN COALESCE(responded, 1) = 1 THEN 1 ELSE 0 END), 0) AS responded_count
+           COALESCE(
+             SUM(
+               CASE
+                 WHEN (responded = 1 OR (responded IS NULL AND http_status >= 200 AND http_status < 400))
+                  AND (http_status IS NULL OR (http_status >= 200 AND http_status < 400))
+                   THEN 1
+                 ELSE 0
+               END
+             ),
+             0
+           ) AS responded_count
          FROM flicky_student_prompts
          ${whereClause}`,
       );
@@ -109,7 +119,17 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
            user_id,
            COUNT(*) AS prompt_count,
            COALESCE(SUM(has_attachment), 0) AS attachment_count,
-           COALESCE(SUM(CASE WHEN COALESCE(responded, 1) = 1 THEN 1 ELSE 0 END), 0) AS responded_count,
+           COALESCE(
+             SUM(
+               CASE
+                 WHEN (responded = 1 OR (responded IS NULL AND http_status >= 200 AND http_status < 400))
+                  AND (http_status IS NULL OR (http_status >= 200 AND http_status < 400))
+                   THEN 1
+                 ELSE 0
+               END
+             ),
+             0
+           ) AS responded_count,
            MIN(created_at) AS first_prompt_at,
            MAX(created_at) AS last_prompt_at
          FROM flicky_student_prompts
@@ -177,8 +197,15 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
           lastPromptAt: String(u.last_prompt_at ?? ''),
         })),
         prompts: promptsRes.results.map((p) => {
-          const responded = Number(p.responded ?? 1) === 1;
           const statusRaw = p.http_status == null ? null : Number(p.http_status);
+          const httpStatus =
+            statusRaw !== null && Number.isFinite(statusRaw) ? Math.trunc(statusRaw) : null;
+          const statusOk = httpStatus === null || (httpStatus >= 200 && httpStatus < 400);
+          const responded =
+            statusOk &&
+            (p.responded !== null
+              ? Number(p.responded) === 1
+              : httpStatus !== null && httpStatus >= 200 && httpStatus < 400);
           return {
             id: Number(p.id),
             userId: String(p.user_id),
@@ -186,7 +213,7 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
             hasAttachment: Number(p.has_attachment ?? 0) === 1,
             attachmentSignal: p.attachment_signal ? String(p.attachment_signal) : null,
             responded,
-            httpStatus: statusRaw !== null && Number.isFinite(statusRaw) ? Math.trunc(statusRaw) : null,
+            httpStatus,
             day: String(p.day ?? ''),
             createdAt: String(p.created_at ?? ''),
           };
@@ -198,7 +225,7 @@ export const getAdminFlickyPrompts = createServerFn({ method: 'POST' })
         return {
           configured: false,
           reason:
-            "Student Fliky prompt table isn't created yet. Run node scripts/d1-migrate-v6.mjs --remote to enable logs.",
+            "Student Fliky prompt table isn't created yet. Run node scripts/d1-migrate-v7.mjs --remote to enable logs.",
         };
       }
       return {

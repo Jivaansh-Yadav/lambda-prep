@@ -24,6 +24,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Shuffle,
   Trash2,
   Upload,
   X,
@@ -44,6 +45,11 @@ import type {
   AiSourceItem,
   AiStatusEventPayload,
 } from '@/lib/ai-types';
+import { executeFrontendAction } from '@/lib/ai-action-executor';
+import {
+  extractAiActionsFromContent,
+  resolveDirectSiteControlIntent,
+} from '@/lib/ai-genui';
 import { formatClientAiError, formatExactAdminAiError } from '@/lib/ai-error-format';
 import {
   buildActivePdfPath,
@@ -52,6 +58,7 @@ import {
   subscribeActiveStudyPdf,
   type ActiveStudyPdf,
 } from '@/lib/active-pdf-context';
+import { useTheme } from '@/lib/theme';
 import { getOrCreateFlickyUserId } from '@/lib/flicky-prompt-log';
 import {
   CHAT_FILE_ACCEPT,
@@ -59,7 +66,8 @@ import {
   extractChatAttachment,
   stripHistoryAttachmentImages,
 } from '@/lib/chat-attachments';
-import { logDevEvent, logSilentError } from '@/lib/dev-console';
+import { logDevEvent, logHttpError, logSilentError } from '@/lib/dev-console';
+import { pickRandomStarters } from '@/lib/fliky-starters';
 import { classes } from '@/lib/lambda-prep';
 import { loadAllLibraryFiles, type ResourceSearchHit } from '@/lib/resources-data';
 import {
@@ -218,6 +226,74 @@ function FlikySettleSparkles() {
   );
 }
 
+function formatDurationCompact(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function AiResponseStatusRow({
+  msg,
+  compact,
+}: {
+  msg: AiMessage;
+  compact: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const meta = msg.responseMeta;
+  const log = msg.statusLog;
+  if (!meta && (!log || log.length === 0)) return null;
+
+  const badgeLabel = meta?.cached
+    ? 'Cached'
+    : meta?.partial || meta?.httpStatus === 206
+      ? 'Partial 206'
+      : typeof meta?.httpStatus === 'number'
+        ? `${meta.httpStatus}`
+        : null;
+  const isHttpError =
+    typeof meta?.httpStatus === 'number' && (meta.httpStatus < 200 || meta.httpStatus >= 400);
+  const badgeTone = msg.isError || isHttpError
+    ? 'is-error'
+    : meta?.cached
+      ? 'is-cached'
+      : meta?.partial || meta?.httpStatus === 206
+        ? 'is-partial'
+        : 'is-ok';
+
+  return (
+    <div className={`lp-ai-persisted-status${compact ? ' is-compact' : ''}`} data-testid="ai-persisted-status">
+      <div className="lp-ai-persisted-status-head">
+        {badgeLabel && (
+          <span className={`lp-ai-status-code ${badgeTone}`}>
+            <span className="lp-ai-status-code-dot" aria-hidden="true" />
+            {badgeLabel}
+          </span>
+        )}
+        {typeof meta?.elapsedMs === 'number' && Number.isFinite(meta.elapsedMs) && (
+          <span className="lp-ai-status-elapsed">{formatDurationCompact(meta.elapsedMs)}</span>
+        )}
+        {log && log.length > 0 && (
+          <button
+            type="button"
+            className="lp-ai-status-trace-btn"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+          >
+            {expanded ? 'Hide steps' : `${log.length} step${log.length === 1 ? '' : 's'}`}
+          </button>
+        )}
+      </div>
+      {expanded && log && log.length > 0 && (
+        <ol className="lp-ai-status-trace-list">
+          {log.map((entry, idx) => (
+            <li key={`${entry.step}-${idx}`}>{entry.message}</li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 function AiSourcesStrip({
   sources,
   compact,
@@ -319,6 +395,7 @@ export function AiChatPanel({
   streamMessage,
 }: AiChatPanelProps) {
   const navigate = useNavigate();
+  const { setTheme, toggleTheme } = useTheme();
   const [conversations, setConversations] = useState<AiConversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -354,12 +431,14 @@ export function AiChatPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const importJsonRef = useRef<HTMLInputElement | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const executedActionMsgIdsRef = useRef<Set<string>>(new Set());
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const lastAutoImportRef = useRef(0);
   const lastIncomingNonceRef = useRef(0);
   const attachmentsRef = useRef<AiAttachment[]>([]);
+  const streamingStatusLogRef = useRef<AiStatusEventPayload[]>([]);
   const dragDepthRef = useRef(0);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -367,6 +446,26 @@ export function AiChatPanel({
   const settleTimerRef = useRef<number | null>(null);
   const cancelledRenameRef = useRef(false);
   attachmentsRef.current = attachments;
+
+  // Show 4 random starter prompts from the full pool (deterministic on SSR, shuffled on mount).
+  const [visibleStarters, setVisibleStarters] = useState<AiChatStarter[]>(() =>
+    starters.slice(0, 4),
+  );
+  const reshuffleStarters = useCallback(() => {
+    setVisibleStarters((prev) => {
+      if (starters.length <= 4) return [...starters];
+      const exclude = new Set(prev.map((s) => s.label));
+      return pickRandomStarters(starters, 4, exclude);
+    });
+  }, [starters]);
+
+  useEffect(() => {
+    if (starters.length > 4) {
+      setVisibleStarters(pickRandomStarters(starters, 4));
+    } else {
+      setVisibleStarters([...starters]);
+    }
+  }, [starters]);
 
   useEffect(() => {
     return () => {
@@ -418,10 +517,38 @@ export function AiChatPanel({
     );
   }, [conversations, searchQuery]);
 
-  // Keep latest reply visible smoothly.
+  // Keep live thinking status, animations, and latest reply completely inside the scroll viewport.
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeConversation?.messages.length, sending]);
+    const container = messagesScrollRef.current;
+    if (!container) return;
+    const pinBottom = () => {
+      container.scrollTop = container.scrollHeight;
+    };
+    pinBottom();
+    let rafId = window.requestAnimationFrame(() => {
+      pinBottom();
+      rafId = window.requestAnimationFrame(pinBottom);
+    });
+    let ro: ResizeObserver | null = null;
+    if (sending && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(pinBottom);
+      for (const child of Array.from(container.children)) {
+        ro.observe(child);
+      }
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [
+    activeConversation?.id,
+    activeConversation?.messages.length,
+    sending,
+    streamingStatus?.step,
+    streamingStatus?.message,
+    streamingSources.length,
+    streamingText,
+  ]);
 
   // Auto-size textarea gently.
   useEffect(() => {
@@ -681,6 +808,7 @@ export function AiChatPanel({
     setAttachments([]);
     setAttachError(null);
     setHistoryOpenMobile(false);
+    reshuffleStarters();
     textareaRef.current?.focus();
   };
 
@@ -719,10 +847,12 @@ export function AiChatPanel({
     setStreamingText('');
     setStreamingStatus(null);
     setStreamingSources([]);
+    streamingStatusLogRef.current = [];
 
     const formatErr = scope === 'admin' ? formatExactAdminAiError : formatClientAiError;
     const assistantMsgId = makeMessageId();
     const userId = getOrCreateFlickyUserId();
+    const turnStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     const outboundMessages = stripHistoryAttachmentImages(convWithUser.messages);
     logDevEvent('ai', `Dispatching ${scope} turn`, {
@@ -740,12 +870,37 @@ export function AiChatPanel({
             },
             {
               userId,
-              onStatus: (st) => setStreamingStatus(st),
+              onStatus: (st) => {
+                setStreamingStatus(st);
+                const log = streamingStatusLogRef.current;
+                const prev = log[log.length - 1];
+                if (!prev || prev.step !== st.step || prev.message !== st.message) {
+                  log.push({ step: st.step, message: st.message });
+                  if (log.length > 12) log.shift();
+                }
+              },
               onSources: (items) => setStreamingSources(items),
             },
           )
         : await sendMessage(outboundMessages, { userId });
 
+      const turnElapsedMs =
+        typeof response.elapsedMs === 'number'
+          ? response.elapsedMs
+          : Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnStartedAt);
+
+      if (!streamMessage && !response.ok) {
+        logHttpError('ai', {
+          status: response.httpStatus ?? 500,
+          endpoint: scope === 'admin' ? 'askAdminAi' : 'askFlickyTalkie',
+          method: 'POST',
+          elapsedMs: turnElapsedMs,
+          reason: response.errorMessage ?? 'Request failed',
+        });
+      }
+
+      const capturedLog =
+        streamingStatusLogRef.current.length > 0 ? [...streamingStatusLogRef.current] : undefined;
       const replyText = response.ok && response.reply
         ? response.reply
         : formatErr(response.errorMessage ?? 'Could not get a response right now. Please try again.');
@@ -755,6 +910,13 @@ export function AiChatPanel({
         content: replyText,
         createdAt: new Date().toISOString(),
         sources: response.sources,
+        statusLog: capturedLog,
+        responseMeta: {
+          httpStatus: response.httpStatus ?? (response.ok ? 200 : undefined),
+          cached: response.cached || undefined,
+          elapsedMs: turnElapsedMs,
+          partial: response.httpStatus === 206 || undefined,
+        },
         isError: !response.ok,
       };
       const convWithReply: AiConversation = {
@@ -765,6 +927,15 @@ export function AiChatPanel({
       setConversations(upsertConversation(scope, convWithReply));
 
       if (response.ok) {
+        if (scope === 'flicky' && !executedActionMsgIdsRef.current.has(assistantMsgId)) {
+          executedActionMsgIdsRef.current.add(assistantMsgId);
+          const parsedActions = extractAiActionsFromContent(replyText);
+          const toRun =
+            parsedActions.length > 0 ? parsedActions : resolveDirectSiteControlIntent(trimmed);
+          for (const act of toRun) {
+            executeFrontendAction(act, { setTheme, toggleTheme, navigate });
+          }
+        }
         if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
         setSettledMsgId(assistantMsgId);
         settleTimerRef.current = window.setTimeout(() => {
@@ -773,12 +944,22 @@ export function AiChatPanel({
         }, 1250);
       }
     } catch (err) {
+      const turnElapsedMs = Math.round(
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnStartedAt,
+      );
       logSilentError('ai', `Chat turn failed (${scope})`, err);
+      const capturedLog =
+        streamingStatusLogRef.current.length > 0 ? [...streamingStatusLogRef.current] : undefined;
       const assistantMsg: AiMessage = {
         id: assistantMsgId,
         role: 'assistant',
         content: formatErr(err),
         createdAt: new Date().toISOString(),
+        statusLog: capturedLog,
+        responseMeta: {
+          httpStatus: 500,
+          elapsedMs: turnElapsedMs,
+        },
         isError: true,
       };
       setConversations(
@@ -789,6 +970,7 @@ export function AiChatPanel({
         }),
       );
     } finally {
+      streamingStatusLogRef.current = [];
       setStreamingMsgId(null);
       setStreamingText('');
       setStreamingStatus(null);
@@ -1210,7 +1392,10 @@ export function AiChatPanel({
   );
 
   const messagesFeed = (
-    <div className={`lp-ai-messages${variant === 'compact' ? ' is-compact' : ''}`}>
+    <div
+      ref={messagesScrollRef}
+      className={`lp-ai-messages${variant === 'compact' ? ' is-compact' : ''}`}
+    >
       {configured === false && (
         <div className="lp-ai-setup-note">
           <ShieldAlert size={14} className="shrink-0" />
@@ -1233,19 +1418,33 @@ export function AiChatPanel({
           {subtitle && variant === 'full' && (
             <p className="lp-ai-empty-sub">{subtitle}</p>
           )}
-          {starters.length > 0 && (
-            <div className={`lp-ai-starters${variant === 'compact' ? ' is-compact' : ''}`}>
-              {starters.slice(0, variant === 'compact' ? 2 : 4).map((s) => (
+          {visibleStarters.length > 0 && (
+            <div className="lp-ai-starters-wrap">
+              <div className={`lp-ai-starters${variant === 'compact' ? ' is-compact' : ''}`}>
+                {visibleStarters.map((s) => (
+                  <button
+                    key={s.label}
+                    type="button"
+                    className="lp-ai-starter-btn"
+                    disabled={sending}
+                    onClick={() => void dispatchTurn(s.prompt, [])}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              {starters.length > 4 && (
                 <button
-                  key={s.label}
                   type="button"
-                  className="lp-ai-starter-btn"
+                  className="lp-ai-starters-shuffle"
+                  onClick={reshuffleStarters}
                   disabled={sending}
-                  onClick={() => void dispatchTurn(s.prompt, [])}
+                  aria-label="Show different prompt suggestions"
                 >
-                  {s.label}
+                  <Shuffle size={11} />
+                  More ideas
                 </button>
-              ))}
+              )}
             </div>
           )}
         </div>
@@ -1284,6 +1483,7 @@ export function AiChatPanel({
 
               {msg.role === 'assistant' ? (
                 <>
+                  <AiResponseStatusRow msg={msg} compact={variant === 'compact'} />
                   <AiMarkdown content={msg.content} compact={variant === 'compact'} />
                   {msg.sources && msg.sources.length > 0 && (
                     <AiSourcesStrip
@@ -1395,7 +1595,6 @@ export function AiChatPanel({
           </div>
         </div>
       )}
-      <div ref={scrollEndRef} />
     </div>
   );
 
@@ -1417,6 +1616,15 @@ export function AiChatPanel({
           </div>
         )}
         <div className="lp-ai-compact-bar">
+          {configured !== null && (
+            <span
+              className={`lp-fliky-ready-badge is-compact${configured ? ' is-ready' : ' is-offline'}`}
+              data-testid="fliky-compact-status-badge"
+            >
+              <span className="lp-fliky-ready-dot" aria-hidden="true" />
+              {configured ? 'Ready' : 'Setup'}
+            </span>
+          )}
           <button
             type="button"
             className="lp-ai-compact-action"

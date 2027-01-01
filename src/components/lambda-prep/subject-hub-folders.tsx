@@ -204,9 +204,7 @@ export function SubjectHubFolders({ sections }: SubjectHubFoldersProps) {
                               className={`resource-file-card-wrap${isHiddenOverflow ? ' is-overflow-hidden' : ''}`}
                             >
                               <a
-                                href={resource.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
+                                href={resource.path}
                                 className={`resource-file-card tone-${kindMeta.tone}`}
                                 aria-label={`${resource.title} — ${t('subjectHub.openResource')}`}
                                 data-pdf-preview-id={resource.id}

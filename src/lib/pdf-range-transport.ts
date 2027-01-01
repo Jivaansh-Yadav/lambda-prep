@@ -11,6 +11,11 @@ import {
   parseLinearizedPdfHeader,
   type LinearizedPdfInfo,
 } from "./pdf-linearization";
+import {
+  isHardServerQuota1027,
+  isServerQuotaFallbackStatus,
+  markRuntimeQuotaHit,
+} from "./quota-status";
 
 /** Default initial/jump byte-range cutoff (512 KiB) for fast cold Drive cover paint. */
 export const DEFAULT_PDF_CHUNK_SIZE = 512 * 1024;
@@ -229,25 +234,48 @@ export const RATE_LIMIT_RETRY_DELAY_MS = 3000;
 
 export class PdfRangeHttpError extends Error {
   readonly status: number;
+  readonly bodySnippet: string | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, bodySnippet?: string) {
     super(message);
     this.name = "PdfRangeHttpError";
     this.status = status;
+    this.bodySnippet = bodySnippet;
   }
 }
 
-/** Returns true when a PDF load failure indicates HTTP 429/503 rate limiting or busy origin. */
-export function isRateLimitedPdfError(err: unknown): boolean {
+/** Returns true when an error indicates Cloudflare HTTP 1027 (Worker daily request quota exceeded). */
+export function isHardQuota1027Error(err: unknown): boolean {
   if (err instanceof PdfRangeHttpError) {
-    return err.status === 429 || err.status === 503;
+    return isHardServerQuota1027(err.status, err.bodySnippet);
   }
   if (err && typeof err === "object" && "status" in err) {
     const status = Number((err as { status: unknown }).status);
-    if (status === 429 || status === 503) return true;
+    const snippet =
+      "bodySnippet" in err && typeof (err as { bodySnippet?: unknown }).bodySnippet === "string"
+        ? (err as { bodySnippet: string }).bodySnippet
+        : undefined;
+    if (isHardServerQuota1027(status, snippet)) return true;
   }
   const msg = err instanceof Error ? err.message : "";
-  return /\b(429|503)\b/.test(msg);
+  return isHardServerQuota1027(0, msg);
+}
+
+/** Returns true when a PDF load failure indicates HTTP 1027 / 429 / 503 server quota or rate limiting. */
+export function isRateLimitedPdfError(err: unknown): boolean {
+  if (err instanceof PdfRangeHttpError) {
+    return isServerQuotaFallbackStatus(err.status, err.bodySnippet);
+  }
+  if (err && typeof err === "object" && "status" in err) {
+    const status = Number((err as { status: unknown }).status);
+    const snippet =
+      "bodySnippet" in err && typeof (err as { bodySnippet?: unknown }).bodySnippet === "string"
+        ? (err as { bodySnippet: string }).bodySnippet
+        : undefined;
+    if (isServerQuotaFallbackStatus(status, snippet)) return true;
+  }
+  const msg = err instanceof Error ? err.message : "";
+  return /\b(1027|429|503)\b/.test(msg) || isHardServerQuota1027(0, msg);
 }
 
 /**
@@ -429,6 +457,21 @@ export async function openChunkedPdfSession({
           if (res.status === 200 || res.status === 206) {
             return res;
           }
+          const bodySnippet =
+            res.status === 1027 || res.status === 429 || res.status === 503 || res.status >= 500
+              ? await res
+                  .text()
+                  .then((t) => t.slice(0, 1024))
+                  .catch(() => undefined)
+              : undefined;
+          if (isHardServerQuota1027(res.status, bodySnippet)) {
+            markRuntimeQuotaHit("server");
+            throw new PdfRangeHttpError(
+              res.status,
+              `Cloudflare Worker quota exceeded (HTTP ${res.status})`,
+              bodySnippet,
+            );
+          }
           if (
             res.status >= 500 &&
             res.status !== 503 &&
@@ -440,13 +483,15 @@ export async function openChunkedPdfSession({
           throw new PdfRangeHttpError(
             res.status,
             `Unexpected HTTP ${res.status} for byte range ${begin}-${inclusiveEnd}`,
+            bodySnippet,
           );
         } catch (err) {
           lastError = err;
           if (
             controller.signal.aborted ||
             attempt === 1 ||
-            isRateLimitedPdfError(err)
+            isRateLimitedPdfError(err) ||
+            isHardQuota1027Error(err)
           ) {
             throw err;
           }

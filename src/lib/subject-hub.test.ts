@@ -86,8 +86,13 @@ describe('subject-hub', () => {
     expect(lastCisceIdx).toBeLessThan(firstCommunityIdx);
 
     for (const resource of hub.resources) {
-      expect(resource.url.startsWith('https://drive.google.com/file/d/')).toBe(true);
-      expect(resource.url.endsWith('/view')).toBe(true);
+      expect(
+        resource.url.startsWith('https://lambda-prep.pages.dev/resources/cisce?') ||
+          resource.url.startsWith('https://lambda-prep.pages.dev/resources/community?'),
+      ).toBe(true);
+      expect(resource.url).not.toContain('drive.google.com');
+      expect(resource.path.startsWith('/resources/')).toBe(true);
+      expect(resource.url.endsWith(resource.path)).toBe(true);
       expect(resource.title.toLowerCase().endsWith('.pdf')).toBe(false);
     }
 

@@ -27,12 +27,10 @@ const MAX_SOCIAL_HANDLE_LENGTH = 200;
 const RATE_RULE = { max: 5, windowMs: 30 * 60 * 1000 }; // 5 messages / 30 min
 const contactLimiter = new RateLimiter();
 
+import { clientIp } from "./client-ip";
+
 function getClientIp(): string {
-  try {
-    return getRequestIP({ xForwardedFor: true }) ?? "unknown";
-  } catch {
-    return "unknown";
-  }
+  return clientIp();
 }
 
 function isRateLimited(ip: string): boolean {

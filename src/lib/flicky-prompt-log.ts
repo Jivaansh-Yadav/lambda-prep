@@ -30,6 +30,58 @@ function readCookie(name: string): string | null {
   return null;
 }
 
+export interface NormalizedFlickyOutcome {
+  responded: 0 | 1;
+  httpStatus: number | null;
+}
+
+function defaultStatusForErrorCode(errorCode?: string | undefined): number | null {
+  switch (errorCode) {
+    case 'missing_key':
+      return 503;
+    case 'invalid_input':
+      return 400;
+    case 'unauthorized':
+      return 401;
+    case 'rate_limited':
+      return 429;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Normalizes a Fliky completion outcome into exact DB columns (`responded`, `http_status`).
+ * Guarantees that errors, non-2xx codes, or errorCode outcomes are NEVER stored as OK / 200.
+ */
+export function normalizeFlickyPromptOutcome(outcome: {
+  ok: boolean;
+  httpStatus?: number | null | undefined;
+  errorCode?: string | undefined;
+}): NormalizedFlickyOutcome {
+  const rawStatus =
+    typeof outcome.httpStatus === 'number' && Number.isFinite(outcome.httpStatus)
+      ? Math.trunc(outcome.httpStatus)
+      : null;
+  const validStatus = rawStatus !== null && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
+  const hasErrorStatus = validStatus !== null && (validStatus < 200 || validStatus >= 400);
+  const hasErrorCode = Boolean(outcome.errorCode);
+  const isSuccess = outcome.ok === true && !hasErrorCode && !hasErrorStatus;
+
+  if (isSuccess) {
+    return {
+      responded: 1,
+      httpStatus: validStatus ?? 200,
+    };
+  }
+
+  return {
+    responded: 0,
+    httpStatus: validStatus ?? defaultStatusForErrorCode(outcome.errorCode),
+  };
+}
+
+
 function writeCookie(name: string, value: string): void {
   if (typeof document === 'undefined') return;
   try {

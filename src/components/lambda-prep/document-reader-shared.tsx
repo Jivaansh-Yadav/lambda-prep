@@ -19,6 +19,12 @@ import { formatDate, formatFileSize } from "@/lib/format";
 import { isPdfSavedOffline, readOfflinePdfBytes } from "@/lib/offline-pdf-store";
 import type { PdfCacheSource } from "@/lib/pdf-range-transport";
 import {
+  isHardServerQuota1027,
+  isServerQuotaCurrentlyHit,
+  isServerQuotaFallbackStatus,
+  markRuntimeQuotaHit,
+} from "@/lib/quota-status";
+import {
   INK_WIDTH_PRESETS,
   type InkDocumentMap,
   type InkStrokeStyle,
@@ -49,6 +55,7 @@ export interface DocumentReaderProps {
   onToggleFullscreen: () => void;
   onCacheSourceChange?: (source: PdfCacheSource, edgeColo?: string | null) => void;
   onInkDocChange?: (inkDoc: InkDocumentMap, totalStrokeCount: number) => void;
+  onQuotaFallback?: (reason?: string) => void;
   labels: DocumentReaderLabels;
 }
 
@@ -90,6 +97,7 @@ export function useDocumentBytesLoader({
   offlineBytes,
   reloadNonce,
   onCacheSourceChange,
+  onQuotaFallback,
 }: {
   fileId: string;
   fileSizeBytes?: number | null | undefined;
@@ -97,6 +105,7 @@ export function useDocumentBytesLoader({
   offlineBytes?: Uint8Array | null | undefined;
   reloadNonce: number;
   onCacheSourceChange?: ((source: PdfCacheSource, edgeColo?: string | null) => void) | undefined;
+  onQuotaFallback?: ((reason?: string) => void) | undefined;
 }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
@@ -133,11 +142,36 @@ export function useDocumentBytesLoader({
           return;
         }
 
+        if (isServerQuotaCurrentlyHit() && onQuotaFallback && reloadNonce === 0) {
+          onQuotaFallback(
+            "Server daily quota reached, so we're showing the Google Drive preview instead.",
+          );
+          return;
+        }
+
         const res = await fetch(inlineUrl, {
           credentials: "same-origin",
           signal: abort.signal,
         });
         if (!res.ok) {
+          const snippet =
+            res.status === 1027 || res.status === 429 || res.status === 503 || res.status >= 500
+              ? await res
+                  .text()
+                  .then((t) => t.slice(0, 1024))
+                  .catch(() => undefined)
+              : undefined;
+          if (isHardServerQuota1027(res.status, snippet)) {
+            markRuntimeQuotaHit("server");
+          }
+          if (isServerQuotaFallbackStatus(res.status, snippet) && onQuotaFallback) {
+            onQuotaFallback(
+              isHardServerQuota1027(res.status, snippet)
+                ? "Server daily quota reached, so we're showing the Google Drive preview instead."
+                : "The server is currently under heavy load, so we're showing the Google Drive preview instead.",
+            );
+            return;
+          }
           throw new Error(`HTTP ${res.status}`);
         }
         const buf = await res.arrayBuffer();

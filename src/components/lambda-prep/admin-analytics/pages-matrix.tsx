@@ -49,7 +49,9 @@ export const SummaryTopPagesTable = memo(function SummaryTopPagesTable({
   pages: MergedPageRow[];
   limit?: number;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const top = pages.slice(0, limit);
+  const visible = expanded ? top : top.slice(0, 6);
   const maxViews = Math.max(1, ...top.map((r) => r.mergedViews));
 
   if (top.length === 0) {
@@ -75,7 +77,7 @@ export const SummaryTopPagesTable = memo(function SummaryTopPagesTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {top.map((row) => {
+            {visible.map((row) => {
               const actions = row.resourceOpens + row.searches + row.outboundClicks;
               const viewPct = Math.max(4, Math.round((row.mergedViews / maxViews) * 100));
               return (
@@ -120,6 +122,17 @@ export const SummaryTopPagesTable = memo(function SummaryTopPagesTable({
           </TableBody>
         </Table>
       </div>
+      {top.length > 6 && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="rounded-lg border border-border bg-card px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            {expanded ? 'Show top 6 pages' : `View more (${top.length - 6} more)`}
+          </button>
+        </div>
+      )}
     </div>
   );
 });
@@ -187,7 +200,7 @@ export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
     });
   }, [pages, searchQuery, sectionFilter, quickFilter, sortKey, sortDir]);
 
-  const visible = showAll ? filtered : filtered.slice(0, 30);
+  const visible = showAll ? filtered : filtered.slice(0, 10);
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
@@ -425,14 +438,14 @@ export const DetailedPagesMatrix = memo(function DetailedPagesMatrix({
             </Table>
           </div>
 
-          {filtered.length > 30 && (
+          {filtered.length > 10 && (
             <div className="flex justify-center pt-1">
               <button
                 type="button"
                 onClick={() => setShowAll((prev) => !prev)}
                 className="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
               >
-                {showAll ? 'Show top 30 routes' : `Show all ${filtered.length.toLocaleString()} routes`}
+                {showAll ? 'Show top 10 routes' : `View more (${(filtered.length - 10).toLocaleString()} more)`}
               </button>
             </div>
           )}

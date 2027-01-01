@@ -157,6 +157,90 @@ function shouldLogSilentError(key: string): boolean {
   return true;
 }
 
+const HTTP_STATUS_LABELS: Record<number, string> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  408: "Request Timeout",
+  409: "Conflict",
+  413: "Payload Too Large",
+  422: "Unprocessable Entity",
+  429: "Too Many Requests",
+  499: "Client Closed Request",
+  500: "Internal Server Error",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+};
+
+/**
+ * Strips secrets, tokens, cookies, emails, and query-param values before
+ * printing any diagnostic line to the browser DevTools console.
+ */
+export function sanitizeConsoleText(raw: string, maxLen = 220): string {
+  const cleaned = raw
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]")
+    .replace(/\bnvapi-[A-Za-z0-9_-]{8,}/gi, "[redacted-key]")
+    .replace(/\bsk-[A-Za-z0-9_-]{12,}/gi, "[redacted-key]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{12,}/gi, "[redacted-token]")
+    .replace(
+      /((?:api[_-]?key|token|secret|passcode|password|authorization|cookie)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;]+)/gi,
+      "$1[redacted]",
+    )
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1)}…`;
+}
+
+function stripEndpointQuery(endpoint: string): string {
+  const idx = endpoint.indexOf("?");
+  return idx >= 0 ? endpoint.slice(0, idx) : endpoint;
+}
+
+/**
+ * Logs HTTP status failures (429, 502, 503, 504, 500, etc.) cleanly and
+ * debuggably in DevTools Console while stripping sensitive details.
+ */
+export function logHttpError(
+  scope: DevConsoleScope | "network",
+  info: {
+    status: number;
+    endpoint: string;
+    method?: string;
+    elapsedMs?: number;
+    retryAfter?: string | null;
+    reason?: string;
+  },
+): void {
+  if (!isBrowser()) return;
+  const label = HTTP_STATUS_LABELS[info.status] ?? "HTTP Error";
+  const method = (info.method ?? "POST").toUpperCase();
+  const pathOnly = stripEndpointQuery(info.endpoint);
+  const parts = [`HTTP ${info.status} ${label}`, `${method} ${pathOnly}`];
+  if (typeof info.elapsedMs === "number" && Number.isFinite(info.elapsedMs) && info.elapsedMs >= 0) {
+    parts.push(`${Math.round(info.elapsedMs)}ms`);
+  }
+  if (info.retryAfter) {
+    parts.push(`retry-after: ${sanitizeConsoleText(info.retryAfter, 32)}`);
+  }
+  const safeReason = info.reason ? sanitizeConsoleText(info.reason, 160) : "";
+  const summary = safeReason ? `${parts.join(" · ")} — ${safeReason}` : parts.join(" · ");
+  if (!shouldLogSilentError(`http|${scope}|${info.status}|${pathOnly}|${safeReason.slice(0, 80)}`)) {
+    return;
+  }
+  const badge = scope === "network" ? SCOPE_STYLES.stream : SCOPE_STYLES[scope];
+  console.error(
+    `%cλ ${scope}%c %c✖%c ${summary}`,
+    badge,
+    "",
+    "color:#ef4444;font-weight:700",
+    "color:inherit;font-weight:500",
+  );
+}
+
 /**
  * Logs errors that happen behind the scenes (silent catches, background tasks,
  * unshown runtime/network failures) into the browser DevTools console with deduping.
@@ -167,14 +251,15 @@ export function logSilentError(
   error: unknown,
 ): void {
   if (!isBrowser()) return;
-  const detail =
+  const rawDetail =
     error instanceof Error
       ? `${error.name}: ${error.message}`
       : typeof error === "string"
         ? error
         : String(error ?? "Unknown error");
-  if (!shouldLogSilentError(`${scope}|${context}|${detail.slice(0, 140)}`)) return;
-  console.error(`[lambda-prep:${scope}] ${context}`, error);
+  const safeDetail = sanitizeConsoleText(rawDetail, 240);
+  if (!shouldLogSilentError(`${scope}|${context}|${safeDetail.slice(0, 140)}`)) return;
+  console.error(`[lambda-prep:${scope}] ${sanitizeConsoleText(context, 160)} — ${safeDetail}`);
 }
 
 /**

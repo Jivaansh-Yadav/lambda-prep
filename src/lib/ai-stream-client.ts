@@ -1,5 +1,5 @@
 import type { AiChatResponse, AiSourceItem, AiStatusEventPayload } from './ai-types';
-import { logDevEvent, logSilentError } from './dev-console';
+import { logDevEvent, logHttpError, logSilentError } from './dev-console';
 
 export const FLICKY_STREAM_ENDPOINT = '/api/ai/flicky-stream';
 export const ADMIN_STREAM_ENDPOINT = '/api/ai/admin-stream';
@@ -18,7 +18,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 function formatTimeoutSeconds(timeoutMs?: number): number {
-  return Math.max(1, Math.round((timeoutMs ?? 30_000) / 1000));
+  return Math.max(1, Math.round((timeoutMs ?? 95_000) / 1000));
 }
 
 /**
@@ -71,27 +71,36 @@ export async function streamAiChatRequest(params: {
     });
   } catch (err) {
     cleanupTimers();
+    const elapsedMs = Math.round(nowMs() - startedAt);
     if (timedOut) {
       const secs = formatTimeoutSeconds(params.timeoutMs);
-      logDevEvent('stream', `Timed out before headers (${secs}s)`, {
-        level: 'warn',
-        detail: params.endpoint,
+      logHttpError('ai', {
+        status: 504,
+        endpoint: params.endpoint,
+        method: 'POST',
+        elapsedMs,
+        reason: `Timed out after ${secs}s before response headers`,
       });
       return {
         ok: false,
         httpStatus: 504,
+        elapsedMs,
         errorCode: 'upstream',
-        errorMessage: `Timed out after ${secs}s waiting for a response.`,
+        errorMessage: '504',
       };
     }
     if (isAbortError(err)) {
-      logDevEvent('stream', 'Request aborted before response', {
-        level: 'warn',
-        detail: params.endpoint,
+      logHttpError('ai', {
+        status: 499,
+        endpoint: params.endpoint,
+        method: 'POST',
+        elapsedMs,
+        reason: 'Request cancelled before response',
       });
       return {
         ok: false,
         httpStatus: 499,
+        elapsedMs,
         errorCode: 'upstream',
         errorMessage: 'Request cancelled.',
       };
@@ -101,20 +110,24 @@ export async function streamAiChatRequest(params: {
 
   if (!response.ok) {
     cleanupTimers();
+    const elapsedMs = Math.round(nowMs() - startedAt);
     const raw = await response.text().catch((err) => {
       logSilentError('ai', `Failed reading error body from ${params.endpoint}`, err);
       return '';
     });
-    logSilentError('ai', `Stream request returned HTTP ${response.status} (${params.endpoint})`, raw.trim() || response.statusText);
-    if (response.status === 429) {
-      logDevEvent('ai', 'Rate limit hit (HTTP 429)', {
-        level: 'warn',
-        detail: params.endpoint,
-      });
-    }
+    const reason = raw.trim() || response.statusText || `HTTP ${response.status}`;
+    logHttpError('ai', {
+      status: response.status,
+      endpoint: params.endpoint,
+      method: 'POST',
+      elapsedMs,
+      retryAfter: response.headers.get('retry-after'),
+      reason,
+    });
     return {
       ok: false,
       httpStatus: response.status,
+      elapsedMs,
       errorCode:
         response.status === 401 || response.status === 403
           ? 'unauthorized'
@@ -128,18 +141,28 @@ export async function streamAiChatRequest(params: {
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
   if (!contentType.includes('text/event-stream') || !response.body) {
     cleanupTimers();
+    const elapsedMs = Math.round(nowMs() - startedAt);
     const fallback = (await response.json().catch((err) => {
       logSilentError('ai', `Unexpected non-SSE body from ${params.endpoint}`, err);
       return null;
     })) as AiChatResponse | null;
-    return (
-      fallback ?? {
+    if (!fallback) {
+      logHttpError('ai', {
+        status: 502,
+        endpoint: params.endpoint,
+        method: 'POST',
+        elapsedMs,
+        reason: 'Unexpected non-streaming response',
+      });
+      return {
         ok: false,
         httpStatus: 502,
+        elapsedMs,
         errorCode: 'upstream',
         errorMessage: 'Unexpected non-streaming response from AI endpoint.',
-      }
-    );
+      };
+    }
+    return { ...fallback, elapsedMs: fallback.elapsedMs ?? elapsedMs };
   }
 
   const cacheHeader = response.headers.get('x-fliky-cache');
@@ -230,9 +253,18 @@ export async function streamAiChatRequest(params: {
           if (ev.httpStatus) doneStatus = ev.httpStatus;
           if (ev.cached) cacheHit = true;
         } else if (ev.type === 'error') {
+          const status = ev.httpStatus ?? 502;
+          logHttpError('ai', {
+            status,
+            endpoint: params.endpoint,
+            method: 'POST',
+            elapsedMs: Math.round(nowMs() - startedAt),
+            reason: ev.message,
+          });
           lastError = {
             ok: false,
-            httpStatus: ev.httpStatus,
+            httpStatus: status,
+            elapsedMs: Math.round(nowMs() - startedAt),
             errorCode: ev.errorCode ?? 'upstream',
             errorMessage: ev.message,
           };
@@ -276,62 +308,125 @@ export async function streamAiChatRequest(params: {
 
   if (streamReadFailure === 'timeout') {
     const secs = formatTimeoutSeconds(params.timeoutMs);
+    logHttpError('stream', {
+      status: fullText.trim() ? 206 : 504,
+      endpoint: params.endpoint,
+      method: 'POST',
+      elapsedMs: totalMs,
+      reason: `Stream timeout after ${secs}s (${fullText.length} chars received)`,
+    });
     if (fullText.trim()) {
-      const partialReply = `${fullText.trimEnd()}\n\n*(Stopped at the ${secs}s timeout — ask me to continue if you need the rest.)*`;
-      params.onUpdate(partialReply);
+      params.onUpdate(fullText.trimEnd());
       return {
         ok: true,
         httpStatus: 206,
-        reply: partialReply,
+        cached: cacheHit || undefined,
+        elapsedMs: totalMs,
+        reply: fullText.trimEnd(),
         sources: sources.length > 0 ? sources : undefined,
       };
     }
     return {
       ok: false,
       httpStatus: 504,
+      elapsedMs: totalMs,
       errorCode: 'upstream',
-      errorMessage: `Timed out after ${secs}s waiting for a response.`,
+      errorMessage: '504',
     };
   }
 
   if (streamReadFailure === 'input') {
+    logHttpError('stream', {
+      status: fullText.trim().length > 40 ? 206 : 502,
+      endpoint: params.endpoint,
+      method: 'POST',
+      elapsedMs: totalMs,
+      reason: `Input stream interrupted (${fullText.length} chars received)`,
+    });
     if (fullText.trim().length > 40) {
-      const partialReply = `${fullText.trimEnd()}\n\n*(Connection dropped mid-stream — ask me to continue if anything was cut off.)*`;
-      params.onUpdate(partialReply);
+      params.onUpdate(fullText.trimEnd());
       return {
         ok: true,
         httpStatus: 206,
-        reply: partialReply,
+        cached: cacheHit || undefined,
+        elapsedMs: totalMs,
+        reply: fullText.trimEnd(),
         sources: sources.length > 0 ? sources : undefined,
       };
     }
     return {
       ok: false,
       httpStatus: 502,
+      elapsedMs: totalMs,
       errorCode: 'upstream',
-      errorMessage: 'The response stream was interrupted. Please try again.',
+      errorMessage: '502',
     };
   }
 
-  if (streamReadFailure === 'abort' && !fullText.trim()) {
+  if (streamReadFailure === 'abort') {
+    if (fullText.trim()) {
+      logHttpError('stream', {
+        status: 206,
+        endpoint: params.endpoint,
+        method: 'POST',
+        elapsedMs: totalMs,
+        reason: `Stream cancelled mid-reply (${fullText.length} chars received)`,
+      });
+      return {
+        ok: true,
+        httpStatus: 206,
+        cached: cacheHit || undefined,
+        elapsedMs: totalMs,
+        reply: fullText,
+        sources: sources.length > 0 ? sources : undefined,
+      };
+    }
+    logHttpError('stream', {
+      status: 499,
+      endpoint: params.endpoint,
+      method: 'POST',
+      elapsedMs: totalMs,
+      reason: 'Stream aborted before output',
+    });
     return {
       ok: false,
       httpStatus: 499,
+      elapsedMs: totalMs,
       errorCode: 'upstream',
       errorMessage: 'Request cancelled.',
     };
   }
 
-  if (lastError && !fullText.trim()) return lastError;
+  if (lastError) {
+    if (!fullText.trim()) {
+      return { ...lastError, elapsedMs: lastError.elapsedMs ?? totalMs };
+    }
+    const partialReply = fullText.trimEnd();
+    params.onUpdate(partialReply);
+    return {
+      ok: true,
+      httpStatus: 206,
+      cached: cacheHit || undefined,
+      elapsedMs: totalMs,
+      reply: partialReply,
+      sources: sources.length > 0 ? sources : undefined,
+    };
+  }
   if (!fullText.trim()) {
-    return (
-      lastError ?? {
-        ok: false,
-        httpStatus: 502,
-        errorCode: 'upstream',
-        errorMessage: 'Empty streamed response.',
-      }
-    );
+    logHttpError('stream', {
+      status: 502,
+      endpoint: params.endpoint,
+      method: 'POST',
+      elapsedMs: totalMs,
+      reason: 'Empty streamed response',
+    });
+    return {
+      ok: false,
+      httpStatus: 502,
+      elapsedMs: totalMs,
+      errorCode: 'upstream',
+      errorMessage: 'Empty streamed response.',
+    };
   }
 
   if (cacheHit) {
@@ -347,6 +442,8 @@ export async function streamAiChatRequest(params: {
   return {
     ok: true,
     httpStatus: doneStatus,
+    cached: cacheHit || undefined,
+    elapsedMs: totalMs,
     reply: fullText,
     sources: sources.length > 0 ? sources : undefined,
   };

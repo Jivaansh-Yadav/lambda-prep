@@ -35,27 +35,14 @@ import { isKnownFileId } from "./resource-lookup-server";
 //      reach the table at all.
 // ---------------------------------------------------------------------
 
-const MAX_SUBMISSIONS = 10;
-const WINDOW_MS = 10 * 60 * 1000; // 10 minutes
-const submissionsByKey = new Map<string, { count: number; windowStart: number }>();
+import { clientIp } from "./client-ip";
+import { RateLimiter } from "./rate-limit";
 
-function getClientIp(): string {
-  try {
-    return getRequestIP({ xForwardedFor: true }) ?? "unknown";
-  } catch {
-    return "unknown";
-  }
-}
+const ratingLimiter = new RateLimiter();
+const RATE_RULE = { max: 10, windowMs: 10 * 60 * 1000 };
 
 function isRateLimited(key: string): boolean {
-  const now = Date.now();
-  const rec = submissionsByKey.get(key);
-  if (!rec || now - rec.windowStart > WINDOW_MS) {
-    submissionsByKey.set(key, { count: 1, windowStart: now });
-    return false;
-  }
-  rec.count += 1;
-  return rec.count > MAX_SUBMISSIONS;
+  return ratingLimiter.hit(key, RATE_RULE).limited;
 }
 
 export type ResourceRatingSummary = {
@@ -256,7 +243,7 @@ export const submitResourceRating = createServerFn({ method: "POST" })
     const db = getDb();
     if (!db) return { average: null, count: 0, myRating: null };
 
-    if (isRateLimited(`${getClientIp()}:${data.voterId}`)) {
+    if (isRateLimited(`${clientIp()}:${data.voterId}`)) {
       return fetchSummary(data.fileId, data.voterId);
     }
 

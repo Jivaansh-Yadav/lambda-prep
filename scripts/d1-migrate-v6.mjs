@@ -139,8 +139,8 @@ function main() {
   console.log(
     `[d1-migrate-v6] Done! schema_version=${vRow.version ?? "unknown"}, tables=${tableCount}, custom_indexes=${indexCount}, applied_at=${vRow.applied_at ?? "unknown"}`
   );
-  if (Number(vRow.version) !== 6) {
-    console.error(`[d1-migrate-v6] Warning: expected schema_version=6, got ${vRow.version}`);
+  if (Number(vRow.version) < 6) {
+    console.error(`[d1-migrate-v6] Warning: expected schema_version >= 6, got ${vRow.version}`);
     process.exit(1);
   }
 }

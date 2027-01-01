@@ -11,6 +11,9 @@ import { BEACON_ENDPOINT, RESOURCE_TIME_ENDPOINT } from "./lib/engagement-metric
 import { handleEngagementBeacon, handleResourceTimeBeacon } from "./lib/engagement-server";
 import { ADMIN_STREAM_ENDPOINT, FLICKY_STREAM_ENDPOINT } from "./lib/ai-stream-client";
 import { handleAdminStream, handleFlickyStream } from "./lib/ai-stream-server";
+import { QUOTA_STATUS_ENDPOINT } from "./lib/quota-status";
+import { handlePublicQuotaStatus } from "./lib/public-quota-server";
+import { recordFunctionInvocation } from "./lib/function-invocation-tracker";
 import { renderErrorPage } from "./lib/error-page";
 import { resolveShortRedirect } from "./lib/redirects";
 
@@ -190,79 +193,82 @@ function resolveCloudflareCtx(request: Request, ctx: unknown): unknown {
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    const startedAt = Date.now();
     // Short links (/drive, /github). public/_redirects covers hosts that read
     // it for edge-served requests; this covers the SSR entry, which some hosts
     // hand every request to before any redirect file is consulted.
     const url = new URL(request.url);
+    const trackAndSecure = (response: Response): Response => {
+      recordFunctionInvocation(url.pathname, response.status, Date.now() - startedAt);
+      return withSecurityHeaders(response, url.pathname);
+    };
+
     const shortLink = resolveShortRedirect(url);
     if (shortLink) {
-      return new Response(null, {
+      const redirectRes = new Response(null, {
         status: 302,
         headers: { location: shortLink, "cache-control": "public, max-age=300" },
       });
+      recordFunctionInvocation(url.pathname, redirectRes.status, Date.now() - startedAt);
+      return redirectRes;
     }
 
     const runtimeEnv = resolveCloudflareEnv(request, env);
     const runtimeCtx = resolveCloudflareCtx(request, ctx);
 
+    if (url.pathname === QUOTA_STATUS_ENDPOINT) {
+      return trackAndSecure(
+        await runWithDbEnv(runtimeEnv, () => handlePublicQuotaStatus(request)),
+      );
+    }
+
     if (url.pathname === BEACON_ENDPOINT) {
-      return withSecurityHeaders(await handleEngagementBeacon(request, runtimeEnv), url.pathname);
+      return trackAndSecure(await handleEngagementBeacon(request, runtimeEnv));
     }
 
     if (url.pathname === RESOURCE_TIME_ENDPOINT) {
-      return withSecurityHeaders(await handleResourceTimeBeacon(request, runtimeEnv), url.pathname);
+      return trackAndSecure(await handleResourceTimeBeacon(request, runtimeEnv));
     }
 
     if (url.pathname === RESOURCE_DOWNLOAD_ENDPOINT) {
       const cfCtx = runtimeCtx as CloudflareExecutionContext | undefined;
-      return withSecurityHeaders(
+      return trackAndSecure(
         await runWithDbEnv(runtimeEnv, () => handleResourceDownload(request, cfCtx)),
-        url.pathname,
       );
     }
 
     if (url.pathname === FILES_LIST_ENDPOINT) {
       const cfCtx = runtimeCtx as CloudflareExecutionContext | undefined;
-      return withSecurityHeaders(
+      return trackAndSecure(
         await runWithDbEnv(runtimeEnv, () => handleFilesList(request, cfCtx)),
-        url.pathname,
       );
     }
 
     if (url.pathname === ADMIN_SYNC_DOWNLOAD_ENDPOINT) {
-      return withSecurityHeaders(
+      return trackAndSecure(
         await runWithDbEnv(runtimeEnv, () => handleAdminSyncDownload(request)),
-        url.pathname,
       );
     }
 
     if (url.pathname === FLICKY_STREAM_ENDPOINT) {
       try {
-        return withSecurityHeaders(
+        return trackAndSecure(
           await runWithDbEnv(runtimeEnv, () => handleFlickyStream(request)),
-          url.pathname,
         );
       } catch (error) {
         console.error('[server] /api/ai/flicky-stream crashed:', error);
-        return withSecurityHeaders(
-          new Response('Internal server error', { status: 500 }),
-          url.pathname,
-        );
+        return trackAndSecure(new Response('Internal server error', { status: 500 }));
       }
     }
 
     if (url.pathname === ADMIN_STREAM_ENDPOINT) {
       try {
-        return withSecurityHeaders(
+        return trackAndSecure(
           await runWithDbEnv(runtimeEnv, () => handleAdminStream(request)),
-          url.pathname,
         );
       } catch (error) {
         console.error('[server] /api/ai/admin-stream crashed:', error);
-        return withSecurityHeaders(
-          new Response('Internal server error', { status: 500 }),
-          url.pathname,
-        );
+        return trackAndSecure(new Response('Internal server error', { status: 500 }));
       }
     }
 
@@ -271,15 +277,14 @@ export default {
       const response = await runWithDbEnv(runtimeEnv, () =>
         handler.fetch(request, runtimeEnv, runtimeCtx),
       );
-      return withSecurityHeaders(await normalizeCatastrophicSsrResponse(response), url.pathname);
+      return trackAndSecure(await normalizeCatastrophicSsrResponse(response));
     } catch (error) {
       console.error(error);
-      return withSecurityHeaders(
+      return trackAndSecure(
         new Response(renderErrorPage(), {
           status: 500,
           headers: { "content-type": "text/html; charset=utf-8" },
         }),
-        url.pathname,
       );
     }
   },
