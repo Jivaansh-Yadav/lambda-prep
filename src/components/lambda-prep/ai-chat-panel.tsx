@@ -434,6 +434,7 @@ export function AiChatPanel({
   availableContextFiles = [],
   selectedContextFiles = [],
   onChangeSelectedContextFiles,
+  preferredModel,
   sendMessage,
   streamMessage,
 }: AiChatPanelProps) {

@@ -87,5 +87,10 @@ describe('DynamicIsland click', () => {
       expect(container.querySelector('.lp-island-popover')).toBeTruthy();
       expect(container.textContent).toContain('Retry');
     });
+
+    const retryBtn = container.querySelector('.lp-ai-meta-btn');
+    expect(retryBtn).toBeTruthy();
+    // Clicking retry will trigger dispatchTurn, which checks preferredModel
+    expect(() => fireEvent.click(retryBtn!)).not.toThrow();
   });
 });
