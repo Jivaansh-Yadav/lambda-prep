@@ -30,6 +30,7 @@ function FlikyTalkiePage() {
     const cached = readCachedFlikyStatus();
     if (cached !== null) {
       setConfigured(cached);
+      return;
     }
     let cancelled = false;
     void getFlickyTalkieStatus()
@@ -40,7 +41,7 @@ function FlikyTalkiePage() {
         }
       })
       .catch(() => {
-        if (!cancelled && cached === null) setConfigured(null);
+        if (!cancelled) setConfigured(null);
       });
     return () => {
       cancelled = true;

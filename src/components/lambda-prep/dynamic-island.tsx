@@ -19,8 +19,13 @@ import { AiChatPanel, type AiChatIncomingAction } from '@/components/lambda-prep
 import { askFlickyTalkie, getFlickyTalkieStatus } from '@/lib/ai-chat-server';
 import { FLICKY_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
 import { FLIKY_PROMPT_STARTERS } from '@/lib/fliky-starters';
-import { readCachedFlikyStatus, writeCachedFlikyStatus } from '@/lib/fliky-status-cache';
-import { logSilentError } from '@/lib/dev-console';
+import {
+  readCachedFlikyStatus,
+  readCachedStudentNotifications,
+  writeCachedFlikyStatus,
+  writeCachedStudentNotifications,
+} from '@/lib/fliky-status-cache';
+import { logDevEvent, logSilentError } from '@/lib/dev-console';
 import {
   FLIKY_OPEN_CHAT_EVENT,
   buildAiPageContext,
@@ -126,6 +131,29 @@ const PRESETS: readonly PomodoroPreset[] = [
   { id: '50-10', label: '50 / 10', studyMin: 50, breakMin: 10 },
   { id: '15-3', label: '15 / 3', studyMin: 15, breakMin: 3 },
 ];
+
+const CUSTOM_POMODORO_KEY = 'lp:custom-pomodoro:v1';
+
+function loadCustomPomodoro(): { studyMin: number; breakMin: number } {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_POMODORO_KEY);
+    if (!raw) return { studyMin: 40, breakMin: 8 };
+    const parsed = JSON.parse(raw) as { studyMin?: unknown; breakMin?: unknown };
+    const studyMin = Math.max(1, Math.min(180, Math.round(Number(parsed.studyMin) || 40)));
+    const breakMin = Math.max(1, Math.min(60, Math.round(Number(parsed.breakMin) || 8)));
+    return { studyMin, breakMin };
+  } catch {
+    return { studyMin: 40, breakMin: 8 };
+  }
+}
+
+function saveCustomPomodoro(studyMin: number, breakMin: number) {
+  try {
+    window.localStorage.setItem(CUSTOM_POMODORO_KEY, JSON.stringify({ studyMin, breakMin }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type IslandMode = 'chat' | 'countdown' | 'pomodoro' | 'updates';
 
@@ -236,6 +264,9 @@ export function DynamicIsland() {
   const [dragging, setDragging] = useState(false);
   const [dragCoords, setDragCoords] = useState<{ x: number; y: number } | null>(null);
   const [preset, setPreset] = useState<PomodoroPreset>(PRESETS[0]!);
+  const [customEditorOpen, setCustomEditorOpen] = useState(false);
+  const [customStudyInput, setCustomStudyInput] = useState('40');
+  const [customBreakInput, setCustomBreakInput] = useState('8');
   const [phase, setPhase] = useState<'study' | 'break'>('study');
   const [secondsLeft, setSecondsLeft] = useState(PRESETS[0]!.studyMin * 60);
   const [running, setRunning] = useState(false);
@@ -278,6 +309,9 @@ export function DynamicIsland() {
     setPos(loadIslandPosition());
     setNowMs(Date.now());
     setStore(loadStudyCompanion());
+    const savedCustom = loadCustomPomodoro();
+    setCustomStudyInput(String(savedCustom.studyMin));
+    setCustomBreakInput(String(savedCustom.breakMin));
     setDoodlesEnabled(loadDoodlesEnabled());
     try {
       const saved = Number(window.localStorage.getItem(NOTIF_READ_AT_KEY) ?? '0');
@@ -367,14 +401,29 @@ export function DynamicIsland() {
   }, []);
 
   // Fetch personal contribution, contact-reply, and report status updates only for users with prior submissions.
+  // Cached in localStorage so opening/switching tabs doesn't re-hit the Worker.
   useEffect(() => {
     if (!hasStudentInboxActivity()) return;
     const userId = getOrCreateFlickyUserId();
     if (!userId) return;
+    const cached = readCachedStudentNotifications<StudentInboxNotification>(userId);
+    if (cached !== null) {
+      setInboxNotifs(cached);
+      logDevEvent('cache', 'Fliky notifications cache HIT', {
+        detail: `${cached.length} items`,
+        verboseOnly: true,
+      });
+      return;
+    }
     let cancelled = false;
+    logDevEvent('cache', 'Fliky notifications cache MISS — fetching', {
+      verboseOnly: true,
+    });
     void getStudentNotifications({ data: { userId } })
       .then((res) => {
-        if (!cancelled) setInboxNotifs(res.notifications);
+        if (cancelled) return;
+        writeCachedStudentNotifications(userId, res.notifications);
+        setInboxNotifs(res.notifications);
       })
       .catch(() => {
         // Non-fatal offline fallback
@@ -710,15 +759,16 @@ export function DynamicIsland() {
     }
   }, [expanded, mode, pos.side, pos.topPct]);
 
-  // Pick the user's real next upcoming exam from their saved selected subjects (falls back to all subjects).
-  const nextPaper = useMemo<NextPaperCandidate | null>(() => {
-    if (!nowMs) return null;
-    const allCandidates: NextPaperCandidate[] = [];
-    const selectedCandidates: NextPaperCandidate[] = [];
+  // Pick the next upcoming paper per board (ICSE and ISC) from saved selected subjects (falling back to all subjects).
+  const nextPapersByBoard = useMemo<NextPaperCandidate[]>(() => {
+    if (!nowMs) return [];
+    const results: NextPaperCandidate[] = [];
 
     for (const tb of TIMETABLES) {
       const saved = loadSelectedTimetableSubjects(tb.slug);
       const savedSet = saved && saved.length > 0 ? new Set(saved) : null;
+      const allCandidates: NextPaperCandidate[] = [];
+      const selectedCandidates: NextPaperCandidate[] = [];
 
       for (const entry of tb.entries) {
         for (const slot of entry.slots) {
@@ -748,13 +798,22 @@ export function DynamicIsland() {
           }
         }
       }
+
+      const pool = selectedCandidates.length > 0 ? selectedCandidates : allCandidates;
+      if (pool.length > 0) {
+        pool.sort((a, b) => a.targetMs - b.targetMs);
+        results.push(pool[0]!);
+      }
     }
 
-    const pool = selectedCandidates.length > 0 ? selectedCandidates : allCandidates;
-    if (pool.length === 0) return null;
-    pool.sort((a, b) => a.targetMs - b.targetMs);
-    return pool[0]!;
+    return results;
   }, [nowMs]);
+
+  const nextPaper = useMemo<NextPaperCandidate | null>(() => {
+    if (nextPapersByBoard.length === 0) return null;
+    const sorted = [...nextPapersByBoard].sort((a, b) => a.targetMs - b.targetMs);
+    return sorted[0]!;
+  }, [nextPapersByBoard]);
 
   const countdown = nextPaper ? formatCountdownFull(nextPaper.targetMs, nowMs) : null;
   const nowDate = nowMs ? new Date(nowMs) : new Date();
@@ -859,6 +918,27 @@ export function DynamicIsland() {
     setFinishedBanner(null);
     setPauseRippleOrigin(null);
     setSecondsLeft(next.studyMin * 60);
+    setCustomEditorOpen(false);
+    logDevEvent('ui', 'Applied focus timer preset', {
+      detail: `${next.studyMin}m / ${next.breakMin}m`,
+      verboseOnly: true,
+      meta: { presetId: next.id, studyMin: next.studyMin, breakMin: next.breakMin },
+    });
+  }
+
+  function handleApplyCustomTimer(e: React.FormEvent) {
+    e.preventDefault();
+    const studyMin = Math.max(1, Math.min(180, Math.round(Number(customStudyInput) || 25)));
+    const breakMin = Math.max(1, Math.min(60, Math.round(Number(customBreakInput) || 5)));
+    setCustomStudyInput(String(studyMin));
+    setCustomBreakInput(String(breakMin));
+    saveCustomPomodoro(studyMin, breakMin);
+    applyPreset({
+      id: 'custom',
+      label: `${studyMin} / ${breakMin}`,
+      studyMin,
+      breakMin,
+    });
   }
 
   function handleTogglePlayPause() {
@@ -1086,56 +1166,64 @@ export function DynamicIsland() {
             </div>
           ) : mode === 'countdown' ? (
             <div className="lp-island-section is-countdown">
-              {nextPaper && countdown ? (
-                <>
-                  <div className="lp-island-exam-row is-col">
-                    <div className="w-full">
-                      <p className="text-xs font-semibold text-primary">
-                        {nextPaper.fromSelected ? 'Your next paper' : 'Next paper'} · {nextPaper.timetable.shortTitle}
-                      </p>
-                      <p className="mt-0.5 text-sm font-bold leading-snug text-foreground">
-                        {nextPaper.subjectLabel}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {nextPaper.entry.dayLabel}, {nextPaper.entry.dateLabel} · {nextPaper.startTime}
-                      </p>
-                    </div>
-                    <div className="lp-island-countdown-grid" aria-live="polite" aria-label={countdown.formatted}>
-                      <div className="lp-cd-tile is-days">
-                        <span className="lp-cd-value">
-                          <FlipDigits value={String(countdown.days).padStart(2, '0')} />
-                        </span>
-                        <span className="lp-cd-label">days</span>
+              {nextPapersByBoard.length > 0 ? (
+                <div className="flex flex-col gap-2">
+                  {nextPapersByBoard.map((paper) => {
+                    const boardCd = formatCountdownFull(paper.targetMs, nowMs);
+                    return (
+                      <div key={paper.timetable.slug} className="lp-island-exam-row is-col is-compact">
+                        <div className="flex w-full items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[11px] font-semibold text-primary">
+                              {paper.timetable.shortTitle} · {paper.fromSelected ? 'Next selected' : 'Next paper'}
+                            </p>
+                            <p className="truncate text-xs font-bold leading-snug text-foreground">
+                              {paper.subjectLabel}
+                            </p>
+                            <p className="truncate text-[10px] text-muted-foreground">
+                              {paper.entry.dayLabel.slice(0, 3)}, {paper.entry.dateLabel} · {paper.startTime}
+                            </p>
+                          </div>
+                          <Link
+                            to="/timetables/$examSlug"
+                            params={{ examSlug: paper.timetable.slug }}
+                            onClick={() => setExpanded(false)}
+                            className="shrink-0 rounded-full border border-primary/30 bg-card/85 px-2.5 py-1 text-[10px] font-semibold text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
+                            title={`Open personalized ${paper.timetable.shortTitle} timetable`}
+                          >
+                            Timetable →
+                          </Link>
+                        </div>
+                        <div className="lp-island-countdown-grid is-compact" aria-live="polite" aria-label={`${paper.timetable.shortTitle}: ${boardCd.formatted}`}>
+                          <div className="lp-cd-tile is-days">
+                            <span className="lp-cd-value">
+                              <FlipDigits value={String(boardCd.days).padStart(2, '0')} />
+                            </span>
+                            <span className="lp-cd-label">days</span>
+                          </div>
+                          <div className="lp-cd-tile is-hours">
+                            <span className="lp-cd-value">
+                              <FlipDigits value={String(boardCd.hours).padStart(2, '0')} />
+                            </span>
+                            <span className="lp-cd-label">hrs</span>
+                          </div>
+                          <div className="lp-cd-tile is-mins">
+                            <span className="lp-cd-value">
+                              <FlipDigits value={String(boardCd.minutes).padStart(2, '0')} />
+                            </span>
+                            <span className="lp-cd-label">min</span>
+                          </div>
+                          <div className="lp-cd-tile is-secs">
+                            <span className="lp-cd-value">
+                              <FlipDigits value={String(boardCd.seconds).padStart(2, '0')} />
+                            </span>
+                            <span className="lp-cd-label">sec</span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="lp-cd-tile is-hours">
-                        <span className="lp-cd-value">
-                          <FlipDigits value={String(countdown.hours).padStart(2, '0')} />
-                        </span>
-                        <span className="lp-cd-label">hrs</span>
-                      </div>
-                      <div className="lp-cd-tile is-mins">
-                        <span className="lp-cd-value">
-                          <FlipDigits value={String(countdown.minutes).padStart(2, '0')} />
-                        </span>
-                        <span className="lp-cd-label">min</span>
-                      </div>
-                      <div className="lp-cd-tile is-secs">
-                        <span className="lp-cd-value">
-                          <FlipDigits value={String(countdown.seconds).padStart(2, '0')} />
-                        </span>
-                        <span className="lp-cd-label">sec</span>
-                      </div>
-                    </div>
-                  </div>
-                  <Link
-                    to="/timetables/$examSlug"
-                    params={{ examSlug: nextPaper.timetable.slug }}
-                    onClick={() => setExpanded(false)}
-                    className="lp-island-cta"
-                  >
-                    Open personalized timetable
-                  </Link>
-                </>
+                    );
+                  })}
+                </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
                   Select your subjects in the timetable to track your next exam down to the second!
@@ -1189,18 +1277,71 @@ export function DynamicIsland() {
                 )}
               </div>
 
-              <div className="lp-island-presets">
-                {PRESETS.map((p) => (
+              {customEditorOpen ? (
+                <form className="flex items-center gap-1.5" onSubmit={handleApplyCustomTimer}>
+                  <label className="flex min-w-0 flex-1 items-center gap-1 rounded-full border border-border bg-background px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">
+                    <span>F</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={customStudyInput}
+                      onChange={(e) => setCustomStudyInput(e.target.value)}
+                      className="w-full min-w-0 bg-transparent text-center font-mono text-[11px] font-bold text-foreground focus:outline-none"
+                      aria-label="Custom focus minutes"
+                    />
+                    <span>m</span>
+                  </label>
+                  <label className="flex min-w-0 flex-1 items-center gap-1 rounded-full border border-border bg-background px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">
+                    <span>B</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={customBreakInput}
+                      onChange={(e) => setCustomBreakInput(e.target.value)}
+                      className="w-full min-w-0 bg-transparent text-center font-mono text-[11px] font-bold text-foreground focus:outline-none"
+                      aria-label="Custom break minutes"
+                    />
+                    <span>m</span>
+                  </label>
                   <button
-                    key={p.id}
-                    type="button"
-                    className={preset.id === p.id ? 'is-active' : ''}
-                    onClick={() => applyPreset(p)}
+                    type="submit"
+                    className="shrink-0 rounded-full bg-primary px-2.5 py-1 text-[10.5px] font-bold text-primary-foreground hover:opacity-90"
                   >
-                    {p.label} min
+                    Set
                   </button>
-                ))}
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setCustomEditorOpen(false)}
+                    className="shrink-0 rounded-full border border-border px-2 py-1 text-[10.5px] font-semibold text-muted-foreground hover:text-foreground"
+                    aria-label="Cancel custom timer"
+                  >
+                    ×
+                  </button>
+                </form>
+              ) : (
+                <div className="lp-island-presets is-4col">
+                  {PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={preset.id === p.id ? 'is-active' : ''}
+                      onClick={() => applyPreset(p)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={preset.id === 'custom' ? 'is-active' : ''}
+                    onClick={() => setCustomEditorOpen(true)}
+                    title="Set custom focus and break minutes"
+                  >
+                    {preset.id === 'custom' ? preset.label : 'Custom'}
+                  </button>
+                </div>
+              )}
 
               <div className="lp-island-timer-actions">
                 <button

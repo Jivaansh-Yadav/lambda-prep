@@ -54,16 +54,21 @@ const ALLOWED_FLIKY_TABS = new Set(['chat', 'countdown', 'pomodoro', 'updates'])
 const ALLOWED_TIMER_COMMANDS = new Set(['start', 'pause', 'reset', 'toggle']);
 const ALLOWED_TIMER_PRESETS = new Set(['25-5', '50-10', '15-3']);
 
-const ALLOWED_NAV_PREFIXES = [
+const EXACT_ALLOWED_ROUTES = new Set([
   '/',
   '/resources',
-  '/classes',
-  '/timetables',
+  '/resources/cisce',
+  '/resources/community',
   '/bookmarks',
   '/offline',
+  '/timetables',
+  '/timetables/icse-2027',
+  '/timetables/isc-2027',
   '/contribute',
   '/fliky-talkie',
-] as const;
+]);
+
+const ALLOWED_CLASS_SLUGS = new Set(['icse-9', 'icse-10', 'isc-11', 'isc-12']);
 
 function safeJsonParse(raw: string): unknown {
   const trimmed = raw.trim();
@@ -193,10 +198,14 @@ export function parseAiFlashcardBlock(raw: string): AiFlashcardDeckData | null {
 
 function isAllowedInternalRoute(to: string): boolean {
   if (!to.startsWith('/') || to.startsWith('//')) return false;
-  const path = to.split(/[?#]/, 1)[0] ?? '';
-  return ALLOWED_NAV_PREFIXES.some((prefix) =>
-    prefix === '/' ? path === '/' : path === prefix || path.startsWith(`${prefix}/`),
-  );
+  const rawPath = (to.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '') || '/';
+  if (EXACT_ALLOWED_ROUTES.has(rawPath)) return true;
+  const parts = rawPath.split('/').filter(Boolean);
+  if (parts[0] === 'classes' && parts[1] && ALLOWED_CLASS_SLUGS.has(parts[1])) {
+    if (parts.length === 2) return true;
+    if (parts.length === 3 && /^[a-z0-9-]+$/.test(parts[2] ?? '')) return true;
+  }
+  return false;
 }
 
 /** Parses a fenced or bare action JSON block strictly against the allowlisted frontend toolset. */
@@ -372,8 +381,9 @@ export function resolveDirectSiteControlIntent(userPrompt: string): AiFrontendAc
     actions.push({ action: 'open_fliky_tab', value: 'updates' });
   }
 
-  // Explicit route navigation
-  if (/\b(open|go to|navigate to|take me to|show me)\b/.test(q)) {
+  // Explicit route navigation — skip when user is asking to generate/build a PDF sheet.
+  const isPdfGenPrompt = /\b(generate|create|make|build|export|compile|write)\b.*\bpdf\b/i.test(q);
+  if (!isPdfGenPrompt && /\b(open|go to|navigate to|take me to|show me)\b/.test(q)) {
     if (/\b(bookmarks?|saved)\b/.test(q)) actions.push({ action: 'navigate', to: '/bookmarks' });
     else if (/\b(timetables?|exam dates?|date sheet)\b/.test(q))
       actions.push({ action: 'navigate', to: '/timetables' });

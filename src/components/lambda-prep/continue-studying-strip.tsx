@@ -131,7 +131,7 @@ export function ContinueStudyingStrip({ classFilter }: { classFilter?: string })
             {recent.slice(0, 6).map((item) => (
               <div
                 key={item.fileId}
-                className="group relative flex min-h-[88px] items-center gap-3 rounded-xl border border-border bg-background p-4 transition-all hover:border-primary/45 hover:bg-accent/35"
+                className="group relative flex min-h-[88px] items-center gap-3 rounded-xl border border-border bg-background p-4 transition-[border-color,background-color,transform] duration-150 ease-out hover:-translate-y-0.5 hover:border-primary/45 hover:bg-accent/35"
                 data-pdf-preview-id={item.fileId}
                 data-pdf-preview-name={item.fileName}
                 data-pdf-preview-kind="pdf"

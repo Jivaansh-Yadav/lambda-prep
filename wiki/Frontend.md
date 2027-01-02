@@ -21,7 +21,7 @@ Lambda Prep's frontend is built with **React 19**, **TanStack Start / Router**, 
 | `timetables.index.tsx` / `timetables.$examSlug.tsx` | `/timetables[/:examSlug]` | ICSE 2027 & ISC 2027 exam schedules and live countdown planners |
 | `flicky-talkie.tsx` | `/flicky-talkie` | Dedicated Flicky-Talkie AI tutor with Gemini-style slide-out mobile sidebar, chat history, multi-file drag-and-drop & diagrams |
 | `contribute.tsx` | `/contribute` | Student contribution form (direct browser-to-Drive resumable upload or Drive link) |
-| `admin.tsx` | `/admin` | Passcode-gated workspace (`overview`, `analytics`, `ai-chat`, `stats`, `manage`, `contributions`, `messages`, `issues` / Reports) |
+| `admin.tsx` | `/admin` | Passcode-gated workspace (`overview`, `analytics`, `ai-chat`, `stats`, `manage`, `contributions`, `messages`, `issues` / Reports, `logs` / Debug) |
 | `sitemap[.]xml.ts` | `/sitemap.xml` | Dynamic XML sitemap generated from `SITE_URL` |
 
 ---
@@ -44,6 +44,7 @@ To keep the mobile top bar uncluttered and one-handed:
 ### Theme & i18n Safety
 
 - **No-flash theme:** An inline script in `__root.tsx` sets the theme class on `<html>` before first paint.
+- **Route transition overlay (`route-loading-overlay.tsx`):** Clicking an internal link or triggering a pending TanStack Router transition displays a blurred, slightly darkened full-screen overlay featuring the brand **Lambda (λ) ghost-shine SVG** until the destination route settles, preventing brief outgoing-page flashes.
 - **i18n (`src/lib/i18n.tsx`):** Supports `en-US` and `zh-CN`. `useOptionalI18n()` protects root `ErrorComponent` and `NotFoundComponent` so crashes outside `I18nProvider` never cascade.
 
 ---
@@ -72,8 +73,10 @@ On `/resources` (`src/routes/resources.index.tsx` & `src/components/lambda-prep/
   - Bookmarks hub (`/bookmarks` — `src/routes/bookmarks.tsx`, with expandable inline hover stats cards)
   - Offline Library (`/offline` — `src/routes/offline.tsx`)
 - **Viewport-clamped positioning:** `computeHoverPopoutRect()` renders the popout via React `createPortal`, anchored to the hovered card's center while clamping within screen margins so nothing clips off-edge.
-- **Live stats with 5-minute cache:** Fetches views (`getResourceViewCount`), comments (`listResourceComments`), and ratings (`getResourceRating`) in parallel via `Promise.allSettled`, deduplicates in-flight requests (`inFlightStats`), and caches results for `PDF_HOVER_PREVIEW_STATS_TTL_MS = 5 min` so repeated hovers stay instant.
+- **Snappy low-scale animation:** Uses subtle `scale(0.985)` / `120ms` open and `90ms` close transitions on cards and Continue Studying tiles so scanning lists feels crisp and calm.
+- **Live stats with 5-minute cache:** Fetches views, comments, and ratings via **one bundled `getResourceWatchBundle` RPC** (`recordView: false`), deduplicates in-flight requests (`inFlightStats`), and caches results for `PDF_HOVER_PREVIEW_STATS_TTL_MS = 5 min` so repeated hovers stay instant.
 - **Displays:** Full untruncated filename, file kind icon, file size, context/class metadata, compact view count, comment count, and star rating.
+- **Class viewer & Resources polish:** Removed the *Continue studying* strip from `/classes/:classId` (kept on Home `/`), added the `TimetableHubBadge` inside Resources when `class` is `icse-10` or `isc-12`, and styled top 3 streak leaderboard entries with subtle **gold, silver, and bronze** gradient glows.
 
 ---
 
@@ -82,7 +85,7 @@ On `/resources` (`src/routes/resources.index.tsx` & `src/components/lambda-prep/
 `src/routes/offline.tsx` matches the visual language of Lambda Prep while keeping explicit saves and recent study caches distinct:
 - **Saved offline (`offline-pdfs-v1`):** **30-day TTL** with expiry countdown (`Expires in Xd` / `<1h`).
 - **Recently studied (`pdf-chunks-v1`):** **7-day TTL**, strictly showing only **fully cached** PDFs (never partial range slices).
-- Consistent surface cards, search bar, subtle border hierarchy, live online/offline indicator, total storage used (`getOfflineStorageUsedBytes()`), and hover popout support (`data-pdf-preview-id`).
+- Consistent surface cards with **enlarged, comfortable reading typography** (matching `/bookmarks`), search bar, subtle border hierarchy, live online/offline indicator, total storage used (`getOfflineStorageUsedBytes()`), and hover popout support (`data-pdf-preview-id`).
 - Supports **both offline PDFs and offline images** (`PdfReader` + `ImageReader`), fullscreen mode, Dark Reading Mode invert toggle, one-click local file download, and instant deletion.
 
 ---
@@ -102,7 +105,9 @@ On `/resources` (`src/routes/resources.index.tsx` & `src/components/lambda-prep/
 
 ## 7. DevTools Console Diagnostics (`src/lib/dev-console.ts`)
 
-Developers and curious students can inspect live app health right from browser DevTools without noisy raw stack traces:
-- Styled, color-coded single-line milestones prefixed with **`λ <scope>`**: `boot`, `sw`, `cache`, `offline`, `pdf`, `search`, `storage`, `router`.
-- Icons indicate status (`✓` ok, `●` info, `⚠` warn), with `onceKey` deduplication so React StrictMode never prints duplicates.
-- **`await window.__lambdaStatus()`** returns a live `LambdaRuntimeSnapshot` (`online`, `route`, `offlineCacheTtlDays`, `chunkCacheTtlDays`, `serviceWorkerActive`, `offlinePdfCount`, `offlineBytes`, `chunkCacheEntries`).
+Developers and curious students can inspect live app health right from browser DevTools without noisy raw stack traces or leaked secrets:
+- Styled, color-coded single-line milestones prefixed with **`λ <scope>`**: `boot`, `sw`, `cache`, `offline`, `pdf`, `search`, `storage`, `router`, `ai`, `stream`, `beacon`, `ui`, `perf`, `network`, `window`.
+- Persistent preferences (`lp:dev-console-prefs:v1`): console on/off, **Short vs Verbose** mode (`verboseOnly` events stay hidden in Short mode), timestamps, metadata, debug-level toggle, and per-scope filters.
+- Automatic sanitization redacts sensitive metadata keys (`apiKey`, `token`, `secret`, `passcode`, `password`, `authorization`, `cookie`, `email`, `prompt`, `session`, `credential`, `auth`) and `gsk_` strings before printing or buffering.
+- Maintains a 400-entry in-memory ring buffer viewable inside **`/admin?section=logs`** (zero D1 reads/writes).
+- **`await window.__lambdaStatus()`** returns a live `LambdaRuntimeSnapshot`, and **`window.__lambdaDebug`** provides quick console controls.

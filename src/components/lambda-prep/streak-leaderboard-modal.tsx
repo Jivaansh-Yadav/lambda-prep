@@ -127,24 +127,35 @@ export function StreakLeaderboardModal({
             </div>
           ) : (
             <div className="divide-y divide-border/70">
-              {data.entries.map((entry) => (
+              {data.entries.map((entry) => {
+                const podiumRowClass =
+                  entry.rank === 1
+                    ? 'bg-gradient-to-r from-amber-400/18 via-yellow-300/10 to-transparent shadow-[inset_0_0_22px_rgba(245,158,11,0.14)] hover:from-amber-400/24 hover:via-yellow-300/14 dark:from-amber-400/20 dark:via-yellow-500/10 dark:shadow-[inset_0_0_24px_rgba(251,191,36,0.16)]'
+                    : entry.rank === 2
+                      ? 'bg-gradient-to-r from-slate-300/24 via-slate-200/10 to-transparent shadow-[inset_0_0_18px_rgba(148,163,184,0.14)] hover:from-slate-300/30 dark:from-slate-300/14 dark:via-slate-400/6 dark:shadow-[inset_0_0_20px_rgba(203,213,225,0.12)]'
+                      : entry.rank === 3
+                        ? 'bg-gradient-to-r from-orange-400/18 via-amber-700/8 to-transparent shadow-[inset_0_0_18px_rgba(234,88,12,0.11)] hover:from-orange-400/24 dark:from-orange-500/18 dark:via-amber-700/8 dark:shadow-[inset_0_0_20px_rgba(251,146,60,0.13)]'
+                        : 'hover:bg-muted/50';
+                const badgeClass =
+                  entry.rank === 1
+                    ? 'border border-amber-500/45 bg-gradient-to-br from-amber-300/40 to-amber-500/20 text-amber-800 shadow-[0_0_12px_rgba(245,158,11,0.3)] dark:border-amber-400/45 dark:from-amber-400/30 dark:to-amber-600/20 dark:text-amber-200'
+                    : entry.rank === 2
+                      ? 'border border-slate-400/45 bg-gradient-to-br from-slate-200/60 to-slate-400/20 text-slate-800 shadow-[0_0_10px_rgba(148,163,184,0.28)] dark:border-slate-300/35 dark:from-slate-300/22 dark:to-slate-500/16 dark:text-slate-100'
+                      : entry.rank === 3
+                        ? 'border border-orange-500/40 bg-gradient-to-br from-orange-300/35 to-amber-700/18 text-orange-900 shadow-[0_0_10px_rgba(234,88,12,0.24)] dark:border-orange-400/40 dark:from-orange-400/25 dark:to-amber-800/20 dark:text-orange-200'
+                        : 'bg-muted text-muted-foreground';
+                return (
                 <div
                   key={`${entry.rank}-${entry.displayName}`}
-                  className={`flex items-center justify-between gap-3 px-4 py-2.5 transition-colors ${
+                  className={`flex items-center justify-between gap-3 px-4 py-2.5 transition-colors ${podiumRowClass} ${
                     entry.isYou
-                      ? 'bg-primary/10 ring-1 ring-inset ring-primary/35'
-                      : 'hover:bg-muted/50'
+                      ? 'ring-1 ring-inset ring-primary/45'
+                      : ''
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <span
-                      className={`flex h-7 w-8 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold ${
-                        entry.rank === 1
-                          ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
-                          : entry.rank <= 3
-                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                            : 'bg-muted text-muted-foreground'
-                      }`}
+                      className={`flex h-7 w-8 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold ${badgeClass}`}
                     >
                       {entry.rank === 1 ? <Crown size={14} aria-hidden="true" /> : `#${entry.rank}`}
                     </span>
@@ -176,7 +187,8 @@ export function StreakLeaderboardModal({
                     </span>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

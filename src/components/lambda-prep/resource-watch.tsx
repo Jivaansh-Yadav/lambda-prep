@@ -38,9 +38,11 @@ import { FileRatingBadge } from '@/components/lambda-prep/file-rating-badge';
 import { ResourceCommentsControl } from '@/components/lambda-prep/resource-comments';
 import { BookmarksPanel } from '@/components/lambda-prep/bookmarks-panel';
 import { ReportIssueModal } from '@/components/lambda-prep/report-issue-modal';
-import { getResourceViewCount, recordResourceView } from '@/lib/views-server';
+import { getResourceWatchBundle, type ResourceWatchBundle } from '@/lib/resource-watch-bundle-server';
+import { getVoterId } from '@/lib/voter-id';
+import { logDevEvent } from '@/lib/dev-console';
 import { formatDayLabel } from '@/lib/time-labels';
-import { recordResourceShare, getResourceSharesBatch } from '@/lib/shares-server';
+import { recordResourceShare } from '@/lib/shares-server';
 import { startResourceTimeSession, trackEngagementResourceOpen } from '@/lib/engagement-tracker';
 import { isBookmarkedAnywhere, recordRecentlyViewed, subscribeStudyStorage } from '@/lib/study-storage';
 import { formatFileSize } from '@/lib/format';
@@ -558,16 +560,15 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
     };
   }, []);
 
-  // Record one view per file load (not per render) — fires whenever the
-  // active file's id changes, including the very first file shown. Also
-  // fetches the file's persisted share count (without incrementing it) so
-  // a previously-shared file's count shows immediately, not only after a
-  // fresh share in this session.
+  const [watchBundle, setWatchBundle] = useState<{
+    fileId: string;
+    data: ResourceWatchBundle;
+  } | null>(null);
+
+  // Record one view per file load (not per render) and fetch ratings, shares,
+  // bookmarks, and comments in a single bundled RPC request.
   useEffect(() => {
     let cancelled = false;
-    // Only the id goes over the wire: the server resolves class/subject/name
-    // from the catalogue, because those columns are published in Trending and
-    // must not be caller-supplied (GH issue #1).
     const viewSessionKey = `lp.viewed:${active.id}`;
     let alreadyCountedInTab = false;
     try {
@@ -576,12 +577,52 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
     } catch {
       alreadyCountedInTab = false;
     }
-    const viewRequest = alreadyCountedInTab
-      ? getResourceViewCount({ data: { fileId: active.id } })
-      : recordResourceView({ data: { fileId: active.id } });
-    viewRequest.then((result) => {
-      if (!cancelled) setViewCount(result.count);
-    });
+    setShareCount(null);
+    setWatchBundle(null);
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    getResourceWatchBundle({
+      data: {
+        fileId: active.id,
+        voterId: getVoterId(),
+        recordView: !alreadyCountedInTab,
+      },
+    })
+      .then((bundle) => {
+        if (cancelled) return;
+        setWatchBundle({ fileId: active.id, data: bundle });
+        setViewCount(bundle.views);
+        setShareCount(bundle.shares);
+        const elapsedMs = Math.round(
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+        );
+        logDevEvent('cache', 'Loaded resource-watch bundle', {
+          detail: `${bundle.views} views · ${bundle.comments.length} comments · ${elapsedMs}ms`,
+          verboseOnly: true,
+          meta: {
+            recordView: !alreadyCountedInTab,
+            ratingCount: bundle.rating.count,
+            shares: bundle.shares,
+            saves: bundle.bookmarks.saves,
+            elapsedMs,
+          },
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setShareCount(0);
+          setWatchBundle({
+            fileId: active.id,
+            data: {
+              views: 0,
+              rating: { average: null, count: 0, myRating: null },
+              shares: 0,
+              bookmarks: { saves: 0, unsaves: 0 },
+              comments: [],
+              commentsOk: false,
+            },
+          });
+        }
+      });
     recordRecentlyViewed({
       fileId: active.id,
       fileName: active.name,
@@ -590,10 +631,6 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
     });
     trackEngagementResourceOpen();
     const stopTimeSession = startResourceTimeSession(active.id);
-    setShareCount(null);
-    getResourceSharesBatch({ data: { fileIds: [active.id] } }).then((result) => {
-      if (!cancelled) setShareCount(result[active.id] ?? 0);
-    });
     return () => {
       cancelled = true;
       stopTimeSession();
@@ -892,10 +929,21 @@ export function ResourceWatch({ groups, active, onSelect, shareUrl, subject }: R
           </button>
         </div>
         <div data-tour="watch-ratings">
-          <ResourceRatingControl key={active.id} fileId={active.id} />
+          <ResourceRatingControl
+            key={active.id}
+            fileId={active.id}
+            initialSummary={watchBundle?.fileId === active.id ? watchBundle.data.rating : null}
+            skipInitialFetch
+          />
         </div>
         <div data-tour="watch-comments">
-          <ResourceCommentsControl key={`${active.id}-comments`} fileId={active.id} />
+          <ResourceCommentsControl
+            key={`${active.id}-comments`}
+            fileId={active.id}
+            initialComments={watchBundle?.fileId === active.id ? watchBundle.data.comments : null}
+            initialCommentsLoaded={watchBundle?.fileId === active.id}
+            skipInitialFetch
+          />
         </div>
         {/* Report an issue and Guide placed below comments */}
         <div className="resource-watch-utility-strip" data-testid="resource-utility-action-strip">

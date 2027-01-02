@@ -7358,9 +7358,9 @@ textarea[aria-invalid="true"],
     0 24px 52px -14px color-mix(in oklch, #000 40%, transparent),
     0 0 0 1px color-mix(in oklch, var(--primary) 12%, transparent);
   transform-origin: var(--popout-origin-x, 50%) var(--popout-origin-y, 50%);
-  transform: scale(0.95) translateY(6px);
+  transform: scale(0.985) translateY(3px);
   will-change: transform, opacity;
-  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1) 0ms, opacity 180ms cubic-bezier(0.16, 1, 0.3, 1) 0ms;
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1) 0ms, opacity 100ms ease-out 0ms;
 }
 
 .pdf-card-hover-popout.is-positioned {
@@ -7370,9 +7370,9 @@ textarea[aria-invalid="true"],
 
 .pdf-card-hover-popout.is-closing {
   opacity: 0;
-  transform: scale(0.96) translateY(4px);
+  transform: scale(0.99) translateY(2px);
   pointer-events: none !important;
-  transition: transform 150ms cubic-bezier(0.4, 0, 1, 1) 0ms, opacity 140ms ease-out 0ms;
+  transition: transform 90ms cubic-bezier(0.4, 0, 1, 1) 0ms, opacity 85ms ease-out 0ms;
 }
 
 .pdf-card-hover-popout.is-interactive {
@@ -8358,6 +8358,11 @@ textarea[aria-invalid="true"],
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+}
+
+.lp-island-presets.is-4col {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .lp-island-presets button {
@@ -9919,8 +9924,8 @@ textarea[aria-invalid="true"],
   padding: 13px 13px 11px;
   gap: 8px;
   justify-content: space-between;
-  transform: scale(0.95) translateY(6px);
-  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1) 0ms, opacity 180ms cubic-bezier(0.16, 1, 0.3, 1) 0ms;
+  transform: scale(0.985) translateY(3px);
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1) 0ms, opacity 100ms ease-out 0ms;
 }
 
 .pdf-card-hover-popout.is-clickable {
@@ -9934,8 +9939,8 @@ textarea[aria-invalid="true"],
 
 .pdf-card-hover-popout.is-closing {
   opacity: 0;
-  transform: scale(0.96) translateY(4px);
-  transition: transform 150ms cubic-bezier(0.4, 0, 1, 1) 0ms, opacity 140ms ease-out 0ms;
+  transform: scale(0.99) translateY(2px);
+  transition: transform 90ms cubic-bezier(0.4, 0, 1, 1) 0ms, opacity 85ms ease-out 0ms;
 }
 
 .pdf-popout-top-icon.is-danger:hover {
@@ -13214,14 +13219,43 @@ textarea[aria-invalid="true"],
   height: 13px;
 }
 
-/* Keep all 4 Fliky tab panels locked to identical height so tab buttons never jump. */
-.lp-island-section.is-chat,
+/* Talkie panel is taller for comfortable reading; the other 3 tabs stay locked to one shorter equal height. */
+.lp-island-section.is-chat {
+  height: 396px;
+  min-height: 396px;
+  max-height: 396px;
+}
+
 .lp-island-section.is-countdown,
 .lp-island-section.is-updates,
 .lp-island-section.lp-island-timer-wrap {
-  height: 318px;
-  min-height: 318px;
-  max-height: 318px;
+  height: 292px;
+  min-height: 292px;
+  max-height: 292px;
+}
+
+.lp-island-exam-row.is-col.is-compact {
+  padding: 7px 9px;
+  gap: 6px;
+  border-radius: 11px;
+}
+
+.lp-island-countdown-grid.is-compact {
+  gap: 4px;
+}
+
+.lp-island-countdown-grid.is-compact .lp-cd-tile {
+  padding: 4px 2px 3px;
+  border-radius: 8px;
+  gap: 1px;
+}
+
+.lp-island-countdown-grid.is-compact .lp-cd-value {
+  font-size: 13.5px;
+}
+
+.lp-island-countdown-grid.is-compact .lp-cd-label {
+  font-size: 8.5px;
 }
 
 .lp-ai-compact-shell {
@@ -15929,7 +15963,8 @@ textarea[aria-invalid="true"],
   .lp-ai-doodle-float,
   .lp-ai-stream-caret.is-nib,
   .lp-ai-settle-sparkles > *,
-  .lp-page-transition {
+  .lp-page-transition,
+  .lp-route-loader-ring {
     animation: none !important;
   }
 }
@@ -15940,18 +15975,96 @@ textarea[aria-invalid="true"],
 }
 
 .lp-page-transition {
-  animation: lpNativePageEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: lpNativePageEnter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: opacity, transform;
 }
 
 @keyframes lpNativePageEnter {
   from {
-    opacity: 0.76;
-    transform: translate3d(0, 6px, 0);
+    opacity: 0.94;
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Full-screen route loading overlay with blurred/faded dark veil and Lambda ghost shine */
+.lp-route-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 2100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 20, 0.42);
+  backdrop-filter: blur(8px) saturate(0.82);
+  -webkit-backdrop-filter: blur(8px) saturate(0.82);
+  pointer-events: all;
+  opacity: 1;
+  transition: opacity 180ms ease-out;
+}
+
+.dark .lp-route-loader {
+  background: rgba(3, 6, 14, 0.54);
+}
+
+.lp-route-loader.is-active {
+  animation: lpRouteLoaderIn 120ms ease-out both;
+}
+
+.lp-route-loader.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lp-route-loader-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  filter: drop-shadow(0 12px 32px rgba(0, 102, 255, 0.28));
+  animation: lpRouteLoaderFloat 1.8s ease-in-out infinite;
+}
+
+.lp-route-loader-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.lp-route-loader-ring {
+  transform-origin: 256px 256px;
+  animation: lpRouteLoaderSpin 1.35s linear infinite;
+}
+
+@keyframes lpRouteLoaderIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lpRouteLoaderSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lpRouteLoaderFloat {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.03);
   }
 }
 

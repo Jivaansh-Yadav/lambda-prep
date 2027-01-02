@@ -11,6 +11,9 @@ import { formatDayLabel } from '@/lib/time-labels';
 
 interface ResourceCommentsProps {
   fileId: string;
+  initialComments?: ResourceComment[] | null;
+  initialCommentsLoaded?: boolean;
+  skipInitialFetch?: boolean;
 }
 
 const MAX_LENGTH = 2000;
@@ -34,14 +37,19 @@ async function fetchComments(fileId: string): Promise<ResourceComment[]> {
  * above the thread. Keeping it public is the point — a reader deciding whether
  * to trust a PDF wants what the last student said about it, not a message that
  * disappears into an admin table. */
-export function ResourceCommentsControl({ fileId }: ResourceCommentsProps) {
+export function ResourceCommentsControl({
+  fileId,
+  initialComments = null,
+  initialCommentsLoaded = false,
+  skipInitialFetch = false,
+}: ResourceCommentsProps) {
   const { t } = useI18n();
   const [value, setValue] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<'idle' | 'sent' | 'error'>('idle');
   const [errorReason, setErrorReason] = useState<string | null>(null);
-  const [comments, setComments] = useState<ResourceComment[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [comments, setComments] = useState<ResourceComment[]>(initialComments ?? []);
+  const [loading, setLoading] = useState(skipInitialFetch ? !initialCommentsLoaded : true);
   const [expanded, setExpanded] = useState(false);
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -62,10 +70,24 @@ export function ResourceCommentsControl({ fileId }: ResourceCommentsProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!skipInitialFetch) return;
+    if (initialCommentsLoaded) {
+      setComments(initialComments ?? []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+  }, [initialComments, initialCommentsLoaded, skipInitialFetch]);
+
   // Reloaded after every successful post instead of splicing the new row in
   // locally: the server decides the order (created_at, then id), and the count
   // in the heading has to describe the same list the reader sees.
   useEffect(() => {
+    if (skipInitialFetch) {
+      setExpanded(false);
+      return;
+    }
     let alive = true;
     setComments([]);
     setExpanded(false);
@@ -78,7 +100,7 @@ export function ResourceCommentsControl({ fileId }: ResourceCommentsProps) {
     return () => {
       alive = false;
     };
-  }, [fileId]);
+  }, [fileId, skipInitialFetch]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

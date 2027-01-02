@@ -995,10 +995,19 @@ export function AiChatPanel({
       if (response.ok) {
         if (scope === 'flicky' && !executedActionMsgIdsRef.current.has(assistantMsgId)) {
           executedActionMsgIdsRef.current.add(assistantMsgId);
+          const isPdfGeneratorReply =
+            /```(?:python|py|latex|tex|html)\b[\s\S]*(?:fpdf|reportlab|weasyprint|pypdf|document\.pdf|pdfkit)/i.test(
+              replyText,
+            );
           const parsedActions = extractAiActionsFromContent(replyText);
           const toRun =
             parsedActions.length > 0 ? parsedActions : resolveDirectSiteControlIntent(trimmed);
-          for (const act of toRun) {
+          // Never auto-execute navigate actions (especially during PDF generation
+          // or for hallucinated paths) — users click rendered action chips/links instead.
+          const safeAutoActions = isPdfGeneratorReply
+            ? []
+            : toRun.filter((act) => act.action !== 'navigate');
+          for (const act of safeAutoActions) {
             executeFrontendAction(act, { setTheme, toggleTheme, navigate });
           }
         }

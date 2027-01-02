@@ -15,6 +15,7 @@ import {
   MessageSquareText,
   RefreshCw,
   Star,
+  Terminal,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -98,10 +99,11 @@ import {
 } from '@/components/lambda-prep/admin-analytics/admin-inbox-cards';
 import { AdminAiSummaryCard } from '@/components/lambda-prep/admin-analytics/admin-ai-summary';
 import { AdminAiChatPanel } from '@/components/lambda-prep/admin-analytics/admin-ai-chat-panel';
+import { AdminDebugLogsCard } from '@/components/lambda-prep/admin-analytics/admin-debug-logs';
 import type { AdminAnalyticsContextPayload } from '@/lib/ai-types';
 
-type AdminSection = 'analytics' | 'stats' | 'manage' | 'contributions' | 'messages' | 'issues' | 'ai-chat';
-const ADMIN_SECTIONS: AdminSection[] = ['analytics', 'stats', 'manage', 'contributions', 'messages', 'issues', 'ai-chat'];
+type AdminSection = 'analytics' | 'stats' | 'manage' | 'contributions' | 'messages' | 'issues' | 'ai-chat' | 'logs';
+const ADMIN_SECTIONS: AdminSection[] = ['analytics', 'stats', 'manage', 'contributions', 'messages', 'issues', 'ai-chat', 'logs'];
 
 interface AdminSearch {
   section?: AdminSection | undefined;
@@ -685,7 +687,7 @@ function AdminPage() {
     setOverviewOpsLoaded(false);
   }
 
-  // Keyboard QoL shortcuts: Cmd/Ctrl+K command palette, 1-8 switch views,
+  // Keyboard QoL shortcuts: Cmd/Ctrl+K command palette, 1-9 switch views,
   // R refreshes, / focuses the visible search input, Esc closes modals/inputs.
   useEffect(() => {
     if (!authed) return;
@@ -728,6 +730,7 @@ function AdminPage() {
         '6': 'contributions',
         '7': 'messages',
         '8': 'issues',
+        '9': 'logs',
       };
       if (e.key in keyMap) {
         e.preventDefault();
@@ -891,11 +894,18 @@ function AdminPage() {
       tone: 'violet',
       shortcut: '4',
     },
+    logs: {
+      title: 'Logs & debug',
+      subtitle: 'Console modes, scope filters & redacted verbose logs',
+      icon: <Terminal size={19} />,
+      tone: 'sky',
+      shortcut: '9',
+    },
   };
 
   const NAV_GROUPS: Array<{ label: string; keys: NavKey[] }> = [
     { label: 'Analytics', keys: ['overview', 'analytics', 'stats', 'ai-chat'] },
-    { label: 'Management', keys: ['manage', 'contributions', 'messages', 'issues'] },
+    { label: 'Management', keys: ['manage', 'contributions', 'messages', 'issues', 'logs'] },
   ];
 
   const activeMeta = NAV_META[activeKey];
@@ -1556,6 +1566,8 @@ function AdminPage() {
         {activeKey === 'issues' && (
           <ResourceIssuesCard onOpenCountChange={setOpenIssuesCount} />
         )}
+
+        {activeKey === 'logs' && <AdminDebugLogsCard />}
       </main>
 
       <AdminCommandPalette

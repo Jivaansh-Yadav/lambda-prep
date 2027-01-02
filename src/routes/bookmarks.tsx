@@ -226,14 +226,14 @@ function BookmarkExpandableRow({
           <div className="min-w-0 flex-1">
             <a
               href={href}
-              className="block truncate text-sm font-semibold text-foreground transition-colors hover:text-primary"
+              className="block truncate text-[15px] font-semibold leading-snug text-foreground transition-colors hover:text-primary sm:text-base"
               title={fileName}
             >
               {fileName}
             </a>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <div className="mt-1 flex flex-wrap items-center gap-2">
               {classLabel && (
-                <span className="text-[11px] text-muted-foreground">{classLabel}</span>
+                <span className="text-xs text-muted-foreground sm:text-[13px]">{classLabel}</span>
               )}
               {subtitleSlot}
             </div>
@@ -337,10 +337,10 @@ function BookmarkLabelEditor({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-background px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
           aria-label={`Edit labels for ${entry.fileName}`}
         >
-          <Tag size={11} />
+          <Tag size={12} />
           Labels
         </button>
       </PopoverTrigger>
@@ -770,10 +770,10 @@ function BookmarksPage() {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <p className="eyebrow">Saved locally</p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
+          <h1 className="mt-1 text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-[2.6rem]">
             My bookmarks<span className="text-primary">.</span>
           </h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">
+          <p className="mt-2 text-base text-muted-foreground">
             {uniqueEntries.length} saved {uniqueEntries.length === 1 ? 'resource' : 'resources'} across{' '}
             {lists.length} {lists.length === 1 ? 'label' : 'labels'}. Stored privately in this browser with an IndexedDB backup mirror.
           </p>
@@ -788,9 +788,9 @@ function BookmarksPage() {
               size="sm"
               onClick={() => void handleShare()}
               disabled={activeList ? activeList.items.length === 0 : uniqueEntries.length === 0}
-              className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
+              className="h-10 gap-1.5 rounded-xl px-3.5 text-sm font-semibold"
             >
-              {copiedShare ? <Check size={14} /> : <Link2 size={14} />}
+              {copiedShare ? <Check size={15} /> : <Link2 size={15} />}
               {copiedShare ? 'Link copied' : activeList ? `Share “${activeList.name}”` : 'Share all'}
             </Button>
             <Button
@@ -799,9 +799,9 @@ function BookmarksPage() {
               size="sm"
               onClick={handleExportJson}
               disabled={uniqueEntries.length === 0}
-              className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
+              className="h-10 gap-1.5 rounded-xl px-3.5 text-sm font-semibold"
             >
-              <Download size={14} />
+              <Download size={15} />
               Backup JSON
             </Button>
             <Button
@@ -809,9 +809,9 @@ function BookmarksPage() {
               variant={importOpen ? 'default' : 'outline'}
               size="sm"
               onClick={() => setImportOpen((prev) => !prev)}
-              className="h-9 gap-1.5 rounded-xl text-xs font-semibold"
+              className="h-10 gap-1.5 rounded-xl px-3.5 text-sm font-semibold"
             >
-              <Import size={14} />
+              <Import size={15} />
               Import
             </Button>
           </div>
@@ -965,11 +965,11 @@ function BookmarksPage() {
         {/* Labels column */}
         <aside className="min-w-0 space-y-4">
           <div className="rounded-2xl border border-border bg-card p-3.5" data-tour="bookmarks-labels">
-            <div className="mb-2 flex items-center justify-between px-1">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <div className="mb-2.5 flex items-center justify-between px-1">
+              <h2 className="text-[13px] font-semibold uppercase tracking-wide text-muted-foreground">
                 Labels
               </h2>
-              <span className="font-mono text-[11px] text-muted-foreground">{lists.length}</span>
+              <span className="font-mono text-xs text-muted-foreground">{lists.length}</span>
             </div>
 
             <div className="space-y-1">
@@ -979,14 +979,14 @@ function BookmarksPage() {
                   setSelectedId(ALL_VIEW);
                   setShareUrl(null);
                 }}
-                className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
+                className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-[15px] font-medium transition-colors ${
                   selectedId === ALL_VIEW
                     ? 'bg-[var(--blue-soft)] text-primary'
                     : 'text-foreground hover:bg-muted/50'
                 }`}
               >
                 <span className="flex items-center gap-2 truncate">
-                  <Bookmark size={14} /> All bookmarks
+                  <Bookmark size={15} /> All bookmarks
                 </span>
                 <span className="font-mono text-xs opacity-80">{uniqueEntries.length}</span>
               </button>
@@ -997,14 +997,14 @@ function BookmarksPage() {
                   setSelectedId(PROGRESS_VIEW);
                   setShareUrl(null);
                 }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-[15px] font-medium transition-colors ${
                   isProgressView
                     ? 'bg-[var(--blue-soft)] text-primary'
                     : 'text-foreground hover:bg-muted/50'
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2 truncate">
-                  <ListChecks size={14} className="shrink-0" />
+                  <ListChecks size={15} className="shrink-0" />
                   <span className="truncate">Progress collections</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
@@ -1083,9 +1083,9 @@ function BookmarksPage() {
                         setShareUrl(null);
                         setConfirmDeleteId(null);
                       }}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5 text-left text-sm font-medium"
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-left text-[15px] font-medium"
                     >
-                      <Tag size={13} className="shrink-0 opacity-75" />
+                      <Tag size={14} className="shrink-0 opacity-75" />
                       <span className="truncate">{list.name}</span>
                     </button>
 
@@ -1148,7 +1148,7 @@ function BookmarksPage() {
                 onChange={(e) => setNewLabelName(e.target.value)}
                 placeholder="New label…"
                 maxLength={60}
-                className="h-9 min-w-0 flex-1 rounded-xl text-xs"
+                className="h-9 min-w-0 flex-1 rounded-xl text-sm"
               />
               <Button
                 type="submit"
@@ -1163,15 +1163,15 @@ function BookmarksPage() {
           </div>
 
           {/* Live storage status & manual sync card */}
-          <div className="rounded-2xl border border-border bg-card p-3.5 text-xs" data-tour="bookmarks-storage">
+          <div className="rounded-2xl border border-border bg-card p-4 text-[13px]" data-tour="bookmarks-storage">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-start gap-2">
+              <div className="flex min-w-0 items-start gap-2.5">
                 {storageHealth.persistence === 'persisted' ? (
-                  <ShieldCheck size={15} className="mt-0.5 shrink-0 text-[var(--green-ink)]" />
+                  <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[var(--green-ink)]" />
                 ) : storageHealth.persistence === 'blocked' ? (
-                  <ShieldAlert size={15} className="mt-0.5 shrink-0 text-destructive" />
+                  <ShieldAlert size={16} className="mt-0.5 shrink-0 text-destructive" />
                 ) : (
-                  <ShieldAlert size={15} className="mt-0.5 shrink-0 text-[var(--amber-ink)]" />
+                  <ShieldAlert size={16} className="mt-0.5 shrink-0 text-[var(--amber-ink)]" />
                 )}
                 <div className="min-w-0 space-y-1">
                   <p className="font-semibold text-foreground">
@@ -1188,7 +1188,7 @@ function BookmarksPage() {
                         ? 'Browser blocked local saving. Export Backup JSON to keep your bookmarks safe.'
                         : 'Persistent storage is off. Browser may clear data when idle or low on space.'}
                   </p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[10px] text-muted-foreground/90">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs text-muted-foreground/90">
                     <span>localStorage: {storageHealth.localWritable ? 'OK' : 'Off'}</span>
                     <span>IndexedDB: {storageHealth.idbAvailable ? 'OK' : 'Off'}</span>
                   </div>
@@ -1235,7 +1235,7 @@ function BookmarksPage() {
                       ? `Search in “${activeList.name}”…`
                       : 'Search saved bookmarks or labels…'
                 }
-                className="h-10 rounded-xl pl-9 pr-8 text-sm"
+                className="h-11 rounded-xl pl-10 pr-9 text-[15px]"
               />
               {query && (
                 <button
@@ -1244,11 +1244,11 @@ function BookmarksPage() {
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
                   aria-label="Clear search"
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               )}
             </div>
-            <span className="shrink-0 font-mono text-xs text-muted-foreground">
+            <span className="shrink-0 font-mono text-sm text-muted-foreground">
               {isProgressView
                 ? `${visibleProgressCollections.total} ${visibleProgressCollections.total === 1 ? 'item' : 'items'}`
                 : `${visibleEntries.length} ${visibleEntries.length === 1 ? 'item' : 'items'}`}
@@ -1259,14 +1259,14 @@ function BookmarksPage() {
             visibleProgressCollections.total === 0 ? (
               <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-12 text-center">
                 <ListChecks size={28} className="mx-auto text-muted-foreground/60" />
-                <h2 className="mt-3 text-base font-semibold text-foreground">
+                <h2 className="mt-3 text-lg font-semibold text-foreground">
                   {loadingLibraryHits
                     ? 'Loading progress collections…'
                     : query.trim()
                       ? 'No matching progress items'
                       : 'No papers marked yet'}
                 </h2>
-                <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
                   {query.trim()
                     ? 'Try clearing your search to see all Will Do, In Progress, and Done files.'
                     : 'Tap the round status circle on any PDF card or reader to track it under Will Do, In Progress, or Done.'}
@@ -1294,10 +1294,10 @@ function BookmarksPage() {
                             {renderProgressIcon(status)}
                           </span>
                           <div className="min-w-0">
-                            <h2 className="text-sm font-bold leading-tight text-foreground">
+                            <h2 className="text-base font-bold leading-tight text-foreground">
                               {meta.title}
                             </h2>
-                            <p className="text-[11px] text-muted-foreground">{meta.subtitle}</p>
+                            <p className="text-[13px] text-muted-foreground">{meta.subtitle}</p>
                           </div>
                         </div>
                         <span className={`lp-progress-count ${meta.toneClass}`}>
@@ -1361,14 +1361,14 @@ function BookmarksPage() {
           ) : visibleEntries.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-12 text-center">
               <Bookmark size={28} className="mx-auto text-muted-foreground/60" />
-              <h2 className="mt-3 text-base font-semibold text-foreground">
+              <h2 className="mt-3 text-lg font-semibold text-foreground">
                 {query.trim()
                   ? 'No matching bookmarks'
                   : activeList
                     ? `No bookmarks in “${activeList.name}” yet`
                     : 'No bookmarks saved yet'}
               </h2>
-              <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+              <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
                 {query.trim()
                   ? 'Try another search term or switch back to All bookmarks.'
                   : 'Open any note or paper and tap the bookmark icon to save it into one or more labels.'}
@@ -1397,7 +1397,7 @@ function BookmarksPage() {
                         key={labelId}
                         type="button"
                         onClick={() => setSelectedId(labelId)}
-                        className="cursor-pointer rounded-md border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                        className="cursor-pointer rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
                       >
                         {name}
                       </button>

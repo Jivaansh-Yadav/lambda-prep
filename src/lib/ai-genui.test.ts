@@ -93,6 +93,11 @@ describe('ai-genui parsers', () => {
       { action: 'control_focus_timer', value: 'start' },
     ]);
     expect(resolveDirectSiteControlIntent('explain the dark reaction of photosynthesis')).toEqual([]);
+    expect(resolveDirectSiteControlIntent('create a pdf of optics notes from resources')).toEqual([]);
+    expect(parseAiActionBlock('{"action":"navigate","to":"/resources/fake-404-page"}')).toBeNull();
+    expect(parseAiActionBlock('{"action":"navigate","to":"/classes/icse-10/physics"}')?.to).toBe(
+      '/classes/icse-10/physics',
+    );
   });
 });
 

@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Star,
+  Terminal,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -37,7 +38,8 @@ export type AdminPaletteSection =
   | 'contributions'
   | 'messages'
   | 'issues'
-  | 'ai-chat';
+  | 'ai-chat'
+  | 'logs';
 
 type PaletteItem = {
   id: string;
@@ -156,6 +158,15 @@ export function AdminCommandPalette({
         icon: <Flag size={15} />,
         keywords: 'broken link typo wrong paper reports issues flag files',
         onSelect: close(() => onNavigate('issues')),
+      },
+      {
+        id: 'nav-logs',
+        group: 'Navigate',
+        label: 'Logs & debug',
+        hint: '9',
+        icon: <Terminal size={15} />,
+        keywords: 'console verbose short debug logs scopes redact diagnostics',
+        onSelect: close(() => onNavigate('logs')),
       },
     ];
 

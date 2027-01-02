@@ -55,6 +55,7 @@ import { StreamTabs } from '@/components/lambda-prep/stream-tabs';
 import { Button } from '@/components/ui/button';
 import { CommunityLinks } from '@/components/lambda-prep/community-links';
 import { PaperStatusToggle } from '@/components/lambda-prep/paper-status-toggle';
+import { TimetableHubBadge } from '@/components/lambda-prep/timetable-hub-badge';
 import { formatResourceDisplayName, promoteSubjectRootFoldersToEditorChoice } from '@/lib/resource-display';
 
 export type SourceId = 'cisce' | 'community';
@@ -784,6 +785,9 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
     const manifestIsEmpty = !manifest.subjects.length && !manifest.miscCount;
     return <main className="container content-page">
       <BackLink to={sourcePath} search={{}} label={t('resources.backToClasses')} />
+      {(classSlug === 'icse-10' || classSlug === 'isc-12') && (
+        <TimetableHubBadge board={currentClass.board} />
+      )}
       <div className="content-header">
         <h1>{title}<span className="text-primary">.</span></h1>
         <p className="page-intro">{currentClass.board} · Class {currentClass.grade} · {t('resources.chooseSubject')}</p>
@@ -939,6 +943,9 @@ export function SourceClassPicker({ source, classSlug, subject, md5, file, strea
 
     return <main className="container content-page">
       <BackLink to={sourcePath} search={{ class: classSlug, stream }} label={t('hub.backToSubjects')} />
+      {(classSlug === 'icse-10' || classSlug === 'isc-12') && (
+        <TimetableHubBadge board={currentClass.board} subject={subject} />
+      )}
       <div className="content-header">
         <h1>{subject}<span className="text-primary">.</span></h1>
         <p className="page-intro">{currentClass.board} · Class {currentClass.grade} · {title}</p>

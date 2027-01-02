@@ -21,6 +21,7 @@ import { SmartTooltipLayer } from "@/components/lambda-prep/smart-tooltip-layer"
 import { DynamicIsland } from "@/components/lambda-prep/dynamic-island";
 import { EasterEggQuotePopup } from "@/components/lambda-prep/easter-egg-quote";
 import { QuotaLimitMonitor } from "@/components/lambda-prep/quota-limit-popup";
+import { RouteLoadingOverlay } from "@/components/lambda-prep/route-loading-overlay";
 import { DoxxmarksLink } from "@/components/lambda-prep/doxxmarks-link";
 import { SITE_URL, OG_IMAGE } from "@/lib/lambda-prep";
 import appCss from "../styles.css?url";
@@ -540,6 +541,7 @@ function RootComponent() {
           <CardSpotlightLayer />
           <SmartTooltipLayer />
           <EasterEggQuotePopup />
+          <RouteLoadingOverlay />
           {!pathname.startsWith("/admin") && pathname !== "/offline" && <DynamicIsland />}
           {pathname !== "/offline" && isOnline && <TimetableAnnouncementModal />}
           {pathname !== "/offline" && isOnline && <NewYear2027Popup />}

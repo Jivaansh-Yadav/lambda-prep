@@ -66,6 +66,7 @@ All RPC endpoints use TanStack Start's `createServerFn` and stay strictly server
 | Module | Responsibilities |
 | :--- | :--- |
 | `views-server.ts` | Increment and read lifetime, daily (IST), and hourly (UTC) view counts (`getResourceViewCount`, trending queries) |
+| `resource-watch-bundle-server.ts` | **Bundled RPC** (`getResourceWatchBundle`) returning views (with optional bot-guarded, rate-limited view increment), ratings, shares, bookmark counts, and comments in **1 HTTP request** for Resource Watch and card hover previews |
 | `ratings-server.ts` | Per-`(file_id, voter_id)` 1–5 star ratings and averages |
 | `comments-server.ts` | Public resource comments (1–2,000 chars) and comment listing |
 | `shares-server.ts` | Share counter increments per Drive file ID |

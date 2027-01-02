@@ -7,6 +7,8 @@ import { getVoterId } from '@/lib/voter-id';
 
 interface ResourceRatingProps {
   fileId: string;
+  initialSummary?: ResourceRatingSummary | null;
+  skipInitialFetch?: boolean;
 }
 
 /** Renders a single star whose fill is clipped to `fraction` (0-1) of its
@@ -43,9 +45,13 @@ export function ResourceRatingBadge({ average, count }: { average: number | null
 /** Full rating control for the Resource Watch detail pane: shows the
  * aggregate (single partially-filled star + average + rating count) and
  * lets the viewer pick 1-5 whole stars to submit/update their own rating. */
-export function ResourceRatingControl({ fileId }: ResourceRatingProps) {
+export function ResourceRatingControl({
+  fileId,
+  initialSummary = null,
+  skipInitialFetch = false,
+}: ResourceRatingProps) {
   const { t } = useI18n();
-  const [summary, setSummary] = useState<ResourceRatingSummary | null>(null);
+  const [summary, setSummary] = useState<ResourceRatingSummary | null>(initialSummary);
   const [hovered, setHovered] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // Transient "couldn't save" message shown under the stars after a failed
@@ -68,6 +74,15 @@ export function ResourceRatingControl({ fileId }: ResourceRatingProps) {
   }, []);
 
   useEffect(() => {
+    if (initialSummary) {
+      setSummary(initialSummary);
+    }
+  }, [initialSummary]);
+
+  useEffect(() => {
+    if (skipInitialFetch) {
+      return;
+    }
     let cancelled = false;
     setSummary(null);
     const voterId = getVoterId();
@@ -75,7 +90,7 @@ export function ResourceRatingControl({ fileId }: ResourceRatingProps) {
       if (!cancelled) setSummary(result);
     });
     return () => { cancelled = true; };
-  }, [fileId]);
+  }, [fileId, skipInitialFetch]);
 
   const handleRate = async (rating: number) => {
     if (submitting) return;

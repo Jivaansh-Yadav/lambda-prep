@@ -1,14 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetDevConsoleForTests,
+  clearDevConsoleLogs,
+  getDevConsoleLogs,
+  getDevConsolePrefs,
   logDevBootBanner,
   logDevEvent,
   registerDevStatusHelper,
+  resetDevConsolePrefs,
+  updateDevConsolePrefs,
 } from "./dev-console";
 
 describe("dev-console", () => {
   beforeEach(() => {
     __resetDevConsoleForTests();
+    clearDevConsoleLogs();
+    resetDevConsolePrefs();
     vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
@@ -16,6 +23,7 @@ describe("dev-console", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete (window as unknown as { __lambdaStatus?: unknown }).__lambdaStatus;
+    delete (window as unknown as { __lambdaDebug?: unknown }).__lambdaDebug;
   });
 
   it("logs the startup banner exactly once per session", () => {
@@ -40,6 +48,29 @@ describe("dev-console", () => {
     logDevEvent("sw", "Service worker active", { onceKey: "sw:init" });
     logDevEvent("sw", "Service worker active", { onceKey: "sw:init" });
     expect(console.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("gates verboseOnly console output behind verbose mode while buffering safely for admin", () => {
+    expect(getDevConsolePrefs().mode).toBe("short");
+    logDevEvent("cache", "Watch bundle timing", {
+      verboseOnly: true,
+      meta: { elapsedMs: 42, apiKey: "secret-should-redact" },
+    });
+    expect(console.info).toHaveBeenCalledTimes(0);
+
+    const buffered = getDevConsoleLogs();
+    expect(buffered).toHaveLength(1);
+    expect(buffered[0]?.meta?.elapsedMs).toBe(42);
+    expect(buffered[0]?.meta?.apiKey).toBe("[redacted]");
+
+    updateDevConsolePrefs({ mode: "verbose" });
+    logDevEvent("cache", "Second bundle timing", { verboseOnly: true });
+    expect(console.info).toHaveBeenCalledTimes(1);
+
+    updateDevConsolePrefs({ enabled: false });
+    logDevEvent("ui", "Muted event");
+    expect(console.info).toHaveBeenCalledTimes(1);
+    expect(getDevConsoleLogs()).toHaveLength(3);
   });
 
   it("exposes window.__lambdaStatus() and returns the live snapshot", async () => {

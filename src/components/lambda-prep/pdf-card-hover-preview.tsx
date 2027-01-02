@@ -16,9 +16,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import { getResourceViewCount } from '@/lib/views-server';
-import { listResourceComments } from '@/lib/comments-server';
-import { getResourceRating } from '@/lib/ratings-server';
+import { getResourceWatchBundle } from '@/lib/resource-watch-bundle-server';
 import {
   PDF_HOVER_PREVIEW_DELAY_MS,
   PDF_HOVER_PREVIEW_STATS_TTL_MS,
@@ -81,30 +79,19 @@ export function fetchPreviewStats(fileId: string): Promise<PreviewStats> {
   const existing = inFlightStats.get(fileId);
   if (existing) return existing;
 
-  const promise = Promise.allSettled([
-    getResourceViewCount({ data: { fileId } }),
-    listResourceComments({ data: { fileId } }),
-    getResourceRating({ data: { fileId } }),
-  ])
-    .then(([viewsRes, commentsRes, ratingRes]): PreviewStats => {
-      const views =
-        viewsRes.status === 'fulfilled' && Number.isFinite(viewsRes.value?.count)
-          ? Number(viewsRes.value.count)
-          : null;
-      const comments =
-        commentsRes.status === 'fulfilled' && commentsRes.value?.ok
-          ? commentsRes.value.comments.length
-          : null;
+  const promise = getResourceWatchBundle({ data: { fileId, recordView: false } })
+    .then((bundle): PreviewStats => {
+      const views = Number.isFinite(bundle?.views) ? Number(bundle.views) : null;
+      const comments = bundle?.commentsOk ? bundle.comments.length : null;
       const ratingAvg =
-        ratingRes.status === 'fulfilled' &&
-        ratingRes.value?.average !== null &&
-        Number.isFinite(ratingRes.value?.average)
-          ? Number(ratingRes.value.average)
+        bundle?.rating?.average !== null &&
+        bundle?.rating?.average !== undefined &&
+        Number.isFinite(bundle.rating.average)
+          ? Number(bundle.rating.average)
           : null;
-      const ratingCount =
-        ratingRes.status === 'fulfilled' && Number.isFinite(ratingRes.value?.count)
-          ? Number(ratingRes.value.count)
-          : 0;
+      const ratingCount = Number.isFinite(bundle?.rating?.count)
+        ? Number(bundle.rating.count)
+        : 0;
 
       const data: PreviewStats = { views, comments, ratingAvg, ratingCount };
       statsCache.set(fileId, {

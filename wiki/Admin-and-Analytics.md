@@ -14,8 +14,9 @@
 | `contributions` | **Contributions** | Review student-submitted notes/papers (`approve` / `reject`) with optional review notes pushed to Fliky's inbox |
 | `messages` | **Contact messages** | Triage footer contact submissions and send in-app team replies pushed to the student's Fliky inbox |
 | `issues` | **Reports** | Full inbox for student-flagged file reports (`resource_issues`), filterable by status (`open`, `reviewing`, `resolved`, `dismissed`), with admin resolution notes |
+| `logs` | **Logs & debug** | In-memory redacted verbose console log buffer (400 entries, zero D1 reads/writes) with on/off toggle, **Short / Verbose** modes, timestamps/metadata/debug toggles, per-scope chips, search, copy & clear (`admin-debug-logs.tsx`) |
 
-> Shortcut keys jump between sections, `Cmd/Ctrl + K` opens the **Command Palette** (jump to any tab, timeframe, resource folder, or search query), `/` focuses search inside tables/inboxes, `Esc` closes modals, and `↑ / ↓` step through contributions, messages, and file reports.
+> Shortcut keys (`1`–`9`) jump between sections, `Cmd/Ctrl + K` opens the **Command Palette** (jump to any tab, timeframe, resource folder, or search query), `/` focuses search inside tables/inboxes, `Esc` closes modals, and `↑ / ↓` step through contributions, messages, and file reports.
 
 ## Time ranges & rolling vs calendar windows
 
