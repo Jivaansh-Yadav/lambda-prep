@@ -8,13 +8,13 @@ import { buildPublicQuotaStatusSnapshot, type PublicQuotaStatus } from './quota-
 // Public, sanitized Cloudflare GraphQL quota summary endpoint:
 //   GET /api/quota-status
 //
-// ZERO extra D1 writes and strict 5-minute Worker memory caching so
+// ZERO extra D1 writes and strict 15-minute Worker memory caching so
 // opening the site never exhausts D1 or Cloudflare GraphQL quotas.
 // Never exposes credentials, tokens, or admin SQL breakdowns.
 // ---------------------------------------------------------------------
 
 const CLOUDFLARE_GRAPHQL_ENDPOINT = 'https://api.cloudflare.com/client/v4/graphql';
-const PUBLIC_QUOTA_CACHE_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_QUOTA_CACHE_TTL_MS = 15 * 60 * 1000;
 
 type PublicCacheEntry = {
   expiresAt: number;
@@ -280,7 +280,7 @@ export async function handlePublicQuotaStatus(request: Request): Promise<Respons
   const summary = await getPublicQuotaSummary();
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'public, max-age=300, stale-while-revalidate=60',
+    'Cache-Control': 'public, max-age=900, s-maxage=900, stale-while-revalidate=120',
     'X-Content-Type-Options': 'nosniff',
   };
 

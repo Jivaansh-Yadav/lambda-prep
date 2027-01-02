@@ -266,9 +266,45 @@ function selectRelevantDocs(query: string, maxTotalChars = 22_000): { text: stri
   return { text: chosen.join('\n\n---\n\n'), docIds };
 }
 
-export function formatAnalyticsContext(snapshot?: AdminAnalyticsContextPayload | null): string {
+export interface QuotaDailyProjection {
+  elapsedHours: number;
+  projectedTotal: number;
+  currentPct: number;
+  projectedPct: number;
+}
+
+/** Projects end-of-UTC-day usage from the current UTC day's elapsed pace. */
+export function computeUtcDailyProjection(
+  used: number,
+  limit: number,
+  now: Date = new Date(),
+): QuotaDailyProjection {
+  const safeUsed = Math.max(0, used);
+  const safeLimit = Math.max(1, limit);
+  const elapsedMs =
+    now.getUTCHours() * 3_600_000 +
+    now.getUTCMinutes() * 60_000 +
+    now.getUTCSeconds() * 1_000 +
+    now.getUTCMilliseconds();
+  // Floor elapsed time at 15 minutes so the first few seconds after 00:00 UTC don't spike wildly.
+  const elapsedHours = Math.max(0.25, elapsedMs / 3_600_000);
+  const projectedTotal = Math.round((safeUsed / elapsedHours) * 24);
+  return {
+    elapsedHours,
+    projectedTotal,
+    currentPct: (safeUsed / safeLimit) * 100,
+    projectedPct: (projectedTotal / safeLimit) * 100,
+  };
+}
+
+export function formatAnalyticsContext(
+  snapshot?: AdminAnalyticsContextPayload | null,
+  options?: { includeRecentPromptText?: boolean; now?: Date },
+): string {
   if (!snapshot) return 'No live analytics snapshot provided for this request.';
 
+  const includeRecentPromptText = options?.includeRecentPromptText ?? true;
+  const now = options?.now ?? new Date();
   const lines: string[] = [`Timeframe: **${snapshot.rangeLabel}**`];
   if (snapshot.trackedHost) lines.push(`Host: ${snapshot.trackedHost}`);
 
@@ -297,17 +333,43 @@ export function formatAnalyticsContext(snapshot?: AdminAnalyticsContextPayload |
     }
   }
   if (snapshot.d1Usage) {
-    const wPct = ((snapshot.d1Usage.rowsWritten24h / Math.max(1, snapshot.d1Usage.rowsWrittenLimit)) * 100).toFixed(1);
-    const rPct = ((snapshot.d1Usage.rowsRead24h / Math.max(1, snapshot.d1Usage.rowsReadLimit)) * 100).toFixed(1);
+    const wProj = computeUtcDailyProjection(
+      snapshot.d1Usage.rowsWritten24h,
+      snapshot.d1Usage.rowsWrittenLimit,
+      now,
+    );
+    const rProj = computeUtcDailyProjection(
+      snapshot.d1Usage.rowsRead24h,
+      snapshot.d1Usage.rowsReadLimit,
+      now,
+    );
     lines.push(
-      `D1 Quota (24h UTC): ${snapshot.d1Usage.rowsWritten24h.toLocaleString()} / ${snapshot.d1Usage.rowsWrittenLimit.toLocaleString()} writes (${wPct}%), ${snapshot.d1Usage.rowsRead24h.toLocaleString()} / ${snapshot.d1Usage.rowsReadLimit.toLocaleString()} reads (${rPct}%).`,
+      `D1 Quota (24h UTC): ${snapshot.d1Usage.rowsWritten24h.toLocaleString()} / ${snapshot.d1Usage.rowsWrittenLimit.toLocaleString()} writes (${wProj.currentPct.toFixed(1)}%, projected ${wProj.projectedTotal.toLocaleString()} / ${wProj.projectedPct.toFixed(1)}% EOD), ${snapshot.d1Usage.rowsRead24h.toLocaleString()} / ${snapshot.d1Usage.rowsReadLimit.toLocaleString()} reads (${rProj.currentPct.toFixed(1)}%, projected ${rProj.projectedTotal.toLocaleString()} / ${rProj.projectedPct.toFixed(1)}% EOD).`,
+    );
+  }
+  if (snapshot.functionsUsage) {
+    const fProj = computeUtcDailyProjection(
+      snapshot.functionsUsage.requests24h,
+      snapshot.functionsUsage.dailyLimit,
+      now,
+    );
+    const errSuffix =
+      snapshot.functionsUsage.errorRatePct != null
+        ? `, error rate ${snapshot.functionsUsage.errorRatePct.toFixed(2)}%`
+        : '';
+    lines.push(
+      `Server/Pages Functions Quota (24h UTC, account-pooled): ${snapshot.functionsUsage.requests24h.toLocaleString()} / ${snapshot.functionsUsage.dailyLimit.toLocaleString()} calls (${fProj.currentPct.toFixed(1)}%, projected ${fProj.projectedTotal.toLocaleString()} / ${fProj.projectedPct.toFixed(1)}% EOD${errSuffix}).`,
     );
   }
   if (snapshot.flickyPrompts) {
     lines.push(
       `Fliky Talkie Student Prompts: ${snapshot.flickyPrompts.totalPrompts.toLocaleString()} prompts from ${snapshot.flickyPrompts.uniqueUsers.toLocaleString()} unique student IDs (${snapshot.flickyPrompts.withAttachmentCount} with attached-file signaller; files themselves are never logged).`,
     );
-    if (snapshot.flickyPrompts.recentPrompts && snapshot.flickyPrompts.recentPrompts.length > 0) {
+    if (
+      includeRecentPromptText &&
+      snapshot.flickyPrompts.recentPrompts &&
+      snapshot.flickyPrompts.recentPrompts.length > 0
+    ) {
       lines.push(
         `Recent student prompts: ${snapshot.flickyPrompts.recentPrompts
           .slice(0, 5)
@@ -435,21 +497,24 @@ export const buildAdminChatSystemPrompt = createServerOnlyFn(
   ): string => buildAdminChatPromptBundle(query, analytics, selectedFiles).systemPrompt,
 );
 
-export function buildAdminSummaryUserPrompt(analytics: AdminAnalyticsContextPayload): string {
-  return `Summarize ONLY this live analytics snapshot (no code files are attached). Return short, concise bullet points and the likely core root problem:\n\n${formatAnalyticsContext(analytics)}`;
+export function buildAdminSummaryUserPrompt(
+  analytics: AdminAnalyticsContextPayload,
+  now?: Date,
+): string {
+  return `Summarize ONLY this live analytics snapshot (no code files are attached; raw prompt strings are omitted). Return short, concise bullet points including current & projected daily quota usages and the likely core root problem:\n\n${formatAnalyticsContext(analytics, { includeRecentPromptText: false, now })}`;
 }
 
 export const buildAdminSummarySystemPrompt = createServerOnlyFn((): string => {
   return `You are **Fliky** (Admin Mode), giving a short, sharp analytics brief for the Lambda Prep owner.
 
 Use **only** the analytics numbers supplied in the user message. Do not discuss source code, files, or internal implementation.
-Output **only** concise, scannable Markdown with these exact 3 short sections (no preamble, no filler, under 180 words total):
+Output **only** concise, scannable Markdown with these exact 3 short sections (no preamble, no filler, under 190 words total):
 
 ### Key Analytics
-- 3–4 short bullet points covering only the key numbers present (traffic/views/sessions, read time/bounce rate, Fliky Talkie prompts & success ratio, D1 quota %, open reports/inbox items).
+- 3–5 short bullet points covering only the key numbers present (traffic/views/sessions, read time/bounce rate, Fliky Talkie prompt counts if present, current & projected end-of-UTC-day D1 writes/reads and Server/Pages Functions quota %, open reports/inbox items).
 
 ### Core Root Problem
-1–2 brief, direct lines identifying the main bottleneck or root problem shown by the metrics (e.g., bounce spike, failing prompts, quota pressure, schema drift, repeated reports). If metrics look healthy, state that plainly in one short line.
+1–2 brief, direct lines identifying the main bottleneck or root problem shown by the metrics (e.g., bounce spike, failing prompts, projected quota exhaustion, schema drift, repeated reports). If metrics look healthy, state that plainly in one short line.
 
 ### Next Steps
 - 2–3 short, actionable bullet points tied strictly to the numbers above.`;

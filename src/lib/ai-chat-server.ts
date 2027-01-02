@@ -342,6 +342,7 @@ function buildAdminSummaryCacheKey(analytics: AdminAnalyticsContextPayload): str
     e: analytics.engagement?.sessions ?? null,
     rv: analytics.resourceStats?.totalViews ?? null,
     d1w: analytics.d1Usage?.rowsWritten24h ?? null,
+    fnReq: analytics.functionsUsage?.requests24h ?? null,
     oi: analytics.ops?.openIssuesCount ?? null,
     pc: analytics.ops?.pendingContributionsCount ?? null,
     um: analytics.ops?.unreadMessagesCount ?? null,

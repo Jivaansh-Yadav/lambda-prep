@@ -1,7 +1,7 @@
 // Client-side file extractor for Fliky Talkie & Admin AI Chat:
 //  - Images: resized/compressed to compact JPEG data URLs for Nemotron Super VL
-//  - PDFs: extracts text via pdfjs-dist AND renders key pages (1 for text-rich PDFs,
-//    up to 3 for scanned/image-heavy PDFs) so large files stay fast
+//  - PDFs: extracts text via pdfjs-dist; sends text only for text-rich PDFs and
+//    renders up to 6 JPEG pages client-side only for scanned/image-heavy PDFs
 //  - Videos: extracts duration/resolution metadata and captures up to 3 JPEG keyframes
 //  - Text/code/markdown/CSV/JSON: reads UTF-8 text safely
 
@@ -14,7 +14,7 @@ const MAX_IMAGE_EDGE_PX = 960;
 const IMAGE_JPEG_QUALITY = 0.66;
 const SCANNED_PDF_JPEG_QUALITY = 0.62;
 const MAX_PDF_RENDER_PAGES_SCANNED = 6;
-const MAX_PDF_RENDER_PAGES_TEXT = 1;
+const MAX_PDF_RENDER_PAGES_TEXT = 0;
 const MAX_PDF_TEXT_PAGES = 50;
 const MAX_VIDEO_FRAMES = 3;
 const MAX_RAW_FILE_BYTES = 35 * 1024 * 1024; // 35 MB safety cap in browser
@@ -84,7 +84,18 @@ async function processPdfFile(file: File, options?: { maxPages?: number }): Prom
   pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
 
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
-  const pdf = await loadingTask.promise;
+  let pdf: Awaited<typeof loadingTask.promise>;
+  try {
+    pdf = await loadingTask.promise;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/invalid\s*pdf/i.test(msg)) {
+      throw new Error(
+        `"${file.name}" looks incomplete or corrupted. Please try attaching it again or downloading a fresh copy.`,
+      );
+    }
+    throw err;
+  }
   const totalPages = pdf.numPages;
 
   if (options?.maxPages && totalPages > options.maxPages) {

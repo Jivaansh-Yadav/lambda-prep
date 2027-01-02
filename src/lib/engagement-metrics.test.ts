@@ -164,4 +164,32 @@ describe("engagement-metrics", () => {
       isSessionStart: false,
     });
   });
+
+  it("validates bundled resourceTime inside page engagement beacons", () => {
+    const bundled = validateBeaconPayload({
+      path: "/resources/watch",
+      activeMs: 0,
+      isPageView: false,
+      resourceTime: {
+        fileId: "  drive-xyz  ",
+        activeMs: 15_000,
+        isSessionStart: true,
+      },
+    });
+    expect(bundled?.resourceTime).toEqual({
+      fileId: "drive-xyz",
+      activeMs: 15_000,
+      isSessionStart: true,
+    });
+
+    // Sub-second invalid bundled resourceTime alone is rejected as a no-op flush.
+    expect(
+      validateBeaconPayload({
+        path: "/resources/watch",
+        activeMs: 0,
+        isPageView: false,
+        resourceTime: { fileId: "drive-xyz", activeMs: 500, isSessionStart: true },
+      })
+    ).toBeNull();
+  });
 });

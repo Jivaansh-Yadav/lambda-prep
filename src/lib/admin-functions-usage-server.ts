@@ -16,13 +16,13 @@ import { getTrackedFunctionCounters } from './function-invocation-tracker';
 // Cloudflare GraphQL + Worker Invocation Status Reader (passcode-gated)
 //
 // ZERO extra D1 writes: responses are cached strictly in Worker memory
-// for 5 minutes. Queries Cloudflare GraphQL for daily Workers / Pages
+// for 15 minutes. Queries Cloudflare GraphQL for daily Workers / Pages
 // Functions totals & per-script CPU/error metrics, paired with live
 // per-endpoint invocation breakdown from this Worker isolate.
 // ---------------------------------------------------------------------
 
 const CLOUDFLARE_GRAPHQL_ENDPOINT = 'https://api.cloudflare.com/client/v4/graphql';
-const FUNCTIONS_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const FUNCTIONS_USAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export interface AdminFunctionsUsageResult {
   configured: boolean;

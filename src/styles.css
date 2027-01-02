@@ -15142,7 +15142,7 @@ textarea[aria-invalid="true"],
 }
 
 .pdf-snip-rect {
-  position: fixed;
+  position: absolute;
   border: 2px solid var(--primary);
   border-radius: 4px;
   background: color-mix(in oklch, var(--primary) 14%, transparent);

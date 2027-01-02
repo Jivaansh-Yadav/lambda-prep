@@ -192,16 +192,24 @@ describe("pdf-range-transport", () => {
     await Promise.all(pending);
   });
 
-  it("adapts chunk sizes to PDF file size with 512 KiB cover, 2 MiB aligned jump, and 4 MiB -> 8 MiB sequential", () => {
+  it("fetches PDFs under 10 MiB in a single request and uses adaptive chunks for >= 10 MiB", () => {
     const small = computeAdaptiveChunkProfile(600 * 1024);
     expect(small.coverChunkBytes).toBe(600 * 1024);
-    expect(small.jumpChunkBytes).toBe(256 * 1024);
+    expect(small.sequentialChunkBytes).toBe(600 * 1024);
+    expect(small.maxSequentialChunkBytes).toBe(600 * 1024);
+    expect(small.jumpChunkBytes).toBe(600 * 1024);
 
     const medium = computeAdaptiveChunkProfile(5 * 1024 * 1024);
-    expect(medium.coverChunkBytes).toBe(512 * 1024);
-    expect(medium.sequentialChunkBytes).toBe(4 * 1024 * 1024);
+    expect(medium.coverChunkBytes).toBe(5 * 1024 * 1024);
+    expect(medium.sequentialChunkBytes).toBe(5 * 1024 * 1024);
     expect(medium.maxSequentialChunkBytes).toBe(5 * 1024 * 1024);
-    expect(medium.jumpChunkBytes).toBe(2 * 1024 * 1024);
+    expect(medium.jumpChunkBytes).toBe(5 * 1024 * 1024);
+
+    const tenMb = computeAdaptiveChunkProfile(10 * 1024 * 1024);
+    expect(tenMb.coverChunkBytes).toBe(512 * 1024);
+    expect(tenMb.sequentialChunkBytes).toBe(4 * 1024 * 1024);
+    expect(tenMb.maxSequentialChunkBytes).toBe(8 * 1024 * 1024);
+    expect(tenMb.jumpChunkBytes).toBe(2 * 1024 * 1024);
 
     const large = computeAdaptiveChunkProfile(30 * 1024 * 1024);
     expect(large.coverChunkBytes).toBe(512 * 1024);
@@ -495,7 +503,7 @@ describe("pdf-range-transport", () => {
       url: "https://lambda-prep.pages.dev/api/resources/download?id=filePART123456&mode=inline",
       fileId: "filePART123456",
       md5Checksum: "md5partial",
-      knownTotalBytes: 4 * 1024 * 1024,
+      knownTotalBytes: 12 * 1024 * 1024,
     });
     expect(partialSession.progressiveDone).toBe(false);
     expect(partialSession.cacheSource).toBe("hit");
@@ -520,7 +528,7 @@ describe("pdf-range-transport", () => {
       url: "https://lambda-prep.pages.dev/api/resources/download?id=fileMISS123456&mode=inline",
       fileId: "fileMISS123456",
       md5Checksum: "md5miss",
-      knownTotalBytes: 4 * 1024 * 1024,
+      knownTotalBytes: 12 * 1024 * 1024,
     });
     expect(missPartialSession.progressiveDone).toBe(false);
     expect(missPartialSession.cacheSource).toBe("miss");

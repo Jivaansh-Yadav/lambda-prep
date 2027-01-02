@@ -155,10 +155,13 @@ export async function loadStudyPdfAsFile(
     return new File([copy.buffer], pdf.name, { type: mime });
   }
 
-  const url = buildResourceDownloadUrl(pdf.fileId, 'inline', pdf.md5Checksum);
+  const url = `${buildResourceDownloadUrl(pdf.fileId, 'attachment', pdf.md5Checksum)}&full=1`;
   const res = await fetch(url, { credentials: 'same-origin' });
   if (!res.ok) {
     throw new Error(`Could not load "${pdf.name}" (HTTP ${res.status}).`);
+  }
+  if (res.status === 206) {
+    throw new Error(`Received only a partial copy of "${pdf.name}". Please retry.`);
   }
   const blob = await res.blob();
   if (blob.size === 0) {

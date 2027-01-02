@@ -1,10 +1,11 @@
-import { getDb, hourBucketIso, nowIso, todayIST, twoHourBucketIso, type D1PreparedStatement } from "./db";
+import { getDb, hourBucketIso, nowIso, todayIST, twoHourBucketIso, type D1Database, type D1PreparedStatement } from "./db";
 import {
   MAX_BEACON_BYTES,
   classifyDeviceType,
   isBotUserAgent,
   validateBeaconPayload,
   validateResourceTimePayload,
+  type ResourceTimeBeaconPayload,
 } from "./engagement-metrics";
 import { resolveFileMetadata } from "./resource-lookup-server";
 import { RateLimiter } from "./rate-limit";
@@ -33,6 +34,55 @@ function readRequestIp(request: Request): string {
 function readCountry(request: Request): string | null {
   const value = request.headers.get("cf-ipcountry")?.trim().toUpperCase();
   return value && /^[A-Z]{2}$/.test(value) ? value : null;
+}
+
+async function buildResourceTimeStatements(
+  db: D1Database,
+  payload: ResourceTimeBeaconPayload,
+  nowDate: Date,
+): Promise<{ upsertDaily: D1PreparedStatement; upsertHourly: D1PreparedStatement } | null> {
+  const metadata = await resolveFileMetadata(payload.fileId);
+  if (!metadata) return null;
+
+  const now = nowIso(nowDate);
+  const day = todayIST(nowDate);
+  const twoHour = twoHourBucketIso(nowDate);
+  const sessionInc = payload.isSessionStart ? 1 : 0;
+
+  const upsertDaily = db
+    .prepare(
+      `INSERT INTO resource_daily_time
+         (file_id, day, active_ms, sessions, last_active_at, class_slug, subject, source, file_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (file_id, day) DO UPDATE SET
+         active_ms = resource_daily_time.active_ms + excluded.active_ms,
+         sessions = resource_daily_time.sessions + excluded.sessions,
+         last_active_at = excluded.last_active_at`
+    )
+    .bind(
+      payload.fileId,
+      day,
+      payload.activeMs,
+      sessionInc,
+      now,
+      metadata.classSlug,
+      metadata.subject,
+      metadata.source,
+      metadata.name
+    );
+
+  const upsertHourly = db
+    .prepare(
+      `INSERT INTO resource_hourly_time (file_id, hour, active_ms, sessions, last_active_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (file_id, hour) DO UPDATE SET
+         active_ms = resource_hourly_time.active_ms + excluded.active_ms,
+         sessions = resource_hourly_time.sessions + excluded.sessions,
+         last_active_at = excluded.last_active_at`
+    )
+    .bind(payload.fileId, twoHour, payload.activeMs, sessionInc, now);
+
+  return { upsertDaily, upsertHourly };
 }
 
 /**
@@ -130,32 +180,52 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
       now
     );
 
+  const bundledResourceTime = payload.resourceTime
+    ? await buildResourceTimeStatements(db, payload.resourceTime, nowDate)
+    : null;
+
   // Lightweight time-only checkpoint: updates only site_daily_stats + page_daily_engagement + site_hourly_stats
-  // (~3 writes instead of ~8) so frequent safety checkpoints stay well inside D1's free tier.
+  // (plus bundled resource_daily_time / resource_hourly_time when present) so flushes stay lean.
   if (isLightweight) {
-    const checkpointStatements: D1PreparedStatement[] = [
-      db
-        .prepare(
-          `INSERT INTO site_daily_stats (day, active_ms, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT (day) DO UPDATE SET
-             active_ms = site_daily_stats.active_ms + excluded.active_ms,
-             updated_at = excluded.updated_at`
-        )
-        .bind(day, payload.activeMs, now),
-      db
-        .prepare(
-          `INSERT INTO page_daily_engagement (day, path, section, active_ms)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT (day, path) DO UPDATE SET
-             active_ms = page_daily_engagement.active_ms + excluded.active_ms`
-        )
-        .bind(day, payload.path, payload.section, payload.activeMs),
-    ];
+    const checkpointStatements: D1PreparedStatement[] = [];
+    if (payload.activeMs > 0) {
+      checkpointStatements.push(
+        db
+          .prepare(
+            `INSERT INTO site_daily_stats (day, active_ms, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT (day) DO UPDATE SET
+               active_ms = site_daily_stats.active_ms + excluded.active_ms,
+               updated_at = excluded.updated_at`
+          )
+          .bind(day, payload.activeMs, now),
+        db
+          .prepare(
+            `INSERT INTO page_daily_engagement (day, path, section, active_ms)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (day, path) DO UPDATE SET
+               active_ms = page_daily_engagement.active_ms + excluded.active_ms`
+          )
+          .bind(day, payload.path, payload.section, payload.activeMs),
+      );
+    }
+    if (bundledResourceTime) {
+      checkpointStatements.push(bundledResourceTime.upsertDaily);
+    }
+    const checkpointHourly: D1PreparedStatement[] = [];
+    if (payload.activeMs > 0) {
+      checkpointHourly.push(upsertHourly);
+    }
+    if (bundledResourceTime) {
+      checkpointHourly.push(bundledResourceTime.upsertHourly);
+    }
+    if (checkpointStatements.length === 0) {
+      return new Response(null, { status: 204 });
+    }
     try {
-      await db.batch([...checkpointStatements, upsertHourly]);
+      await db.batch([...checkpointStatements, ...checkpointHourly]);
     } catch {
-      // Fallback if site_hourly_stats hasn't been created yet.
+      // Fallback if hourly rollup tables haven't been created yet.
       try {
         await db.batch(checkpointStatements);
       } catch (error) {
@@ -328,10 +398,15 @@ export async function handleEngagementBeacon(request: Request, env: unknown): Pr
     );
   }
 
+  if (bundledResourceTime) {
+    statements.push(bundledResourceTime.upsertDaily);
+    hourlyStatements.push(bundledResourceTime.upsertHourly);
+  }
+
   try {
     await db.batch([...statements, ...hourlyStatements]);
   } catch (error) {
-    // Graceful fallback when site_hourly_stats hasn't been migrated yet.
+    // Graceful fallback when hourly rollup tables haven't been migrated yet.
     try {
       await db.batch(statements);
     } catch (fallbackErr) {
@@ -398,56 +473,17 @@ export async function handleResourceTimeBeacon(request: Request, env: unknown): 
     return new Response(null, { status: 204 });
   }
 
-  const metadata = await resolveFileMetadata(payload.fileId);
-  if (!metadata) {
+  const stmts = await buildResourceTimeStatements(db, payload, new Date());
+  if (!stmts) {
     return new Response(null, { status: 204 });
   }
 
-  const nowDate = new Date();
-  const now = nowIso(nowDate);
-  const day = todayIST(nowDate);
-  const twoHour = twoHourBucketIso(nowDate);
-  const sessionInc = payload.isSessionStart ? 1 : 0;
-
-  const upsertDaily = db
-    .prepare(
-      `INSERT INTO resource_daily_time
-         (file_id, day, active_ms, sessions, last_active_at, class_slug, subject, source, file_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (file_id, day) DO UPDATE SET
-         active_ms = resource_daily_time.active_ms + excluded.active_ms,
-         sessions = resource_daily_time.sessions + excluded.sessions,
-         last_active_at = excluded.last_active_at`
-    )
-    .bind(
-      payload.fileId,
-      day,
-      payload.activeMs,
-      sessionInc,
-      now,
-      metadata.classSlug,
-      metadata.subject,
-      metadata.source,
-      metadata.name
-    );
-
-  const upsertHourly = db
-    .prepare(
-      `INSERT INTO resource_hourly_time (file_id, hour, active_ms, sessions, last_active_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (file_id, hour) DO UPDATE SET
-         active_ms = resource_hourly_time.active_ms + excluded.active_ms,
-         sessions = resource_hourly_time.sessions + excluded.sessions,
-         last_active_at = excluded.last_active_at`
-    )
-    .bind(payload.fileId, twoHour, payload.activeMs, sessionInc, now);
-
   try {
-    await db.batch([upsertDaily, upsertHourly]);
+    await db.batch([stmts.upsertDaily, stmts.upsertHourly]);
   } catch (error) {
     // Graceful fallback if resource_hourly_time hasn't been created yet.
     try {
-      await upsertDaily.run();
+      await stmts.upsertDaily.run();
     } catch (dailyError) {
       console.error("[resource-time] beacon write failed", error, dailyError);
     }

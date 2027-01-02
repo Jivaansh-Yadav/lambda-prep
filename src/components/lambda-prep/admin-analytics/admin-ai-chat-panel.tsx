@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AiChatPanel, type AiChatStarter } from '@/components/lambda-prep/ai-chat-panel';
 import { askAdminAiChat, getAdminAiStatus } from '@/lib/ai-chat-server';
+import { STREAM_MODEL_IDS } from '@/lib/ai-markdown';
 import { ADMIN_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
 import type { AdminAnalyticsContextPayload } from '@/lib/ai-types';
 
@@ -63,10 +64,10 @@ export function AdminAiChatPanel({
           aria-label="Select admin AI model"
         >
           <option value="auto">Auto (Super VL → GPT-OSS 120B)</option>
-          <option value="nim:nvidia/nemotron-3.5-super-vl">Nemotron 3.5 Super VL (Vision + Context)</option>
-          <option value="groq:openai/gpt-oss-120b">GPT-OSS 120B (Fast Coding)</option>
-          <option value="groq:openai/gpt-oss-20b">GPT-OSS 20B (Quick Checks)</option>
-          <option value="nim:nvidia/nemotron-3.5-lightning">Nemotron 3.5 Lightning (Fast NIM)</option>
+          <option value={STREAM_MODEL_IDS.nimSuperVl}>Nemotron 3.5 Super VL (Vision + Context)</option>
+          <option value={STREAM_MODEL_IDS.groqStrong}>GPT-OSS 120B (Fast Coding)</option>
+          <option value={STREAM_MODEL_IDS.groqFast}>GPT-OSS 20B (Quick Checks)</option>
+          <option value={STREAM_MODEL_IDS.nimLightning}>Nemotron 3.5 Lightning (Fast NIM)</option>
         </select>
       </div>
 

@@ -30,13 +30,13 @@ const downloadLimiter = new RateLimiter();
 export const MAX_EDGE_CACHE_BYTES = 512 * 1024 * 1024;
 
 /** Content-addressable immutable cache header used when `?v=<md5Checksum>` is known. */
-export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, s-maxage=31536000, immutable";
 
-/** Fallback browser + edge cache header (1 hour local browser HTTP cache) when `md5Checksum` is unavailable. */
-export const FALLBACK_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400";
+/** Fallback browser + edge cache header (1 hour browser, 24 hours edge) when `md5Checksum` is unavailable. */
+export const FALLBACK_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400";
 
-/** Fallback client browser cache header for `206 Partial Content` chunks (never stored in `caches.default`). */
-export const FALLBACK_RANGE_CACHE_CONTROL = "public, max-age=3600";
+/** Fallback browser + edge cache header for `206 Partial Content` chunks (aligned blocks cached at edge via Cache Rule). */
+export const FALLBACK_RANGE_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400";
 
 /**
  * Returns the `Cache-Control` header for PDF `200` and `206` responses so the

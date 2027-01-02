@@ -89,6 +89,7 @@ type PageState = {
 };
 
 let currentPage: PageState | null = null;
+let activeResourceTimeDrainer: (() => ResourceTimeBeaconPayload | null) | null = null;
 let listenersInstalled = false;
 let idleTimer: number | null = null;
 let checkpointTimer: number | null = null;
@@ -260,8 +261,9 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
     shouldSendView ||
     currentPage.activeMs >= (reason === "checkpoint" ? 2000 : 1000) ||
     hasActions;
+  const bundledResourceTime = activeResourceTimeDrainer ? activeResourceTimeDrainer() : null;
 
-  if (!hasDelta) {
+  if (!hasDelta && !bundledResourceTime) {
     if (reason === "route") currentPage = null;
     return;
   }
@@ -282,6 +284,7 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
     outboundClicks: currentPage.outboundClicks,
     searchTerms: [...currentPage.searchTerms],
     isCheckpoint: isLightweightCheckpoint,
+    ...(bundledResourceTime ? { resourceTime: bundledResourceTime } : {}),
   };
 
   // Reset delta counters so a subsequent checkpoint/hide/unload never double-counts.
@@ -294,7 +297,7 @@ function flushCurrentPage(reason: "route" | "hide" | "unload" | "checkpoint"): v
   currentPage.searchTerms = [];
 
   sendBeaconPayload(payload);
-  logDevEvent("beacon", `Flushed ${reason}${isLightweightCheckpoint ? " (lite)" : ""}`, {
+  logDevEvent("beacon", `Flushed ${reason}${isLightweightCheckpoint ? " (lite)" : ""}${bundledResourceTime ? " +resource" : ""}`, {
     level: "info",
     detail: `${payload.path} · ${Math.round(payload.activeMs / 1000)}s · ${payload.scrollPct}% scroll`,
   });
@@ -546,21 +549,29 @@ export function startResourceTimeSession(fileId: string): () => void {
     resume(now);
   };
 
-  const flush = () => {
+  const drain = (): ResourceTimeBeaconPayload | null => {
     pause(Date.now());
     const activeMs = Math.min(MAX_ACTIVE_MS_PER_FLUSH, Math.round(accumulatedMs));
-    if (activeMs < 1000) return;
+    if (activeMs < 1000) return null;
     const isSessionStart = !sessionCounted;
     sessionCounted = true;
     accumulatedMs = 0;
-    sendResourceTimeBeacon({ fileId: trimmedId, activeMs, isSessionStart });
+    return { fileId: trimmedId, activeMs, isSessionStart };
+  };
+
+  const flush = () => {
+    const payload = drain();
+    if (!payload) return;
+    sendResourceTimeBeacon(payload);
   };
 
   const onVisibility = () => {
     if (document.visibilityState === "hidden") {
       clearTimer();
       clearIdleTimer();
-      flush();
+      // When a page session is active, flushCurrentPage() drains this reading time
+      // into the single combined /api/analytics/beacon request.
+      if (!currentPage) flush();
     } else {
       lastActivityAt = Date.now();
       resume(lastActivityAt);
@@ -570,8 +581,10 @@ export function startResourceTimeSession(fileId: string): () => void {
   const onPageHide = () => {
     clearTimer();
     clearIdleTimer();
-    flush();
+    if (!currentPage) flush();
   };
+
+  activeResourceTimeDrainer = drain;
 
   window.addEventListener("pointerdown", onActivity, { passive: true });
   window.addEventListener("keydown", onActivity, { passive: true });
@@ -585,6 +598,9 @@ export function startResourceTimeSession(fileId: string): () => void {
   return () => {
     if (disposed) return;
     disposed = true;
+    if (activeResourceTimeDrainer === drain) {
+      activeResourceTimeDrainer = null;
+    }
     clearTimer();
     clearIdleTimer();
     window.removeEventListener("pointerdown", onActivity);

@@ -121,11 +121,12 @@ describe("download-proxy & files-list helpers", () => {
   it("returns 1-hour client browser cache headers by default and immutable headers when md5 versioned", () => {
     expect(FALLBACK_CACHE_CONTROL).toContain("public");
     expect(FALLBACK_CACHE_CONTROL).toContain("max-age=3600");
-    expect(FALLBACK_RANGE_CACHE_CONTROL).toBe("public, max-age=3600");
-    expect(IMMUTABLE_CACHE_CONTROL).toBe("public, max-age=31536000, immutable");
+    expect(FALLBACK_CACHE_CONTROL).toContain("s-maxage=86400");
+    expect(FALLBACK_RANGE_CACHE_CONTROL).toBe("public, max-age=3600, s-maxage=86400");
+    expect(IMMUTABLE_CACHE_CONTROL).toBe("public, max-age=31536000, s-maxage=31536000, immutable");
 
     expect(buildPdfCacheControlHeader(null, 200)).toBe(FALLBACK_CACHE_CONTROL);
-    expect(buildPdfCacheControlHeader(null, 206)).toBe("public, max-age=3600");
+    expect(buildPdfCacheControlHeader(null, 206)).toBe("public, max-age=3600, s-maxage=86400");
     expect(buildPdfCacheControlHeader("0123456789abcdef0123456789abcdef", 200)).toBe(IMMUTABLE_CACHE_CONTROL);
     expect(buildPdfCacheControlHeader("0123456789abcdef0123456789abcdef", 206)).toBe(IMMUTABLE_CACHE_CONTROL);
   });

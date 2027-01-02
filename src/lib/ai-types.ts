@@ -92,6 +92,11 @@ export interface AdminAnalyticsContextPayload {
     rowsRead24h: number;
     rowsReadLimit: number;
   } | null | undefined;
+  functionsUsage?: {
+    requests24h: number;
+    dailyLimit: number;
+    errorRatePct?: number | null | undefined;
+  } | null | undefined;
   ops?: {
     openIssuesCount: number;
     totalReportsCount: number;
@@ -126,6 +131,7 @@ export interface AiChatResponse {
   httpStatus?: number | undefined;
   cached?: boolean | undefined;
   elapsedMs?: number | undefined;
+  modelUsed?: string | undefined;
   errorCode?: 'missing_key' | 'rate_limited' | 'unauthorized' | 'upstream' | 'invalid_input' | undefined;
   errorMessage?: string | undefined;
 }

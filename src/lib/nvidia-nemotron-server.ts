@@ -219,6 +219,7 @@ export function prepareNemotronRequest(params: {
   maxTokens?: number;
   temperature?: number;
   errorStyle?: AiErrorStyle;
+  skipKeyCheck?: boolean;
 }):
   | { ok: false; response: AiChatResponse }
   | {
@@ -234,20 +235,20 @@ export function prepareNemotronRequest(params: {
     } {
   const errorStyle: AiErrorStyle = params.errorStyle ?? 'flicky';
   const apiKey =
-    getEnvVar('NVIDIA_API_KEY')?.trim() ||
     getEnvVar(params.keyName)?.trim() ||
+    getEnvVar('NVIDIA_API_KEY')?.trim() ||
     getEnvVar('NVIDIA_NIM_API_KEY')?.trim() ||
     getEnvVar('NVIDIA_FLICKY_API_KEY')?.trim() ||
-    getEnvVar('GROQ_API_KEY')?.trim() ||
-    getEnvVar('GROK_API_KEY')?.trim();
-  if (!apiKey) {
+    getEnvVar('NVIDIA_ADMIN_API_KEY')?.trim() ||
+    '';
+  if (!apiKey && !params.skipKeyCheck) {
     return {
       ok: false,
       response: {
         ok: false,
         httpStatus: 503,
         errorCode: 'missing_key',
-        errorMessage: `AI assistant is not configured yet. Add NVIDIA_API_KEY or GROQ_API_KEY to your server secrets and restart.`,
+        errorMessage: `AI assistant is not configured yet. Add NVIDIA_API_KEY (or ${params.keyName}) to your server secrets and restart.`,
       },
     };
   }

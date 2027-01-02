@@ -40,6 +40,8 @@ export type EngagementBeaconPayload = {
   searchTerms: string[];
   /** True for lightweight time-only periodic checkpoint flushes (skips dimension writes). */
   isCheckpoint?: boolean;
+  /** Optional bundled per-resource reading time delta flushed alongside this page beacon. */
+  resourceTime?: ResourceTimeBeaconPayload | null;
 };
 
 const MAX_PATH_LENGTH = 160;
@@ -210,6 +212,9 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     }
   }
 
+  const resourceTime =
+    d["resourceTime"] != null ? validateResourceTimePayload(d["resourceTime"]) : null;
+
   // Reject completely empty no-op flushes so we never waste D1 row writes.
   if (
     !isPageView &&
@@ -217,12 +222,13 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     activeMs === 0 &&
     resourceOpens === 0 &&
     outboundClicks === 0 &&
-    searchTerms.length === 0
+    searchTerms.length === 0 &&
+    !resourceTime
   ) {
     return null;
   }
 
-  return {
+  const result: EngagementBeaconPayload = {
     path,
     section: classifyPageSection(path),
     activeMs,
@@ -239,6 +245,10 @@ export function validateBeaconPayload(raw: unknown): EngagementBeaconPayload | n
     searchTerms,
     isCheckpoint,
   };
+  if (resourceTime) {
+    result.resourceTime = resourceTime;
+  }
+  return result;
 }
 
 export type ResourceTimeBeaconPayload = {

@@ -1,8 +1,19 @@
 import type { AiAttachment } from './ai-types';
 
-/** Exact NVIDIA NIM model IDs used for automatic hidden routing. */
+/** Exact NVIDIA NIM & Groq model IDs used for automatic routing and fallbacks. */
 export const NEMOTRON_LIGHTNING_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 export const NEMOTRON_SUPER_VL_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const GROQ_FAST_MODEL = 'openai/gpt-oss-20b';
+export const GROQ_STRONG_MODEL = 'openai/gpt-oss-120b';
+export const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
+
+export const STREAM_MODEL_IDS = {
+  groqFast: `groq:${GROQ_FAST_MODEL}`,
+  groqStrong: `groq:${GROQ_STRONG_MODEL}`,
+  groqVision: `groq:${GROQ_VISION_MODEL}`,
+  nimLightning: `nim:${NEMOTRON_LIGHTNING_MODEL}`,
+  nimSuperVl: `nim:${NEMOTRON_SUPER_VL_MODEL}`,
+} as const;
 
 export const MAX_ATTACHMENTS_PER_MESSAGE = 6;
 export const MAX_IMAGES_PER_MESSAGE = 8;

@@ -35,6 +35,7 @@ import { AiGhostLoader, AiMarkdown } from '@/components/lambda-prep/ai-markdown'
 import { LambdaMascot } from '@/components/lambda-prep/lambda-mascot';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
+  STREAM_MODEL_IDS,
   deriveConversationTitle,
 } from '@/lib/ai-markdown';
 import type {
@@ -277,8 +278,8 @@ function AiResponseStatusRow({
 
   const modelUsed = meta?.modelUsed;
   const showThinkHarder =
-    modelUsed === 'groq:openai/gpt-oss-20b' || modelUsed === 'nim:nvidia/nemotron-3.5-lightning';
-  const showTryStronger = modelUsed === 'groq:openai/gpt-oss-120b';
+    modelUsed === STREAM_MODEL_IDS.groqFast || modelUsed === STREAM_MODEL_IDS.nimLightning;
+  const showTryStronger = modelUsed === STREAM_MODEL_IDS.groqStrong;
 
   return (
     <div className={`lp-ai-persisted-status${compact ? ' is-compact' : ''}`} data-testid="ai-persisted-status">

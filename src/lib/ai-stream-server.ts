@@ -19,9 +19,10 @@ import {
   normalizeFlickyPromptOutcome,
   sanitizeFlickyUserId,
 } from './flicky-prompt-log';
+import { STREAM_MODEL_IDS } from './ai-markdown';
 import { fetchUpstreamStreamWithFallback } from './ai-stream-router';
 import type { RouteMode } from './client-model-filter';
-import { AI_DEFAULT_CONFIG, createThinkTagFilter, prepareNemotronRequest, streamNemotronChat } from './nvidia-nemotron-server';
+import { AI_DEFAULT_CONFIG, createThinkTagFilter, prepareNemotronRequest } from './nvidia-nemotron-server';
 import { RateLimiter, formatRetryAfter } from './rate-limit';
 import { ensureV6PromptAndInboxSchema } from './schema-compat-server';
 
@@ -256,6 +257,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
     pageContext?: unknown;
     routeMode?: unknown;
     excludeModels?: unknown;
+    preferredModel?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -334,7 +336,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
   );
   const lockKey = `${distinctUserId}|${callerIp}`;
 
-  let selectedModelUsed = 'groq:llama-3.1-8b-instant';
+  let selectedModelUsed: string = STREAM_MODEL_IDS.groqFast;
 
   return createSseResponse(
     async (emit, signal) => {
@@ -381,6 +383,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           messages,
           maxTokens: AI_DEFAULT_CONFIG.studentMaxTokens,
           errorStyle: 'flicky',
+          skipKeyCheck: true,
         });
 
         if (!prepared.ok) {
@@ -396,12 +399,14 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
 
         emit({ type: 'status', step: 'writing', message: 'Writing answer…' });
 
+        const effectiveRouteMode: RouteMode = prepared.turnHasImages ? 'vision' : routeMode;
         const { upstreamResponse, modelUsed } = await fetchUpstreamStreamWithFallback({
-          routeMode,
+          routeMode: effectiveRouteMode,
           excludeModels,
-          preferredModel: isAdmin && typeof (body as { preferredModel?: unknown }).preferredModel === 'string'
-            ? ((body as { preferredModel?: string }).preferredModel ?? '').trim()
-            : undefined,
+          preferredModel:
+            isAdmin && typeof body.preferredModel === 'string'
+              ? body.preferredModel.trim()
+              : undefined,
           isAdmin,
           messages: prepared.apiMessages,
           temperature: prepared.temperature,
@@ -495,7 +500,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
         });
 
         if (isTrueSuccess) {
-          emit({ type: 'done', httpStatus: 200 });
+          emit({ type: 'done', httpStatus: 200, modelUsed: selectedModelUsed });
         } else {
           emit({
             type: 'error',
@@ -575,7 +580,7 @@ export async function handleAdminStream(request: Request): Promise<Response> {
     selectedFiles,
   );
 
-  let selectedModelUsed = 'nim:nvidia/nemotron-3.5-super-vl';
+  let selectedModelUsed: string = STREAM_MODEL_IDS.nimSuperVl;
 
   return createSseResponse(
     async (emit, signal) => {
@@ -603,6 +608,7 @@ export async function handleAdminStream(request: Request): Promise<Response> {
         maxTokens: AI_DEFAULT_CONFIG.adminMaxTokens,
         temperature: AI_DEFAULT_CONFIG.adminChatTemp,
         errorStyle: 'exact',
+        skipKeyCheck: true,
       });
 
       if (!prepared.ok) {
@@ -623,7 +629,9 @@ export async function handleAdminStream(request: Request): Promise<Response> {
         temperature: prepared.temperature,
         maxTokens: prepared.maxTokens,
         env: {
-          GROQ_API_KEY: getEnvVar('GROQ_API_KEY') ?? undefined,
+          GROQ_API_KEY: getEnvVar('GROQ_API_KEY') ?? getEnvVar('GROK_API_KEY') ?? undefined,
+          GROK_API_KEY: getEnvVar('GROK_API_KEY') ?? undefined,
+          NVIDIA_API_KEY: getEnvVar('NVIDIA_API_KEY') ?? undefined,
           NVIDIA_NIM_API_KEY: getEnvVar('NVIDIA_NIM_API_KEY') ?? undefined,
           NVIDIA_FLICKY_API_KEY: getEnvVar('NVIDIA_FLICKY_API_KEY') ?? undefined,
           NVIDIA_ADMIN_API_KEY: getEnvVar('NVIDIA_ADMIN_API_KEY') ?? undefined,
@@ -690,7 +698,7 @@ export async function handleAdminStream(request: Request): Promise<Response> {
 
       const hasVisibleReply = collectedReply.trim().length > 0;
       if (hasVisibleReply) {
-        emit({ type: 'done', httpStatus: 200 });
+        emit({ type: 'done', httpStatus: 200, modelUsed: selectedModelUsed });
       } else {
         emit({
           type: 'error',

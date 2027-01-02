@@ -8,7 +8,7 @@ export type AiStreamEvent =
   | { type: 'status'; step: string; message: string }
   | { type: 'sources'; items: AiSourceItem[] }
   | { type: 'delta'; text: string }
-  | { type: 'done'; httpStatus?: number | undefined; cached?: boolean | undefined }
+  | { type: 'done'; httpStatus?: number | undefined; cached?: boolean | undefined; modelUsed?: string | undefined }
   | { type: 'error'; message: string; httpStatus?: number | undefined; errorCode?: AiChatResponse['errorCode'] };
 
 function isAbortError(err: unknown): boolean {
@@ -176,6 +176,7 @@ export async function streamAiChatRequest(params: {
   let dirty = false;
   let lastError: AiChatResponse | null = null;
   let doneStatus = 200;
+  let resolvedModelUsed = modelUsed;
   let cacheHit = cacheHeader === 'HIT';
   let firstDeltaMs: number | null = null;
   let chunkCount = 0;
@@ -253,6 +254,7 @@ export async function streamAiChatRequest(params: {
         } else if (ev.type === 'done') {
           if (ev.httpStatus) doneStatus = ev.httpStatus;
           if (ev.cached) cacheHit = true;
+          if (typeof ev.modelUsed === 'string' && ev.modelUsed) resolvedModelUsed = ev.modelUsed;
         } else if (ev.type === 'error') {
           const status = ev.httpStatus ?? 502;
           logHttpError('ai', {
@@ -453,7 +455,7 @@ export async function streamAiChatRequest(params: {
     httpStatus: doneStatus,
     cached: cacheHit || undefined,
     elapsedMs: totalMs,
-    modelUsed,
+    modelUsed: resolvedModelUsed,
     reply: fullText,
     sources: sources.length > 0 ? sources : undefined,
   };

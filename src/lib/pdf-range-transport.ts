@@ -62,9 +62,8 @@ export interface AdaptiveChunkProfile {
 
 /**
  * Chooses aligned chunk sizes tailored to the PDF's total byte size:
- * - Small (<= 1 MiB): exact cover (<= 1 MiB), 256 KiB jump
- * - Medium (<= 10 MiB): 512 KiB cover, 2 MiB aligned jump, 4 MiB -> 8 MiB sequential (capped by file size)
- * - Large/Huge (> 10 MiB): 512 KiB cover, 2 MiB aligned jump, 4 MiB -> 8 MiB aligned sequential
+ * - Small / Medium (< 10 MiB): exact full file in 1 single request (minimal Worker calls, instant repeat opens from Cache API)
+ * - Large/Huge (>= 10 MiB): 512 KiB cover, 2 MiB aligned jump, 4 MiB -> 8 MiB aligned sequential
  */
 export function computeAdaptiveChunkProfile(
   totalBytes: number | null | undefined,
@@ -77,22 +76,13 @@ export function computeAdaptiveChunkProfile(
       jumpChunkBytes: ALIGNED_BLOCK_BYTES,
     };
   }
-  if (totalBytes <= 1 * MiB) {
+  if (totalBytes < 10 * MiB) {
     const exact = Math.max(64 * KiB, Math.floor(totalBytes));
     return {
       coverChunkBytes: exact,
       sequentialChunkBytes: exact,
       maxSequentialChunkBytes: exact,
-      jumpChunkBytes: Math.min(256 * KiB, exact),
-    };
-  }
-  if (totalBytes <= 10 * MiB) {
-    const capped = Math.floor(totalBytes);
-    return {
-      coverChunkBytes: 512 * KiB,
-      sequentialChunkBytes: Math.min(SEQUENTIAL_BLOCK_BYTES, capped),
-      maxSequentialChunkBytes: Math.min(MAX_SEQUENTIAL_BLOCK_BYTES, capped),
-      jumpChunkBytes: Math.min(ALIGNED_BLOCK_BYTES, capped),
+      jumpChunkBytes: exact,
     };
   }
   return {

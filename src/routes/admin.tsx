@@ -1343,6 +1343,13 @@ function AdminPage() {
                       rowsReadLimit: d1Usage.readsLimit,
                     }
                   : null,
+                functionsUsage: functionsUsage?.configured
+                  ? {
+                      requests24h: functionsUsage.totalRequests,
+                      dailyLimit: functionsUsage.dailyLimit,
+                      errorRatePct: functionsUsage.errorRatePct,
+                    }
+                  : null,
                 ops: {
                   openIssuesCount,
                   totalReportsCount,
@@ -1445,6 +1452,13 @@ function AdminPage() {
                   rowsWrittenLimit: d1Usage.writesLimit,
                   rowsRead24h: d1Usage.rowsRead,
                   rowsReadLimit: d1Usage.readsLimit,
+                }
+              : null,
+            functionsUsage: functionsUsage?.configured
+              ? {
+                  requests24h: functionsUsage.totalRequests,
+                  dailyLimit: functionsUsage.dailyLimit,
+                  errorRatePct: functionsUsage.errorRatePct,
                 }
               : null,
             ops: {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { RotateCcw, Sparkles, X } from "lucide-react";
 import { dispatchOpenFlikyChat } from "@/lib/active-pdf-context";
@@ -230,8 +231,22 @@ export function PdfReader({
   const [isPageTurning, setIsPageTurning] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [snipActive, setSnipActive] = useState(false);
-  const [snipDrag, setSnipDrag] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  const snipStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const [snipDrag, setSnipDrag] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    offsetLeft: number;
+    offsetTop: number;
+  } | null>(null);
+  const snipOverlayRef = useRef<HTMLDivElement | null>(null);
+  const snipStartRef = useRef<{
+    x: number;
+    y: number;
+    offsetLeft: number;
+    offsetTop: number;
+    pointerId: number;
+  } | null>(null);
   const [explainSel, setExplainSel] = useState<{ text: string; top: number; left: number } | null>(null);
   const [loadingTip, setLoadingTip] = useState<PdfStudyTip | null>(null);
 
@@ -2376,78 +2391,113 @@ export function PdfReader({
         </button>
       )}
 
-      {snipActive && (
-        <div
-          className="pdf-snip-overlay"
-          role="region"
-          aria-label="Drag to select a PDF region for Fliky"
-          onPointerDown={(e) => {
-            const target = e.target instanceof Element ? e.target : null;
-            if (target?.closest(".pdf-snip-hud")) return;
-            e.preventDefault();
-            e.currentTarget.setPointerCapture(e.pointerId);
-            snipStartRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
-            setSnipDrag({ x: e.clientX, y: e.clientY, w: 0, h: 0 });
-          }}
-          onPointerMove={(e) => {
-            const start = snipStartRef.current;
-            if (!start || start.pointerId !== e.pointerId) return;
-            const x = Math.min(start.x, e.clientX);
-            const y = Math.min(start.y, e.clientY);
-            const w = Math.abs(e.clientX - start.x);
-            const h = Math.abs(e.clientY - start.y);
-            setSnipDrag({ x, y, w, h });
-          }}
-          onPointerUp={(e) => {
-            const start = snipStartRef.current;
-            if (!start || start.pointerId !== e.pointerId) return;
-            const box = {
-              x: Math.min(start.x, e.clientX),
-              y: Math.min(start.y, e.clientY),
-              w: Math.abs(e.clientX - start.x),
-              h: Math.abs(e.clientY - start.y),
-            };
-            snipStartRef.current = null;
-            setSnipDrag(null);
-            if (box.w >= 14 && box.h >= 14) {
-              setSnipActive(false);
-              captureSnipRegion(box);
-            }
-          }}
-          onPointerCancel={() => {
-            snipStartRef.current = null;
-            setSnipDrag(null);
-          }}
-        >
-          <div className="pdf-snip-hud">
-            <Sparkles size={13} aria-hidden="true" />
-            <span>Drag a box to send to Fliky</span>
-            <button
-              type="button"
-              className="pdf-snip-cancel"
-              onClick={() => {
-                snipStartRef.current = null;
-                setSnipDrag(null);
+      {snipActive &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={snipOverlayRef}
+            className="pdf-snip-overlay"
+            role="region"
+            aria-label="Drag to select a PDF region for Fliky"
+            onPointerDown={(e) => {
+              const target = e.target instanceof Element ? e.target : null;
+              if (target?.closest(".pdf-snip-hud")) return;
+              e.preventDefault();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore synthetic pointer events
+              }
+              const overlayRect = e.currentTarget.getBoundingClientRect();
+              snipStartRef.current = {
+                x: e.clientX,
+                y: e.clientY,
+                offsetLeft: overlayRect.left,
+                offsetTop: overlayRect.top,
+                pointerId: e.pointerId,
+              };
+              setSnipDrag({
+                x: e.clientX,
+                y: e.clientY,
+                w: 0,
+                h: 0,
+                offsetLeft: overlayRect.left,
+                offsetTop: overlayRect.top,
+              });
+            }}
+            onPointerMove={(e) => {
+              const start = snipStartRef.current;
+              if (!start || start.pointerId !== e.pointerId) return;
+              const x = Math.min(start.x, e.clientX);
+              const y = Math.min(start.y, e.clientY);
+              const w = Math.abs(e.clientX - start.x);
+              const h = Math.abs(e.clientY - start.y);
+              setSnipDrag({
+                x,
+                y,
+                w,
+                h,
+                offsetLeft: start.offsetLeft,
+                offsetTop: start.offsetTop,
+              });
+            }}
+            onPointerUp={(e) => {
+              const start = snipStartRef.current;
+              if (!start || start.pointerId !== e.pointerId) return;
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              const box = {
+                x: Math.min(start.x, e.clientX),
+                y: Math.min(start.y, e.clientY),
+                w: Math.abs(e.clientX - start.x),
+                h: Math.abs(e.clientY - start.y),
+              };
+              snipStartRef.current = null;
+              setSnipDrag(null);
+              if (box.w >= 14 && box.h >= 14) {
                 setSnipActive(false);
-              }}
-              aria-label="Cancel region capture"
-            >
-              <X size={12} /> Cancel
-            </button>
-          </div>
-          {snipDrag && snipDrag.w > 2 && snipDrag.h > 2 && (
-            <div
-              className="pdf-snip-rect"
-              style={{
-                left: `${snipDrag.x}px`,
-                top: `${snipDrag.y}px`,
-                width: `${snipDrag.w}px`,
-                height: `${snipDrag.h}px`,
-              }}
-            />
-          )}
-        </div>
-      )}
+                captureSnipRegion(box);
+              }
+            }}
+            onPointerCancel={(e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              snipStartRef.current = null;
+              setSnipDrag(null);
+            }}
+          >
+            <div className="pdf-snip-hud">
+              <Sparkles size={13} aria-hidden="true" />
+              <span>Drag a box to send to Fliky</span>
+              <button
+                type="button"
+                className="pdf-snip-cancel"
+                onClick={() => {
+                  snipStartRef.current = null;
+                  setSnipDrag(null);
+                  setSnipActive(false);
+                }}
+                aria-label="Cancel region capture"
+              >
+                <X size={12} /> Cancel
+              </button>
+            </div>
+            {snipDrag && snipDrag.w > 2 && snipDrag.h > 2 && (
+              <div
+                className="pdf-snip-rect"
+                style={{
+                  left: `${snipDrag.x - snipDrag.offsetLeft}px`,
+                  top: `${snipDrag.y - snipDrag.offsetTop}px`,
+                  width: `${snipDrag.w}px`,
+                  height: `${snipDrag.h}px`,
+                }}
+              />
+            )}
+          </div>,
+          document.fullscreenElement ?? document.body,
+        )}
     </div>
   );
 }

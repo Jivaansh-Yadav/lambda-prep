@@ -15,14 +15,14 @@ import {
 // Cloudflare GraphQL D1 Usage Reader (passcode-gated)
 //
 // ZERO extra D1 writes: responses are cached strictly in Worker memory
-// for 5 minutes (never persisted back into D1 cache tables).
+// for 15 minutes (never persisted back into D1 cache tables).
 // Uses CF_D1_ANALYTICS_TOKEN env var when provided for least-privilege
 // separation, otherwise reuses cloudflare_integration.rum_api_token
 // (which uses the same `Account -> Analytics -> Read` scope).
 // ---------------------------------------------------------------------
 
 const CLOUDFLARE_GRAPHQL_ENDPOINT = 'https://api.cloudflare.com/client/v4/graphql';
-const D1_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const D1_USAGE_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export type AdminD1UsageResult =
   | {

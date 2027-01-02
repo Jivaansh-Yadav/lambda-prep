@@ -8,7 +8,7 @@ import {
 
 export const QUOTA_STATUS_ENDPOINT = '/api/quota-status';
 export const QUOTA_BROWSER_CACHE_KEY = 'lp:quota-status:v1';
-export const QUOTA_BROWSER_CACHE_TTL_MS = 5 * 60 * 1000;
+export const QUOTA_BROWSER_CACHE_TTL_MS = 15 * 60 * 1000;
 export const QUOTA_BREACH_EVENT = 'lp:quota-limit-hit';
 
 export interface PublicQuotaStatus {
@@ -112,7 +112,7 @@ export function isServerQuotaFallbackStatus(status: number, bodyText?: string | 
   return isHardServerQuota1027(status, bodyText);
 }
 
-/** Validates whether a cached browser quota entry is still inside the 5-minute window for the active UTC day. */
+/** Validates whether a cached browser quota entry is still inside the 15-minute window for the active UTC day. */
 export function isBrowserQuotaCacheFresh(
   entry: unknown,
   nowMs: number = Date.now(),

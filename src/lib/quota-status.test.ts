@@ -78,7 +78,8 @@ describe('quota-status helpers', () => {
     expect(isServerQuotaFallbackStatus(200)).toBe(false);
   });
 
-  it('enforces the 5-minute browser cache TTL and UTC day boundary', () => {
+  it('enforces the 15-minute browser cache TTL and UTC day boundary', () => {
+    expect(QUOTA_BROWSER_CACHE_TTL_MS).toBe(15 * 60 * 1000);
     const baseNow = Date.parse('2027-01-01T12:00:00.000Z');
     const status = buildPublicQuotaStatusSnapshot({
       todayUtcDay: '2027-01-01',
@@ -105,7 +106,7 @@ describe('quota-status helpers', () => {
     ).toBe(false);
   });
 
-  it('caches fetched quota status in browser for 5 minutes and prints to console on boot', async () => {
+  it('caches fetched quota status in browser for 15 minutes and prints to console on boot', async () => {
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const fetchMock = vi.fn(async () =>
       new Response(
@@ -131,7 +132,7 @@ describe('quota-status helpers', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(infoSpy).toHaveBeenCalledTimes(1);
 
-    // Second call uses the 5-minute browser cache without calling fetch again
+    // Second call uses the 15-minute browser cache without calling fetch again
     const second = await loadQuotaStatusForSession({ fetchImpl: fetchMock as unknown as typeof fetch });
     expect(second.fromCache).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);

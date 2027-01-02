@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": [
+    "/assets/*",
+    "/fonts/*",
+    "/pdfjs/*",
+    "/og/*",
+    "/covers/*",
+    "/*.png",
+    "/*.svg",
+    "/*.jpg",
+    "/sw.js",
+    "/manifest.webmanifest",
+    "/robots.txt",
+    "/sitemap.xsl"
+  ]
+}
