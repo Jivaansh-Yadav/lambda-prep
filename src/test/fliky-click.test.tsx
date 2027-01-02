@@ -37,6 +37,17 @@ describe('DynamicIsland click', () => {
                 httpStatus: 200,
               },
             },
+            {
+              id: 'm-3',
+              role: 'assistant',
+              content: 'Something went wrong',
+              isError: true,
+              createdAt: new Date().toISOString(),
+              responseMeta: {
+                modelUsed: 'groq:openai/gpt-oss-20b',
+                httpStatus: 503,
+              },
+            },
           ],
         },
       ],
@@ -74,6 +85,7 @@ describe('DynamicIsland click', () => {
 
     await waitFor(() => {
       expect(container.querySelector('.lp-island-popover')).toBeTruthy();
+      expect(container.textContent).toContain('Retry');
     });
   });
 });

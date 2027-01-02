@@ -20,6 +20,7 @@ import { askFlickyTalkie, getFlickyTalkieStatus } from '@/lib/ai-chat-server';
 import { FLICKY_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
 import { FLIKY_PROMPT_STARTERS } from '@/lib/fliky-starters';
 import { readCachedFlikyStatus, writeCachedFlikyStatus } from '@/lib/fliky-status-cache';
+import { logSilentError } from '@/lib/dev-console';
 import {
   FLIKY_OPEN_CHAT_EVENT,
   buildAiPageContext,
@@ -193,7 +194,11 @@ class DynamicIslandErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    logSilentError('island', 'DynamicIsland popover error caught', { error, info });
+    try {
+      logSilentError('island', 'DynamicIsland popover error caught', { error, info });
+    } catch {
+      console.warn('DynamicIsland popover error:', error);
+    }
   }
 
   render() {

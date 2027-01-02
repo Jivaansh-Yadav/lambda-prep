@@ -1066,6 +1066,24 @@ export function AiChatPanel({
     );
   };
 
+  const handleRetryLast = (targetMsg?: AiMessage) => {
+    if (!activeConversation || sending) return;
+    const msgs = [...activeConversation.messages];
+    const msgIdx = targetMsg ? msgs.findIndex((m) => m.id === targetMsg.id) : msgs.length - 1;
+    if (msgIdx === -1) return;
+    const priorUserMsg = [...msgs.slice(0, msgIdx + 1)].reverse().find((m) => m.role === 'user');
+    if (!priorUserMsg) return;
+    const trimmedMsgs = msgs.slice(0, msgIdx);
+    void dispatchTurn(
+      priorUserMsg.content,
+      priorUserMsg.attachments ?? [],
+      {
+        ...activeConversation,
+        messages: trimmedMsgs,
+      },
+    );
+  };
+
   const handleCopyMessage = (msg: AiMessage) => {
     void navigator.clipboard
       ?.writeText(msg.content)
@@ -1593,7 +1611,7 @@ export function AiChatPanel({
                   <button
                     type="button"
                     className="lp-ai-meta-btn"
-                    onClick={handleRetryLast}
+                    onClick={() => handleRetryLast(msg)}
                   >
                     <RefreshCw size={11} /> Retry
                   </button>
