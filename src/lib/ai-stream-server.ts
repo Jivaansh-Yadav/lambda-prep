@@ -330,6 +330,7 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
     lastQuery,
     pageContext?.activePdf?.name ?? null,
     pageContext?.activePdf?.classSlug ?? null,
+    pageContext?.activePdf?.subject ?? null,
   );
   const lockKey = `${distinctUserId}|${callerIp}`;
 
@@ -504,18 +505,22 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           });
         }
       } catch (err) {
-        const failStatus = signal.aborted ? 499 : 502;
+        const errStatus =
+          typeof (err as { httpStatus?: unknown })?.httpStatus === 'number'
+            ? (err as { httpStatus: number }).httpStatus
+            : null;
+        const failStatus = signal.aborted ? 499 : (errStatus ?? 502);
         console.error('[flicky-stream] unexpected error:', err);
         await logOnce({
           ok: false,
           httpStatus: failStatus,
-          errorCode: 'upstream',
+          errorCode: failStatus === 503 ? 'missing_key' : failStatus === 429 ? 'rate_limited' : 'upstream',
         });
         emit({
           type: 'error',
           message: signal.aborted ? 'Request cancelled.' : 'Fliky hit a snag. Try once more.',
           httpStatus: failStatus,
-          errorCode: 'upstream',
+          errorCode: failStatus === 503 ? 'missing_key' : failStatus === 429 ? 'rate_limited' : 'upstream',
         });
       } finally {
         activeStudentStreams.delete(lockKey);

@@ -17,6 +17,10 @@ export interface DoxxmarksTopicEntry {
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'when', 'where', 'which',
   'how', 'why', 'who', 'can', 'does', 'did', 'are', 'was', 'were', 'have', 'has', 'had',
+  'there', 'here', 'hi', 'hello', 'hey', 'thanks', 'thank', 'okay', 'ok', 'bye', 'yes',
+  'just', 'some', 'more', 'also', 'want', 'need', 'will', 'would', 'could', 'should',
+  'been', 'being', 'into', 'like', 'very', 'much', 'really', 'know', 'good', 'well',
+  'your', 'mine', 'they', 'them', 'then', 'than', 'me', 'my', 'you', 'our', 'open', 'find',
   'explain', 'define', 'give', 'tell', 'about', 'notes', 'icse', 'isc', 'class', 'board',
   'pdf', 'question', 'questions', 'answer', 'answers', 'chapter', 'topic', 'help', 'please',
   'formula', 'formulas', 'list', 'top', 'solve', 'solved', 'create', 'make', 'write', 'show',
@@ -27,6 +31,26 @@ const CLASS_LABEL_MAP: Record<string, string> = {
   'icse-10': 'ICSE 10',
   'icse-11': 'ISC 11',
   'icse-12': 'ISC 12',
+};
+
+const SUBJECT_TOKEN_SYNONYMS: Record<string, string> = {
+  phy: 'physics',
+  phys: 'physics',
+  chem: 'chemistry',
+  bio: 'biology',
+  math: 'mathematics',
+  maths: 'mathematics',
+  geo: 'geography',
+  hist: 'history',
+  eco: 'economics',
+  econ: 'economics',
+  comp: 'computer',
+  cs: 'computer',
+  eng: 'english',
+  lit: 'literature',
+  comm: 'commerce',
+  acct: 'accounts',
+  accts: 'accounts',
 };
 
 function normalizeText(value: string): string {
@@ -42,12 +66,24 @@ function tokenizeQuery(query: string): string[] {
   const norm = normalizeText(query).replace(/'/g, '');
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of norm.split(' ')) {
+  for (const rawPart of norm.split(' ')) {
+    const part = SUBJECT_TOKEN_SYNONYMS[rawPart] ?? rawPart;
     if (part.length < 2 || STOP_WORDS.has(part) || seen.has(part)) continue;
     seen.add(part);
     out.push(part);
   }
-  return out.slice(0, 12);
+  return out.slice(0, 14);
+}
+
+function matchesTokenBoundary(haystack: string, tokenSet: Set<string>, token: string): 'exact' | 'prefix' | 'sub' | null {
+  if (tokenSet.has(token)) return 'exact';
+  if (token.length >= 4) {
+    for (const w of tokenSet) {
+      if (w.startsWith(token) || (w.length >= 4 && token.startsWith(w))) return 'prefix';
+    }
+    if (haystack.includes(token)) return 'sub';
+  }
+  return null;
 }
 
 /**
@@ -87,6 +123,9 @@ interface IndexedTopic {
   normTitle: string;
   normChapter: string;
   normSubject: string;
+  titleTokens: Set<string>;
+  chapterTokens: Set<string>;
+  subjectTokens: Set<string>;
 }
 
 let cachedIndex: IndexedTopic[] | null = null;
@@ -104,11 +143,17 @@ function getIndex(): IndexedTopic[] {
       chapterTitle,
       url: buildDoxxmarksTopicUrl({ slug, subject, chapter, topic }),
     };
+    const normTitle = normalizeText(title).replace(/'/g, '');
+    const normChapter = normalizeText(chapterTitle).replace(/'/g, '');
+    const normSubject = normalizeText(subject);
     return {
       entry,
-      normTitle: normalizeText(title).replace(/'/g, ''),
-      normChapter: normalizeText(chapterTitle).replace(/'/g, ''),
-      normSubject: normalizeText(subject),
+      normTitle,
+      normChapter,
+      normSubject,
+      titleTokens: new Set(normTitle.split(' ').filter(Boolean)),
+      chapterTokens: new Set(normChapter.split(' ').filter(Boolean)),
+      subjectTokens: new Set(normSubject.split(' ').filter(Boolean)),
     };
   });
   return cachedIndex;
@@ -123,20 +168,22 @@ function detectQueryClassSlug(query: string): string | null {
 }
 
 /**
- * Matches a student query against the trimmed ICSE/ISC Classes 9–12 Doxxmarks
- * topic catalogue and returns top-scoring exact topic deep links.
+ * Matches a student query against the full ICSE/ISC Classes 9–12 Doxxmarks
+ * topic catalogue (2,345 topics) and returns top-scoring exact topic deep links.
  */
 export function matchDoxxmarksTopics(
   query: string,
   preferredClassSlug?: string | null,
-  limit = 3,
+  limit = 4,
+  activeSubject?: string | null,
 ): DoxxmarksTopicEntry[] {
   const normQuery = normalizeText(query).replace(/'/g, '');
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [];
 
   const targetSlug =
-    normalizeDoxxmarksClassSlug(preferredClassSlug) ?? detectQueryClassSlug(query);
+    detectQueryClassSlug(query) ?? normalizeDoxxmarksClassSlug(preferredClassSlug);
+  const normActiveSubject = activeSubject ? normalizeText(activeSubject) : '';
 
   const scored: Array<{ score: number; entry: DoxxmarksTopicEntry }> = [];
   const index = getIndex();
@@ -149,29 +196,53 @@ export function matchDoxxmarksTopics(
       score += 40 + Math.min(20, item.normTitle.length);
       // Prefer exact topic match over super-broad chapter-echo titles
       if (item.normTitle === item.normChapter) score -= 4;
+    } else if (item.normChapter.length >= 5 && normQuery.includes(item.normChapter)) {
+      score += 18 + Math.min(12, item.normChapter.length);
     }
 
-    // Token overlap against title, chapter, and subject
+    // Word-boundary-aware token overlap against title, chapter, and subject
     let titleHits = 0;
+    let chapterHits = 0;
     for (const tok of tokens) {
-      if (item.normTitle.includes(tok)) {
-        score += 10;
+      const titleHit = matchesTokenBoundary(item.normTitle, item.titleTokens, tok);
+      if (titleHit === 'exact') {
+        score += 12;
         titleHits += 1;
-      } else if (item.normChapter.includes(tok)) {
+      } else if (titleHit === 'prefix') {
+        score += 8;
+        titleHits += 1;
+      } else if (titleHit === 'sub') {
         score += 4;
-      } else if (item.normSubject.includes(tok)) {
-        score += 3;
+      } else {
+        const chapHit = matchesTokenBoundary(item.normChapter, item.chapterTokens, tok);
+        if (chapHit === 'exact') {
+          score += 6;
+          chapterHits += 1;
+        } else if (chapHit === 'prefix') {
+          score += 4;
+          chapterHits += 1;
+        } else {
+          const subjHit = matchesTokenBoundary(item.normSubject, item.subjectTokens, tok);
+          if (subjHit === 'exact' || subjHit === 'prefix') {
+            score += 4;
+          }
+        }
       }
     }
 
-    if (score < 12 || titleHits === 0) continue;
+    if (score < 12 || (titleHits === 0 && chapterHits === 0)) continue;
 
-    // Prefer exact class match, or slightly prefer ICSE 10 / ISC 12 when unspecified
+    // Prefer exact class match, or slightly prefer ICSE 10 when unspecified
     if (targetSlug) {
       if (item.entry.slug === targetSlug) score += 16;
       else score -= 4;
     } else if (item.entry.slug === 'icse-10') {
       score += 3;
+    }
+
+    // Prefer matching active subject when student is reading a PDF
+    if (normActiveSubject && (item.normSubject.includes(normActiveSubject) || normActiveSubject.includes(item.normSubject))) {
+      score += 8;
     }
 
     // Slight boost for concise exact topic titles (e.g. "Ohm's Law" over "Resistance and Ohm's Law")
@@ -206,7 +277,7 @@ export function formatDoxxmarksContext(matches: readonly DoxxmarksTopicEntry[]):
   if (matches.length === 0) return '';
   const lines = matches.map(
     (m) =>
-      `- ${m.title} (${CLASS_LABEL_MAP[m.slug] ?? m.slug} · ${m.subject} · Ch. ${m.chapter}: ${m.chapterTitle}): ${m.url}`,
+      `- [${m.title}](${m.url}) — ${CLASS_LABEL_MAP[m.slug] ?? m.slug} · ${m.subject} · Ch. ${m.chapter}: ${m.chapterTitle}`,
   );
-  return `\n\nMatched Doxxmarks Revision Notes (cite exact URL when relevant):\n${lines.join('\n')}`;
+  return `\n\nMatched Doxxmarks Revision Topics (use ONLY these exact verified URLs as Markdown links — never invent chapter/topic numbers):\n${lines.join('\n')}`;
 }

@@ -66,6 +66,8 @@ export async function fetchUpstreamStreamWithFallback(opts: {
   const finalCandidates = queue.length > 0 ? queue : candidates;
 
   let lastError = 'No upstream models available';
+  let lastHttpStatus: number | null = null;
+  let missingKeyCount = 0;
 
   for (const entry of finalCandidates) {
     const colonIdx = entry.indexOf(':');
@@ -82,6 +84,7 @@ export async function fetchUpstreamStreamWithFallback(opts: {
       : (env.NVIDIA_API_KEY?.trim() || env.NVIDIA_NIM_API_KEY?.trim() || env.NVIDIA_FLICKY_API_KEY?.trim() || env.NVIDIA_ADMIN_API_KEY?.trim());
 
     if (!apiKey) {
+      missingKeyCount += 1;
       lastError = `Missing API key for ${provider}`;
       continue;
     }
@@ -114,9 +117,12 @@ export async function fetchUpstreamStreamWithFallback(opts: {
       externalSignal?.removeEventListener('abort', onExternalAbort);
 
       if (!res.ok || !res.body) {
+        lastHttpStatus = res.status || 502;
         lastError = `${entry} returned HTTP ${res.status}`;
         if (RETRYABLE_STATUSES.has(res.status)) continue;
-        throw new Error(lastError);
+        const err = new Error(lastError) as Error & { httpStatus?: number };
+        err.httpStatus = lastHttpStatus;
+        throw err;
       }
 
       return { upstreamResponse: res, modelUsed: entry };
@@ -125,13 +131,26 @@ export async function fetchUpstreamStreamWithFallback(opts: {
       externalSignal?.removeEventListener('abort', onExternalAbort);
 
       if (externalSignal?.aborted) {
-        throw new Error('Client aborted request');
+        const abortErr = new Error('Client aborted request') as Error & { httpStatus?: number };
+        abortErr.httpStatus = 499;
+        throw abortErr;
       }
 
+      if (err instanceof Error && err.name === 'AbortError') {
+        lastHttpStatus = 504;
+      }
       lastError = err instanceof Error ? err.message : String(err);
       continue;
     }
   }
 
-  throw new Error(`All fallback models failed: ${lastError}`);
+  const finalStatus =
+    missingKeyCount === finalCandidates.length && finalCandidates.length > 0
+      ? 503
+      : (lastHttpStatus ?? 502);
+  const finalErr = new Error(`All fallback models failed: ${lastError}`) as Error & {
+    httpStatus?: number;
+  };
+  finalErr.httpStatus = finalStatus;
+  throw finalErr;
 }

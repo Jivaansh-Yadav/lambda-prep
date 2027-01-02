@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   Download,
-  ExternalLink,
   FileWarning,
   Info,
   Maximize2,
@@ -13,7 +12,7 @@ import {
   withFullQueryParam,
   type DocumentReaderProps,
 } from "@/components/lambda-prep/document-reader-shared";
-import { buildResourceDownloadUrl, isValidDriveFileId } from "@/lib/download-url";
+import { buildResourceDownloadUrl } from "@/lib/download-url";
 import { getReaderFormatLabel, resolveReaderKind } from "@/lib/document-reader";
 import { formatFileSize } from "@/lib/format";
 
@@ -37,10 +36,6 @@ export function UnsupportedFileFallback({
     () => withFullQueryParam(buildResourceDownloadUrl(fileId, "attachment", md5Checksum)),
     [fileId, md5Checksum],
   );
-
-  const drivePreviewUrl = isValidDriveFileId(fileId)
-    ? `https://drive.google.com/file/d/${encodeURIComponent(fileId.trim())}/view`
-    : null;
 
   return (
     <div
@@ -94,8 +89,8 @@ export function UnsupportedFileFallback({
           </p>
           <p className="lp-fallback-desc">
             {kind === "legacy"
-              ? "Older binary Office formats (.doc / .ppt / .rtf) aren’t rendered directly in the browser to keep page loads fast and reliable. Download the file to open it in Word, PowerPoint, LibreOffice, or Google Drive."
-              : "This file format doesn’t have a built-in browser reader yet. You can download it directly or open it in Google Drive."}
+              ? "Older binary Office formats (.doc / .ppt / .rtf) aren’t rendered directly in the browser to keep page loads fast and reliable. Download the file to open it in Word, PowerPoint, or LibreOffice."
+              : "This file format doesn’t have a built-in browser reader yet. You can download it directly to view it on your device."}
           </p>
           <div className="lp-fallback-actions">
             <button
@@ -106,17 +101,6 @@ export function UnsupportedFileFallback({
               <Download size={15} aria-hidden="true" />
               <span>{labels.download}</span>
             </button>
-            {drivePreviewUrl && (
-              <a
-                href={drivePreviewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="lp-fallback-secondary-btn"
-              >
-                <ExternalLink size={14} aria-hidden="true" />
-                <span>Open in Drive</span>
-              </a>
-            )}
           </div>
         </div>
       </div>

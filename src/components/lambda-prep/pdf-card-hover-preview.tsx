@@ -131,7 +131,7 @@ function resolveRedirectHref(card: HTMLElement, id: string): string {
   if (explicit) return explicit;
   const anchorHref = card.getAttribute('href');
   if (anchorHref) return anchorHref;
-  return `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+  return `/resources?file=${encodeURIComponent(id)}`;
 }
 
 function resolveAbsoluteShareUrl(raw: string): string {

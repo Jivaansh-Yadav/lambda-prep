@@ -1,11 +1,11 @@
-import type { D1DatabaseLike } from './db';
+import type { D1Database } from './db';
 
 // Per-isolate guard so PRAGMA checks run at most once per Worker instance.
 let schemaCompatReady = false;
 let schemaCompatInFlight: Promise<void> | null = null;
 
 async function ensureColumn(
-  db: D1DatabaseLike,
+  db: D1Database,
   table: string,
   column: string,
   definition: string,
@@ -21,7 +21,7 @@ async function ensureColumn(
  * Ensures Schema v6 tables and columns exist on an already-provisioned D1 DB
  * before manual migration, running once per Worker isolate with zero steady-state overhead.
  */
-export async function ensureV6PromptAndInboxSchema(db: D1DatabaseLike): Promise<void> {
+export async function ensureV6PromptAndInboxSchema(db: D1Database): Promise<void> {
   if (schemaCompatReady) return;
   if (schemaCompatInFlight) {
     await schemaCompatInFlight;

@@ -62,7 +62,7 @@ const WEB_SEARCH_TOOL = {
   function: {
     name: 'search_web',
     description:
-      'Search the web for definitions, recent facts, syllabus clarifications, or examples not covered in the system context.',
+      'Search the live web ONLY for time-sensitive updates (latest CISCE circulars, 2026/2027 exam announcements, recent news) or when the user explicitly asks to search online. Do NOT call for standard textbook concepts, math, or Lambda Prep UI actions.',
     parameters: {
       type: 'object',
       properties: {
@@ -496,6 +496,7 @@ export const streamNemotronChat = createServerOnlyFn(
                       kind: 'repo',
                       title: `Public UI: ${fetched.path}`,
                       url: `https://github.com/Jivaansh-Yadav/lambda-prep/blob/main/${fetched.path}`,
+                      domain: 'github.com',
                     };
                     collectedSources.push(githubSource);
                     params.onSources?.([githubSource]);

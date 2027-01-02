@@ -1,4 +1,4 @@
-import { Check, Copy, Download, ExternalLink, FileText, Info, RotateCcw, X } from "lucide-react";
+import { Check, Copy, Download, FileText, Info, RotateCcw, X } from "lucide-react";
 import { doxxmarksUrl } from "@/lib/doxxmarks";
 import { formatDate, formatFileSize } from "@/lib/format";
 import { isPdfSavedOffline } from "@/lib/offline-pdf-store";
@@ -130,15 +130,6 @@ export function PdfFallbackView({
             <RotateCcw size={13} />
             Retry full reader
           </button>
-          <a
-            href={`https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
-          >
-            <ExternalLink size={13} />
-            Open in Drive
-          </a>
           <a
             href={downloadSrc}
             download

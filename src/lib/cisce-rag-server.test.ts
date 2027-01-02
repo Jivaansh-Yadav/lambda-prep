@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { extractPdfTextSafe, getCisceCatalogEntries, matchCiscePdfs } from './cisce-rag-server';
+import {
+  extractPdfTextSafe,
+  getCisceCatalogEntries,
+  matchCiscePdfs,
+  searchCommunityPdfLinks,
+} from './cisce-rag-server';
 
 describe('cisce-rag-server', () => {
   it('loads official CISCE PDF catalogue entries across ICSE 9-10 and ISC 11-12', () => {
@@ -13,6 +18,17 @@ describe('cisce-rag-server', () => {
     expect(matches.length).toBeGreaterThan(0);
     expect(matches[0]?.classSlug).toBe('icse-10');
     expect(matches[0]?.subject.toLowerCase()).toContain('physics');
+  });
+
+  it('lazily matches Community PDFs as internal Lambda Prep links without Drive URLs', async () => {
+    const matches = await searchCommunityPdfLinks({
+      query: 'ICSE 10 Physics notes',
+      activeClassSlug: 'icse-10',
+      limit: 3,
+    });
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches.every((m) => m.url.startsWith('/resources/community?'))).toBe(true);
+    expect(matches.every((m) => !m.url.includes('drive.google.com'))).toBe(true);
   });
 
   it('extracts literal text from uncompressed PDF content streams safely', async () => {

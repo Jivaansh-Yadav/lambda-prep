@@ -26,4 +26,11 @@ describe('doxxmarks-topics', () => {
   it('returns empty array for unrelated short filler', () => {
     expect(matchDoxxmarksTopics('hi there')).toEqual([]);
   });
+
+  it('supports subject synonyms and respects activeSubject hint', () => {
+    const matches = matchDoxxmarksTopics('icse 10 phy refraction prism', 'icse-10', 3, 'Physics');
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches[0]?.subject).toBe('Physics');
+    expect(matches[0]?.url).toContain('https://doxxmarks.pages.dev/?class=icse-10');
+  });
 });

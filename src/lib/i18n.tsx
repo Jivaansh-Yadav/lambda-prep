@@ -128,7 +128,7 @@ const en: Dict = {
   'resources.openFile': 'Open file',
   'resources.watch.fullscreen': 'Enter fullscreen',
   'resources.watch.exitFullscreen': 'Exit fullscreen',
-  'resources.watch.openInDrive': 'Open in Google Drive',
+  'resources.watch.openInDrive': 'Open in Lambda Prep',
   // Revision notes are plain GCS PDF URLs, not Drive files — saying "Google
   // Drive" there sent readers looking for a Drive UI that never appeared.
   'resources.watch.openPdf': 'Open PDF in new tab',
@@ -265,7 +265,7 @@ const en: Dict = {
   'subjectHub.sourceCisce': 'CISCE',
   'subjectHub.sourceCommunity': 'Community',
   'subjectHub.otherSubjects': 'Other subjects in this class',
-  'subjectHub.openResource': 'Open in Drive',
+  'subjectHub.openResource': 'Open resource',
 
   'notfound.title': 'Page not found',
   'notfound.text': "The page you're looking for doesn't exist or has been moved.",

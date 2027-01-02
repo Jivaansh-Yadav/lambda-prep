@@ -22,6 +22,8 @@ import {
   setCachedStudentAnswer,
 } from './ai-answer-cache';
 import { buildFlickySystemPrompt } from './ai-context-server';
+import { buildFlikyLibrarySteps } from './ai-web-search-server';
+import { searchAndReadCisceLibrary } from './cisce-rag-server';
 import { selectPublicWikiContext } from './fliky-public-wiki-server';
 import { AI_DEFAULT_CONFIG, callNemotronChat, isNemotronKeyConfigured } from './nvidia-nemotron-server';
 import type { AiPageContextPayload } from './active-pdf-context';
@@ -209,16 +211,33 @@ export const askFlickyTalkie = createServerFn({ method: 'POST' })
     }
 
     const lastQuery = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    const { internalSources, doxxmarksContext } = buildFlikyLibrarySteps(
+      lastQuery,
+      pageContext?.activePdf?.name ?? null,
+      pageContext?.activePdf?.classSlug ?? null,
+      pageContext?.activePdf?.subject ?? null,
+    );
+    const cisceRag = await searchAndReadCisceLibrary({
+      query: lastQuery,
+      activeClassSlug: pageContext?.activePdf?.classSlug ?? null,
+      activeSubject: pageContext?.activePdf?.subject ?? null,
+    }).catch(() => ({ matches: [], sources: [], contextText: '', extractedCount: 0 }));
     const publicWikiContext = selectPublicWikiContext(lastQuery, pageContext?.pathname);
     const response = await callNemotronChat({
       keyName: 'NVIDIA_FLICKY_API_KEY',
-      systemPrompt: `${buildFlickySystemPrompt(pageContext)}${publicWikiContext}`,
+      systemPrompt: `${buildFlickySystemPrompt(pageContext)}${doxxmarksContext}${cisceRag.contextText}${publicWikiContext}`,
       messages,
       maxTokens: AI_DEFAULT_CONFIG.studentMaxTokens,
       timeoutMs: AI_DEFAULT_CONFIG.studentTimeoutMs,
       errorStyle: 'flicky',
       enableGithubTool: true,
     });
+    const combinedSources = [...internalSources, ...cisceRag.sources, ...(response.sources ?? [])];
+    if (combinedSources.length > 0 && response.ok) {
+      response.sources = Array.from(
+        new Map(combinedSources.map((s) => [`${s.url}|${s.title}`, s])).values(),
+      );
+    }
 
     const hasReply = Boolean(response.reply && response.reply.trim().length > 0);
     const normalized = normalizeFlickyPromptOutcome({

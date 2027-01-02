@@ -84,10 +84,12 @@ describe('live AI search (SearXNG fallback), Fliky library steps & hybrid Repomi
     expect(pdf.steps.some((s) => s.message.includes('ICSE_2025_Physics.pdf'))).toBe(true);
   });
 
-  it('skips web search for greetings/short commands and enables it for study doubts', () => {
+  it('skips web search for greetings, UI commands, and standard textbook doubts; enables it for live/recent queries', () => {
     expect(shouldOfferWebSearch('hi')).toBe(false);
     expect(shouldOfferWebSearch('switch to dark mode')).toBe(false);
-    expect(shouldOfferWebSearch('Explain the steps of the Calvin cycle in photosynthesis')).toBe(true);
+    expect(shouldOfferWebSearch('Explain the steps of the Calvin cycle in photosynthesis')).toBe(false);
+    expect(shouldOfferWebSearch('Latest CISCE 2027 board exam circular updates')).toBe(true);
+    expect(shouldOfferWebSearch('Search the web for official ICSE 2027 date sheet news')).toBe(true);
   });
 
   it('routes Repomix code context strictly on technical/code questions', () => {

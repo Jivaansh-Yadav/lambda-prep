@@ -5,6 +5,12 @@ import cisceIsc12 from '@/data/resources-cisce-isc-12.json';
 import type { AiSourceItem } from './ai-types';
 import { buildDriveDownloadUpstreamUrl, isValidDriveFileId } from './download-url';
 import { getDriveIntegrationConfig, streamDriveFileReadOnly } from './drive-integration-server';
+import {
+  flattenFolderFiles,
+  loadResourceManifest,
+  loadResourceSubject,
+  type ResourceItem,
+} from './resources-data';
 
 interface RawCatalogFile {
   name?: string;
@@ -86,6 +92,7 @@ function flattenNodes(
 }
 
 function buildResourcePageUrl(entry: {
+  source?: 'cisce' | 'community';
   classSlug: string;
   subject: string;
   id: string;
@@ -96,7 +103,159 @@ function buildResourcePageUrl(entry: {
   params.set('subject', entry.subject);
   if (entry.md5Checksum) params.set('md5', entry.md5Checksum);
   params.set('file', entry.id);
-  return `/resources/cisce?${params.toString()}`;
+  const basePath = entry.source === 'community' ? '/resources/community' : '/resources/cisce';
+  return `${basePath}?${params.toString()}`;
+}
+
+export interface LibraryPdfLinkEntry {
+  id: string;
+  name: string;
+  source: 'cisce' | 'community';
+  classSlug: 'icse-9' | 'icse-10' | 'isc-11' | 'isc-12';
+  classLabel: string;
+  subject: string;
+  category: string;
+  year: number;
+  url: string;
+}
+
+const COMMUNITY_CLASS_LABELS: Record<'icse-9' | 'icse-10' | 'isc-11' | 'isc-12', string> = {
+  'icse-9': 'ICSE 9',
+  'icse-10': 'ICSE 10',
+  'isc-11': 'ISC 11',
+  'isc-12': 'ISC 12',
+};
+
+const COMMUNITY_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'what', 'when', 'where', 'which',
+  'how', 'why', 'can', 'open', 'give', 'show', 'find', 'get', 'send', 'link', 'me', 'my',
+  'please', 'pdf', 'icse', 'isc', 'class', 'std', 'grade', 'board', 'file', 'resource',
+  'resources', 'notes', 'paper', 'papers', 'study', 'read',
+]);
+
+function tokenizeResourceQuery(query: string): string[] {
+  return Array.from(
+    new Set(
+      query
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]+/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 2 && !COMMUNITY_STOP_WORDS.has(t)),
+    ),
+  ).slice(0, 10);
+}
+
+/**
+ * Lazily searches the Community PDF catalogue (only loads the matched class + subject shard!)
+ * so Fliky can return exact internal `/resources/community?...` deep links with zero D1 reads.
+ */
+export async function searchCommunityPdfLinks(params: {
+  query: string;
+  activeClassSlug?: string | null;
+  activeSubject?: string | null;
+  limit?: number;
+}): Promise<LibraryPdfLinkEntry[]> {
+  const lower = params.query.toLowerCase();
+  const matchedSubjectKeys = new Set<string>();
+  for (const s of SUBJECT_SYNONYMS) {
+    if (s.re.test(params.query)) matchedSubjectKeys.add(s.subjectKey);
+  }
+  if (matchedSubjectKeys.size === 0 && params.activeSubject) {
+    const first = params.activeSubject.toLowerCase().split(/\s+/)[0];
+    if (first) matchedSubjectKeys.add(first);
+  }
+  if (matchedSubjectKeys.size === 0) return [];
+
+  const targetClass = detectClassFromQuery(params.query, params.activeClassSlug) ?? 'icse-10';
+  const manifest = await loadResourceManifest('community', targetClass).catch(() => undefined);
+  if (!manifest) return [];
+
+  const matchingSubjects = manifest.subjects
+    .filter((subj) => {
+      const subjLower = subj.subject.toLowerCase();
+      return Array.from(matchedSubjectKeys).some((k) => subjLower.includes(k));
+    })
+    .slice(0, 2);
+
+  if (matchingSubjects.length === 0) return [];
+
+  const tokens = tokenizeResourceQuery(params.query);
+  const yearMatch = /\b(20\d{2})\b/.exec(lower);
+  const requestedYear = yearMatch ? Number(yearMatch[1]) : 0;
+  const wantNotes = /\b(notes?|summary|revision|mind ?map|formula|cheat ?sheet|short notes)\b/i.test(lower);
+  const wantWorkbook = /\b(workbook|textbook|guide|selina|ml aggarwal|morning star|evergreen|concise|frank|oswaal)\b/i.test(lower);
+  const wantPyq = /\b(pyq|prelim|pre[- ]?board|past paper|sample|specimen|question paper|solved)\b/i.test(lower);
+
+  const scored: Array<{ score: number; entry: LibraryPdfLinkEntry }> = [];
+  const seenIds = new Set<string>();
+
+  for (const subjMeta of matchingSubjects) {
+    const subjData = await loadResourceSubject('community', targetClass, subjMeta.slug).catch(
+      () => undefined,
+    );
+    if (!subjData) continue;
+
+    const collected: Array<{ item: ResourceItem; folder: string }> = [];
+    for (const it of subjData.items ?? []) {
+      collected.push({ item: it, folder: String(it.group ?? '') });
+    }
+    if (Array.isArray(subjData.editorFolders)) {
+      for (const it of flattenFolderFiles(subjData.editorFolders)) {
+        collected.push({ item: it, folder: String(it.group ?? 'Curated') });
+      }
+    }
+
+    for (const { item, folder } of collected) {
+      if (!item?.id || !item?.name || seenIds.has(item.id)) continue;
+      if (!item.name.toLowerCase().endsWith('.pdf') && item.mimeType !== 'application/pdf') continue;
+      seenIds.add(item.id);
+
+      const hay = `${item.name} ${folder} ${subjMeta.subject}`.toLowerCase();
+      let score = 4;
+
+      for (const tok of tokens) {
+        if (hay.includes(tok)) score += 6;
+      }
+
+      const year = parseYear(item.name, folder);
+      if (requestedYear && year === requestedYear) score += 16;
+      else if (year >= 2022) score += Math.min(6, year - 2020);
+
+      if (wantNotes && /\b(notes?|revision|mind ?map|formula|short)\b/.test(hay)) score += 10;
+      if (wantWorkbook && /\b(workbook|textbook|guide|selina|morning star|evergreen|concise|frank|oswaal|aggarwal)\b/.test(hay)) score += 12;
+      if (wantPyq && /\b(pyq|prelim|pre[- ]?board|specimen|paper|solved)\b/.test(hay)) score += 10;
+
+      if (score < 10) continue;
+
+      const md5 =
+        typeof item.md5Checksum === 'string' && item.md5Checksum.trim()
+          ? item.md5Checksum.trim()
+          : undefined;
+      scored.push({
+        score,
+        entry: {
+          id: item.id,
+          name: item.name,
+          source: 'community',
+          classSlug: targetClass,
+          classLabel: COMMUNITY_CLASS_LABELS[targetClass],
+          subject: subjMeta.subject,
+          category: folder,
+          year,
+          url: buildResourcePageUrl({
+            source: 'community',
+            classSlug: targetClass,
+            subject: subjMeta.subject,
+            id: item.id,
+            md5Checksum: md5,
+          }),
+        },
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || b.entry.year - a.entry.year || a.entry.name.length - b.entry.name.length);
+  return scored.slice(0, Math.max(1, params.limit ?? 3)).map((s) => s.entry);
 }
 
 function parseYear(name: string, category: string): number {
@@ -467,7 +626,10 @@ export async function searchAndReadCisceLibrary(params: {
   signal?: AbortSignal;
 }): Promise<CisceRagResult> {
   const matches = matchCiscePdfs(params.query, params.activeClassSlug, params.activeSubject, 2);
-  if (matches.length === 0) {
+  const shouldSearchCommunity = /\b(pdf|notes?|paper|papers|pyq|prelim|workbook|textbook|guide|open|show|link|send|revision|mind ?map|formula|selina|morning star|evergreen|concise|oswaal)\b/i.test(
+    params.query,
+  );
+  if (matches.length === 0 && !shouldSearchCommunity) {
     return { matches: [], sources: [], contextText: '', extractedCount: 0 };
   }
 
@@ -487,16 +649,46 @@ export async function searchAndReadCisceLibrary(params: {
     const text = await fetchCiscePdfExcerpt(m, params.signal);
     if (text) {
       extractedCount += 1;
-      excerpts.push(`### ${m.name} (${m.classLabel} · ${m.subject} · ${m.url})\n${text}`);
+      excerpts.push(`### ${m.name} (${m.classLabel} · ${m.subject})\nOpen in Lambda Prep: ${m.url}\n${text}`);
     } else {
-      excerpts.push(`### ${m.name} (${m.classLabel} · ${m.subject} · ${m.url})\n(Official PDF matched in Lambda Prep library — link it for the student.)`);
+      excerpts.push(`### ${m.name} (${m.classLabel} · ${m.subject})\nOpen in Lambda Prep: ${m.url}\n(Official PDF matched in Lambda Prep library — share this Lambda Prep link or emit a navigate action if the student asked to open it.)`);
     }
   }
 
-  const contextText =
-    excerpts.length > 0
-      ? `\n\nOfficial CISCE Library Reference (Lambda Prep):\n${excerpts.join('\n\n')}`
+  const communityMatches = shouldSearchCommunity
+    ? await searchCommunityPdfLinks({
+        query: params.query,
+        activeClassSlug: params.activeClassSlug ?? null,
+        activeSubject: params.activeSubject ?? null,
+        limit: 3,
+      }).catch(() => [])
+    : [];
+
+  for (const cm of communityMatches) {
+    sources.push({
+      title: `PDF · ${cm.name.replace(/\.pdf$/i, '')}`,
+      url: cm.url,
+      domain: 'lambda-prep.pages.dev',
+      kind: 'library',
+    });
+  }
+
+  const communityBlock =
+    communityMatches.length > 0
+      ? `\n\nMatched Lambda Prep Community PDF Resources (use exact internal URLs — NEVER link to drive.google.com):\n${communityMatches
+          .map(
+            (cm) =>
+              `- [${cm.name.replace(/\.pdf$/i, '')}](${cm.url}) — ${cm.classLabel} · ${cm.subject}${cm.category ? ` · ${cm.category}` : ''}`,
+          )
+          .join('\n')}`
       : '';
+
+  const contextText =
+    `${
+      excerpts.length > 0
+        ? `\n\nOfficial CISCE Library Reference (Lambda Prep — cite exact internal URLs, NEVER drive.google.com):\n${excerpts.join('\n\n')}`
+        : ''
+    }${communityBlock}`;
 
   return { matches, sources, contextText, extractedCount };
 }

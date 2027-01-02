@@ -140,18 +140,22 @@ export function detectStudySubject(query: string): { label: string; route: strin
   return null;
 }
 
-/** True when a student question is likely to benefit from live web search tool calling. */
+const LIVE_WEB_SEARCH_RE =
+  /\b(search (?:the )?web|look up|google|latest|recent|news|update|updates|circular|announcement|official notice|date ?sheet|results?|current affairs|today|yesterday|tomorrow|this week|this year|who won|when is|cutoff|changed in 202[6-9]|202[7-9] exam)\b/i;
+
+const CASUAL_OR_UI_RE =
+  /^(?:hi|hello|hey|yo|sup|hola|namaste|thanks|thank you|thx|ok|okay|cool|nice|great|bye|good (?:morning|afternoon|evening|night)|(?:turn|switch|toggle|set|enable|disable|mute|unmute|pause|resume|start|stop|reset)\b.{0,40}(?:dark|light|system|theme|mode|doodle|doodles|timer|focus|pomodoro|invert|fliky|quiet|shut up))/i;
+
+/**
+ * True ONLY when a student question genuinely needs live web search (current news,
+ * circulars, date sheets, explicit web lookup). Avoids firing slow unnecessary web
+ * searches on textbook doubts, math, jokes, or Lambda Prep UI commands.
+ */
 export function shouldOfferWebSearch(query: string): boolean {
   const clean = query.trim();
-  if (clean.length < 10) return false;
-  if (/^(hi|hello|hey|yo|thanks|thank you|ok|okay|bye|good morning|good night)\b[!.]*$/i.test(clean)) {
-    return false;
-  }
-  // Skip pure theme/UI commands
-  if (/^(turn on|switch to|toggle)\s+(dark|light|doodles)/i.test(clean)) {
-    return false;
-  }
-  return true;
+  if (clean.length < 12) return false;
+  if (CASUAL_OR_UI_RE.test(clean)) return false;
+  return LIVE_WEB_SEARCH_RE.test(clean);
 }
 
 /**
@@ -162,36 +166,43 @@ export function buildFlikyLibrarySteps(
   query: string,
   activePdfName?: string | null,
   activeClassSlug?: string | null,
+  activeSubject?: string | null,
 ): { steps: AiStatusEventPayload[]; internalSources: AiSourceItem[]; doxxmarksContext: string } {
-  const subject = detectStudySubject(query);
-  const doxxMatches = matchDoxxmarksTopics(query, activeClassSlug, 2);
-  const steps: AiStatusEventPayload[] = [
-    { step: 'library', message: 'Going to the library…' },
-  ];
+  const cleanQuery = query.trim();
+  const isCasualOrUi = CASUAL_OR_UI_RE.test(cleanQuery) && !activePdfName;
+  const subject = isCasualOrUi ? null : detectStudySubject(cleanQuery);
+  const doxxMatches = isCasualOrUi
+    ? []
+    : matchDoxxmarksTopics(cleanQuery, activeClassSlug, 4, activeSubject);
+  const steps: AiStatusEventPayload[] = [];
   const internalSources: AiSourceItem[] = [];
+
+  if (!isCasualOrUi) {
+    steps.push({ step: 'library', message: 'Going to the library…' });
+  }
 
   if (activePdfName) {
     const shortName = activePdfName.length > 42 ? `${activePdfName.slice(0, 39)}…` : activePdfName;
     steps.push({ step: 'chapter', message: `Opening "${shortName}"…` });
   } else if (subject) {
-    steps.push({ step: 'searching_book', message: `Searching for ${subject.label} books & notes…` });
-    steps.push({ step: 'chapter', message: `Opening the ${subject.label} chapter…` });
+    steps.push({ step: 'searching_book', message: `Checking ${subject.label} notes & papers…` });
     internalSources.push({
       title: `${subject.label} Notes & Papers`,
       url: subject.route,
       domain: 'lambda-prep.pages.dev',
       kind: 'library',
     });
-  } else {
-    steps.push({ step: 'searching_book', message: 'Checking shelves for related books & notes…' });
   }
 
   if (doxxMatches.length > 0) {
-    steps.push({ step: 'doxxmarks', message: `Found ${doxxMatches.length} Doxxmarks revision note${doxxMatches.length === 1 ? '' : 's'}…` });
+    steps.push({
+      step: 'doxxmarks',
+      message: `Found ${doxxMatches.length} Doxxmarks revision link${doxxMatches.length === 1 ? '' : 's'}…`,
+    });
     internalSources.push(...doxxmarksMatchesToSources(doxxMatches));
   }
 
-  if (/\b(timetable|exam date|schedule|2027|date sheet)\b/i.test(query)) {
+  if (/\b(timetable|exam date|schedule|2027|date sheet)\b/i.test(cleanQuery)) {
     internalSources.push({
       title: 'CISCE 2027 Timetables',
       url: '/timetables',

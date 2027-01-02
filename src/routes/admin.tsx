@@ -685,7 +685,7 @@ function AdminPage() {
     setOverviewOpsLoaded(false);
   }
 
-  // Keyboard QoL shortcuts: Cmd/Ctrl+K command palette, 1-7 switch views,
+  // Keyboard QoL shortcuts: Cmd/Ctrl+K command palette, 1-8 switch views,
   // R refreshes, / focuses the visible search input, Esc closes modals/inputs.
   useEffect(() => {
     if (!authed) return;
@@ -723,11 +723,11 @@ function AdminPage() {
         '1': null,
         '2': 'analytics',
         '3': 'stats',
-        '4': 'manage',
-        '5': 'contributions',
-        '6': 'messages',
-        '7': 'issues',
-        '8': 'ai-chat',
+        '4': 'ai-chat',
+        '5': 'manage',
+        '6': 'contributions',
+        '7': 'messages',
+        '8': 'issues',
       };
       if (e.key in keyMap) {
         e.preventDefault();
@@ -861,35 +861,35 @@ function AdminPage() {
       subtitle: 'Drive folder library & GitHub Actions sync workflow',
       icon: <FolderOpen size={19} />,
       tone: 'emerald',
-      shortcut: '4',
+      shortcut: '5',
     },
     contributions: {
       title: 'Contributions',
       subtitle: 'Review community-submitted notes and papers',
       icon: <HeartHandshake size={19} />,
       tone: 'rose',
-      shortcut: '5',
+      shortcut: '6',
     },
     messages: {
       title: 'Contact messages',
       subtitle: 'Read and triage incoming feedback',
       icon: <Mail size={19} />,
       tone: 'sky',
-      shortcut: '6',
+      shortcut: '7',
     },
     issues: {
       title: 'Reports',
       subtitle: 'Review file reports flagged by students — broken links, typos & wrong papers',
       icon: <Flag size={19} />,
       tone: 'amber',
-      shortcut: '7',
+      shortcut: '8',
     },
     'ai-chat': {
       title: 'AI Chat',
       subtitle: 'Ask codebase, wiki, D1 quota & live analytics questions — saved on disk',
       icon: <MessageSquareText size={19} />,
       tone: 'violet',
-      shortcut: '8',
+      shortcut: '4',
     },
   };
 

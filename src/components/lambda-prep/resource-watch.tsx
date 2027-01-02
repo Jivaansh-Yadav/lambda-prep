@@ -115,7 +115,9 @@ function buildSidebarItemUrl(shareUrl: string, item: ResourceItem): string {
       ? `${url.pathname}${url.search}`
       : url.toString();
   } catch {
-    return `https://drive.google.com/file/d/${encodeURIComponent(item.id)}/view`;
+    return item.md5Checksum
+      ? `/resources?md5=${encodeURIComponent(item.md5Checksum)}`
+      : `/resources?file=${encodeURIComponent(item.id)}`;
   }
 }
 

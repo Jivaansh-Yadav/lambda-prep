@@ -193,15 +193,15 @@ class DynamicIslandErrorBoundary extends Component<
     return { hasError: true };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
+  override componentDidCatch(error: Error, info: ErrorInfo) {
     try {
-      logSilentError('island', 'DynamicIsland popover error caught', { error, info });
+      logSilentError('window', 'DynamicIsland popover error caught', { error, info });
     } catch {
       console.warn('DynamicIsland popover error:', error);
     }
   }
 
-  render() {
+  override render() {
     if (this.state.hasError) {
       return (
         <div className="lp-island-popover is-error-state p-4 text-center rounded-xl bg-card border border-destructive/30 shadow-lg text-sm max-w-xs">
@@ -1054,7 +1054,7 @@ export function DynamicIsland() {
                 placeholder="Ask Fliky a doubt"
                 starters={FLIKY_PROMPT_STARTERS}
                 configured={talkieConfigured}
-                unconfiguredHint="Set NVIDIA_FLICKY_API_KEY in server secrets to enable Fliky Talkie."
+                unconfiguredHint="Set GROQ_API_KEY (or NVIDIA_API_KEY) in server secrets to enable Fliky Talkie."
                 expandTo="/fliky-talkie"
                 onExpandNavigate={() => setExpanded(false)}
                 autoImportSignal={autoImportSignal}
