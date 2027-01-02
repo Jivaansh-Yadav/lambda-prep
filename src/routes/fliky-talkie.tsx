@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { BookOpen, MonitorPlay } from 'lucide-react';
+import { BookOpen, FileText, MonitorPlay } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AiChatPanel } from '@/components/lambda-prep/ai-chat-panel';
 import { BackLink } from '@/components/lambda-prep/back-link';
@@ -49,7 +49,7 @@ function FlikyTalkiePage() {
   }, []);
 
   return (
-    <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-2 px-3 pt-2.5 pb-10 sm:gap-3 sm:px-6 sm:pt-5 sm:pb-14">
+    <main className="hub-page container flex flex-col gap-3 pb-10 sm:gap-4 sm:pb-14">
       <div className="flex flex-wrap items-center justify-between gap-2 sm:items-end sm:gap-3">
         <div>
           <BackLink to="/" label="Back to home" />
@@ -57,19 +57,24 @@ function FlikyTalkiePage() {
             <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-3xl">
               Fliky Talkie<span className="text-primary">.</span>
             </h1>
-            {configured !== null && (
+            {configured === false && (
               <span
-                className={`lp-fliky-ready-badge${configured ? ' is-ready' : ' is-offline'}`}
+                className="lp-fliky-ready-badge is-offline"
                 data-testid="fliky-status-badge"
               >
                 <span className="lp-fliky-ready-dot" aria-hidden="true" />
-                {configured ? 'Ready' : 'Setup needed'}
+                Setup needed
               </span>
             )}
           </div>
         </div>
 
         <div className="hidden flex-wrap items-center gap-2 md:flex">
+          <Button asChild size="sm" variant="outline" className="border-border bg-card text-foreground hover:bg-muted">
+            <Link to="/fliky-talkie/pdf">
+              <FileText size={14} /> Saved PDFs
+            </Link>
+          </Button>
           <Button asChild size="sm" variant="outline" className="border-primary/30 bg-primary/8 text-primary hover:bg-primary/14 hover:text-primary">
             <Link to="/resources">
               <BookOpen size={14} /> Browse resources

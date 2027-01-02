@@ -625,8 +625,22 @@ export async function searchAndReadCisceLibrary(params: {
   onStatus?: (message: string) => void;
   signal?: AbortSignal;
 }): Promise<CisceRagResult> {
+  // Skip library/PDF RAG completely for greetings, small talk, or direct site controls (theme, timer, etc.).
+  const isSimpleUiOrGreeting =
+    /^(?:hi+|hello+|hey+|yo+|hola|namaste|thanks?|thank\s+you|ok+|okay+|bye+|good\s+(?:morning|afternoon|evening|night)|dark\s*mode|light\s*mode|toggle\s*theme|switch\s*theme|shut\s*up|be\s*quiet)[!.?\s]*$/i.test(
+      params.query.trim(),
+    ) ||
+    (params.query.trim().length <= 90 &&
+      /\b(?:dark(?:\s+mode|\s+theme)?|light(?:\s+mode|\s+theme)?|system\s+theme|toggle\s+theme|switch\s+theme|doodles?|pomodoro|focus\s+timer|invert\s+pdf)\b/i.test(
+        params.query,
+      ) &&
+      !/\b(?:pdf|notes?|paper|pyq|explain|chapter|formula)\b/i.test(params.query));
+  if (isSimpleUiOrGreeting) {
+    return { matches: [], sources: [], contextText: '', extractedCount: 0 };
+  }
+
   const matches = matchCiscePdfs(params.query, params.activeClassSlug, params.activeSubject, 2);
-  const shouldSearchCommunity = /\b(pdf|notes?|paper|papers|pyq|prelim|workbook|textbook|guide|open|show|link|send|revision|mind ?map|formula|selina|morning star|evergreen|concise|oswaal)\b/i.test(
+  const shouldSearchCommunity = /\b(pdf|notes?|paper|papers|pyq|prelim|workbook|textbook|guide|specimen|revision|mind ?map|formula|selina|morning star|evergreen|concise|oswaal)\b/i.test(
     params.query,
   );
   if (matches.length === 0 && !shouldSearchCommunity) {

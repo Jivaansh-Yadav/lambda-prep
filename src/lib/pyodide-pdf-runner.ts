@@ -13,6 +13,7 @@ const PYODIDE_SCRIPT_URL = `${PYODIDE_INDEX_URL}pyodide.js`;
 export interface PyodidePdfResult {
   blob: Blob;
   blobUrl: string;
+  bytes: Uint8Array;
   filename: string;
   byteLength: number;
   pageCount: number;
@@ -385,6 +386,7 @@ export async function generatePdfWithPyodide(
   return {
     blob,
     blobUrl,
+    bytes: blobBytes,
     filename: pdfFile === 'output.pdf' ? meta.filename : pdfFile,
     byteLength: bytes.byteLength,
     pageCount: countPdfPagesQuick(bytes),

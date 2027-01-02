@@ -424,6 +424,33 @@ export function extractAndStripSiteActions(rawText: string): {
   return { cleanedText: cleanedText || rawText.replace(actionRegex, '').trim(), actions };
 }
 
+/** Detects replies containing a generated PDF builder block (Pyodide or script). */
+export function isPdfGeneratorReplyContent(rawText: string): boolean {
+  if (!rawText) return false;
+  return (
+    /```(?:pdf-py|python-pdf|pyodide-pdf)\b/i.test(rawText) ||
+    /```(?:python|py|latex|tex|html)\b[\s\S]*(?:fpdf|reportlab|weasyprint|pypdf|document\.pdf|pdfkit|PdfDoc)/i.test(
+      rawText,
+    )
+  );
+}
+
+/** Strips all fenced ```action blocks and bare {"action": ...} JSON objects from markdown. */
+export function stripAiActionBlocks(rawText: string): string {
+  if (!rawText || (!rawText.includes('```action') && !rawText.includes('"action"'))) {
+    return rawText;
+  }
+  const fencedRegex = /```action\s*[\s\S]*?```/gi;
+  const bareLineRegex = /^[ \t]*(\{[^\n]*?"action"[^\n]*\})[ \t]*$/gm;
+  return rawText
+    .replace(fencedRegex, '')
+    .replace(bareLineRegex, (full, candidate: string) =>
+      parseAiActionBlock(candidate) ? '' : full,
+    )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /**
  * Hides trailing unclosed ```action or bare {"action": ...} JSON during active streaming
  * so raw JSON brackets never flicker across the student's screen.

@@ -16,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { AiChatPanel, type AiChatIncomingAction } from '@/components/lambda-prep/ai-chat-panel';
+import { CrawlUpdatesModal } from '@/components/lambda-prep/crawl-updates-modal';
+import { DigitStepper } from '@/components/lambda-prep/digit-stepper';
 import { askFlickyTalkie, getFlickyTalkieStatus } from '@/lib/ai-chat-server';
 import { FLICKY_STREAM_ENDPOINT, streamAiChatRequest } from '@/lib/ai-stream-client';
 import { FLIKY_PROMPT_STARTERS } from '@/lib/fliky-starters';
@@ -283,9 +285,12 @@ export function DynamicIsland() {
   const [quietEnv, setQuietEnv] = useState(false);
   const [nowMs, setNowMs] = useState<number>(0);
 
-  // Recent crawl notifications (last 2 updates) + applicable user's personal inbox updates
+  // Recent crawl notifications (last 2 updates in drawer, up to 6 in history popup) + personal inbox updates
   const [recentFiles, setRecentFiles] = useState<ResourceSearchHit[]>([]);
   const [crawlGroups, setCrawlGroups] = useState<CrawlUpdateGroup<ResourceSearchHit>[]>([]);
+  const [allCrawlGroups, setAllCrawlGroups] = useState<CrawlUpdateGroup<ResourceSearchHit>[]>([]);
+  const [crawlModalOpen, setCrawlModalOpen] = useState(false);
+  const [crawlModalDayKey, setCrawlModalDayKey] = useState<string | null>(null);
   const [lastResourceUpdateIso, setLastResourceUpdateIso] = useState<string | null>(null);
   const [inboxNotifs, setInboxNotifs] = useState<StudentInboxNotification[]>([]);
   const [notifReadAt, setNotifReadAt] = useState<number>(0);
@@ -381,13 +386,15 @@ export function DynamicIsland() {
           const newestIso =
             fresh[0]?.item.modifiedTime || fresh[0]?.item.createdTime || null;
           setLastResourceUpdateIso(newestIso);
-          const groups = groupRecentCrawlUpdates(
+          const allGroups = groupRecentCrawlUpdates(
             fresh,
             (h) => h.item.modifiedTime || h.item.createdTime,
-            { maxUpdates: 2, maxPerUpdate: 10 },
+            { maxUpdates: 6, maxPerUpdate: 10 },
           );
-          setCrawlGroups(groups);
-          const flattened = groups.flatMap((g) => g.items);
+          const drawerGroups = allGroups.slice(0, 2);
+          setAllCrawlGroups(allGroups);
+          setCrawlGroups(drawerGroups);
+          const flattened = drawerGroups.flatMap((g) => g.items);
           setRecentFiles(flattened.length > 0 ? flattened : fresh.slice(0, 14));
         })
         .catch(() => {
@@ -1173,14 +1180,14 @@ export function DynamicIsland() {
                     return (
                       <div key={paper.timetable.slug} className="lp-island-exam-row is-col is-compact">
                         <div className="flex w-full items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-[11px] font-semibold text-primary">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <p className="truncate text-[10.5px] font-semibold leading-tight text-primary">
                               {paper.timetable.shortTitle} · {paper.fromSelected ? 'Next selected' : 'Next paper'}
                             </p>
-                            <p className="truncate text-xs font-bold leading-snug text-foreground">
+                            <p className="truncate text-[12.5px] font-bold leading-tight text-foreground">
                               {paper.subjectLabel}
                             </p>
-                            <p className="truncate text-[10px] text-muted-foreground">
+                            <p className="truncate text-[10px] leading-tight text-muted-foreground">
                               {paper.entry.dayLabel.slice(0, 3)}, {paper.entry.dateLabel} · {paper.startTime}
                             </p>
                           </div>
@@ -1278,47 +1285,43 @@ export function DynamicIsland() {
               </div>
 
               {customEditorOpen ? (
-                <form className="flex items-center gap-1.5" onSubmit={handleApplyCustomTimer}>
-                  <label className="flex min-w-0 flex-1 items-center gap-1 rounded-full border border-border bg-background px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">
-                    <span>F</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={180}
-                      value={customStudyInput}
-                      onChange={(e) => setCustomStudyInput(e.target.value)}
-                      className="w-full min-w-0 bg-transparent text-center font-mono text-[11px] font-bold text-foreground focus:outline-none"
-                      aria-label="Custom focus minutes"
-                    />
-                    <span>m</span>
-                  </label>
-                  <label className="flex min-w-0 flex-1 items-center gap-1 rounded-full border border-border bg-background px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">
-                    <span>B</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={60}
-                      value={customBreakInput}
-                      onChange={(e) => setCustomBreakInput(e.target.value)}
-                      className="w-full min-w-0 bg-transparent text-center font-mono text-[11px] font-bold text-foreground focus:outline-none"
-                      aria-label="Custom break minutes"
-                    />
-                    <span>m</span>
-                  </label>
-                  <button
-                    type="submit"
-                    className="shrink-0 rounded-full bg-primary px-2.5 py-1 text-[10.5px] font-bold text-primary-foreground hover:opacity-90"
-                  >
-                    Set
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCustomEditorOpen(false)}
-                    className="shrink-0 rounded-full border border-border px-2 py-1 text-[10.5px] font-semibold text-muted-foreground hover:text-foreground"
-                    aria-label="Cancel custom timer"
-                  >
-                    ×
-                  </button>
+                <form className="lp-custom-timer-form" onSubmit={handleApplyCustomTimer}>
+                  <DigitStepper
+                    label="Focus"
+                    value={Math.max(1, Math.min(180, Math.round(Number(customStudyInput) || 25)))}
+                    min={1}
+                    max={180}
+                    step={5}
+                    unit="m"
+                    ariaLabel="Custom focus minutes"
+                    onChange={(next) => setCustomStudyInput(String(next))}
+                  />
+                  <DigitStepper
+                    label="Break"
+                    value={Math.max(1, Math.min(60, Math.round(Number(customBreakInput) || 5)))}
+                    min={1}
+                    max={60}
+                    step={1}
+                    unit="m"
+                    ariaLabel="Custom break minutes"
+                    onChange={(next) => setCustomBreakInput(String(next))}
+                  />
+                  <div className="lp-custom-timer-btns">
+                    <button
+                      type="submit"
+                      className="lp-custom-timer-apply"
+                    >
+                      Set
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustomEditorOpen(false)}
+                      className="lp-custom-timer-cancel"
+                      aria-label="Cancel custom timer"
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
                 </form>
               ) : (
                 <div className="lp-island-presets is-4col">
@@ -1490,13 +1493,17 @@ export function DynamicIsland() {
                         );
                       })}
                       {group.totalCount > group.items.length && (
-                        <Link
-                          to="/resources"
-                          className="block px-2 py-1 text-[11px] font-semibold text-primary hover:underline"
-                          onClick={() => setExpanded(false)}
+                        <button
+                          type="button"
+                          className="block w-full px-2 py-1 text-left text-[11px] font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:underline"
+                          onClick={() => {
+                            setCrawlModalDayKey(group.dayKey);
+                            setCrawlModalOpen(true);
+                            setExpanded(false);
+                          }}
                         >
                           View all {group.totalCount} files from {formatDayLabel(group.latestIso)} →
-                        </Link>
+                        </button>
                       )}
                     </div>
                   ))
@@ -1541,6 +1548,19 @@ export function DynamicIsland() {
                   <p className="py-5 text-center text-xs text-muted-foreground">
                     Checking for newly added study files…
                   </p>
+                )}
+                {allCrawlGroups.length > 0 && (
+                  <button
+                    type="button"
+                    className="mt-2 block w-full rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 text-center text-[11px] font-semibold text-primary transition-colors hover:border-primary/40 hover:bg-primary/10"
+                    onClick={() => {
+                      setCrawlModalDayKey(null);
+                      setCrawlModalOpen(true);
+                      setExpanded(false);
+                    }}
+                  >
+                    Browse all crawl updates ({allCrawlGroups.length} batches) →
+                  </button>
                 )}
               </div>
             </div>
@@ -1633,6 +1653,13 @@ export function DynamicIsland() {
           </button>
         )}
       </div>
+
+      <CrawlUpdatesModal
+        open={crawlModalOpen}
+        groups={allCrawlGroups}
+        initialDayKey={crawlModalDayKey}
+        onClose={() => setCrawlModalOpen(false)}
+      />
     </div>
   );
 }

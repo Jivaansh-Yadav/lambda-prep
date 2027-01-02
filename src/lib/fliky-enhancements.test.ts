@@ -9,6 +9,7 @@ import {
 } from './fliky-status-cache';
 import { loadConversations, upsertConversation } from './chat-storage';
 import { PDF_STUDY_TIPS } from './pdf-study-tips';
+import { buildFlikyLibrarySteps, isCasualOrSiteControlQuery } from './ai-web-search-server';
 
 function installMockLocalStorage() {
   const store = new Map<string, string>();
@@ -38,10 +39,10 @@ afterEach(() => {
 });
 
 describe('FLIKY_PROMPT_STARTERS & pickRandomStarters', () => {
-  it('contains 20 unique prompts spanning required categories', () => {
-    expect(FLIKY_PROMPT_STARTERS.length).toBe(20);
+  it('contains 28 unique prompts spanning required categories', () => {
+    expect(FLIKY_PROMPT_STARTERS.length).toBe(28);
     const labels = new Set(FLIKY_PROMPT_STARTERS.map((s) => s.label));
-    expect(labels.size).toBe(20);
+    expect(labels.size).toBe(28);
 
     const categories = new Set(FLIKY_PROMPT_STARTERS.map((s) => s.category));
     for (const required of ['pdf', 'diagram', 'definitions', 'site', 'resources', 'doxxmarks', 'practice']) {
@@ -96,8 +97,8 @@ describe('fliky-status-cache', () => {
     __resetFlikyStatusCacheForTests();
     expect(readCachedFlikyStatus(5000)).toBe(true);
 
-    // Expired after 10 minutes
-    expect(readCachedFlikyStatus(1000 + 10 * 60 * 1000 + 1)).toBeNull();
+    // Expired after 15 minutes
+    expect(readCachedFlikyStatus(1000 + 15 * 60 * 1000 + 1)).toBeNull();
   });
 });
 
@@ -186,5 +187,20 @@ describe('pdf-study-tips Fliky Talkie coverage', () => {
   it('includes Fliky Talkie suggestion tips', () => {
     const flikyTips = PDF_STUDY_TIPS.filter((t) => t.category === 'fliky');
     expect(flikyTips.length).toBeGreaterThanOrEqual(10);
+  });
+});
+
+describe('isCasualOrSiteControlQuery & buildFlikyLibrarySteps', () => {
+  it('skips library steps for greetings and direct site controls even with an active PDF', () => {
+    for (const msg of ['hi', 'hey!', 'hello', 'thanks', 'switch to dark mode', 'open my personalized timetable', 'open bookmarks']) {
+      expect(isCasualOrSiteControlQuery(msg)).toBe(true);
+      const result = buildFlikyLibrarySteps(msg, 'Physics_Specimen.pdf', 'icse-10', 'Physics');
+      expect(result.steps).toEqual([]);
+      expect(result.internalSources).toEqual([]);
+    }
+
+    expect(isCasualOrSiteControlQuery('Explain Ohm law for ICSE Class 10 Physics')).toBe(false);
+    const studyResult = buildFlikyLibrarySteps('Explain Ohm law for ICSE Class 10 Physics');
+    expect(studyResult.steps.some((s) => s.step === 'library')).toBe(true);
   });
 });

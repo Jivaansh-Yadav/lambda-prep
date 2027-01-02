@@ -389,6 +389,8 @@ export interface CrawlUpdateGroup<T> {
   totalCount: number;
   /** Capped list of files displayed inside Fliky's New tab. */
   items: T[];
+  /** Complete list of files in this crawl batch (newest first) for the history popup. */
+  allItems: T[];
 }
 
 function toIstDayKey(isoDate: string): string {
@@ -440,6 +442,7 @@ export function groupRecentCrawlUpdates<T>(
     latestIso: bucket.latestIso,
     totalCount: bucket.items.length,
     items: bucket.items.slice(0, maxPerUpdate),
+    allItems: bucket.items,
   }));
 }
 

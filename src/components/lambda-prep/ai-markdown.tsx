@@ -9,6 +9,7 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileDown,
   FileText,
@@ -17,11 +18,9 @@ import {
   Loader2,
   RotateCcw,
   Sparkles,
-  X,
   XCircle,
 } from 'lucide-react';
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -38,9 +37,11 @@ import {
   sanitizeMermaidCode,
 } from '@/lib/ai-flowchart';
 import {
+  isPdfGeneratorReplyContent,
   parseAiActionBlock,
   parseAiFlashcardBlock,
   parseAiQuizBlock,
+  stripAiActionBlocks,
   wrapBareActionJsonBlocks,
   type AiFlashcardDeckData,
   type AiFrontendActionData,
@@ -48,9 +49,18 @@ import {
 } from '@/lib/ai-genui';
 import { normalizeAssistantMarkdown, sanitizeMarkdownUrl } from '@/lib/ai-markdown';
 import {
+  findFlikyGeneratedPdfByScriptHash,
+  hashPdfScript,
+  readFlikyGeneratedPdfBytes,
+  removeFlikyGeneratedPdf,
+  saveFlikyGeneratedPdf,
+  subscribeFlikyGeneratedPdfs,
+  type FlikyGeneratedPdfMeta,
+} from '@/lib/fliky-generated-pdf-store';
+import { MinimalPdfPreviewModal } from '@/components/lambda-prep/minimal-pdf-preview-modal';
+import {
   generatePdfWithPyodide,
   inferPdfMetaFromScript,
-  type PyodidePdfResult,
 } from '@/lib/pyodide-pdf-runner';
 import { useTheme } from '@/lib/theme';
 
@@ -383,11 +393,11 @@ function InternalChatLink({
         e.preventDefault();
         void navigate({ href });
       }}
-      className={isPdfDeepLink ? 'lp-ai-pdf-jump-chip' : 'lp-ai-link'}
+      className={isPdfDeepLink ? 'lp-ai-link-btn is-pdf' : 'lp-ai-link-btn is-internal'}
     >
-      {isPdfDeepLink && <FileText size={12} className="shrink-0" aria-hidden="true" />}
+      {isPdfDeepLink && <FileText size={12.5} className="shrink-0" aria-hidden="true" />}
       <span>{children}</span>
-      {isPdfDeepLink && <ArrowUpRight size={12} className="shrink-0" aria-hidden="true" />}
+      <ArrowUpRight size={12.5} className="shrink-0 opacity-80" aria-hidden="true" />
     </a>
   );
 }
@@ -565,48 +575,78 @@ function AiActionChip({ data }: { data: AiFrontendActionData }) {
 }
 
 function AiPdfGeneratorCard({ code }: { code: string }) {
+  const navigate = useNavigate();
   const meta = useMemo(() => inferPdfMetaFromScript(code), [code]);
+  const scriptHash = useMemo(() => hashPdfScript(code), [code]);
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<PyodidePdfResult | null>(null);
+  const [cachedMeta, setCachedMeta] = useState<FlikyGeneratedPdfMeta | null>(null);
+  const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
-  const prevUrlRef = useRef<string | null>(null);
 
+  // Sync cached metadata from the 30-day browser cache (including deletions across tabs/views).
   useEffect(() => {
-    return () => {
-      if (prevUrlRef.current) {
-        URL.revokeObjectURL(prevUrlRef.current);
-        prevUrlRef.current = null;
+    const sync = () => {
+      const hit = findFlikyGeneratedPdfByScriptHash(scriptHash);
+      setCachedMeta(hit);
+      if (!hit) {
+        setPreviewBytes(null);
       }
     };
-  }, []);
+    sync();
+    return subscribeFlikyGeneratedPdfs(sync);
+  }, [scriptHash]);
 
-  useEffect(() => {
-    if (!modalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setModalOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen]);
+  const handleOpenOrGenerate = async () => {
+    if (loading) return;
+    setError(null);
 
-  const handleGenerate = async () => {
-    if (result) {
+    // 1. Instant open from in-memory bytes if already loaded in this card.
+    if (cachedMeta && previewBytes) {
       setModalOpen(true);
       return;
     }
-    if (loading) return;
+
+    // 2. Instant open from 30-day browser Cache API without rebuilding via Pyodide.
+    const existing = findFlikyGeneratedPdfByScriptHash(scriptHash);
+    if (existing) {
+      setLoading(true);
+      setStatus('Opening cached PDF…');
+      try {
+        const storedBytes = await readFlikyGeneratedPdfBytes(existing.id);
+        if (storedBytes) {
+          setCachedMeta(existing);
+          setPreviewBytes(storedBytes);
+          setStatus(null);
+          setModalOpen(true);
+          return;
+        }
+      } finally {
+        setLoading(false);
+        setStatus(null);
+      }
+    }
+
+    // 3. Build via Pyodide and store privately in browser cache for 30 days.
     setLoading(true);
-    setError(null);
     setStatus('Starting Python PDF builder…');
     try {
       const built = await generatePdfWithPyodide(code, (msg) => setStatus(msg));
-      if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current);
-      prevUrlRef.current = built.blobUrl;
-      setResult(built);
+      if (built.blobUrl) {
+        URL.revokeObjectURL(built.blobUrl);
+      }
+      const saved = await saveFlikyGeneratedPdf({
+        scriptHash,
+        title: meta.title,
+        filename: built.filename || meta.filename,
+        bytes: built.bytes,
+        pageCount: built.pageCount,
+      });
+      setCachedMeta(saved);
+      setPreviewBytes(built.bytes);
       setStatus(null);
       setModalOpen(true);
     } catch (err) {
@@ -617,6 +657,25 @@ function AiPdfGeneratorCard({ code }: { code: string }) {
     }
   };
 
+  const handleDeleteCached = async () => {
+    if (cachedMeta) {
+      await removeFlikyGeneratedPdf(cachedMeta.id);
+    }
+    setCachedMeta(null);
+    setPreviewBytes(null);
+    setModalOpen(false);
+  };
+
+  const handleOpenFullLibrary = () => {
+    const targetId = cachedMeta?.id;
+    setModalOpen(false);
+    if (targetId) {
+      void navigate({ href: `/fliky-talkie/pdf?file=${encodeURIComponent(targetId)}` });
+    } else {
+      void navigate({ href: '/fliky-talkie/pdf' });
+    }
+  };
+
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
       setCopied(true);
@@ -624,9 +683,9 @@ function AiPdfGeneratorCard({ code }: { code: string }) {
     });
   };
 
-  const sizeLabel = result
-    ? `${result.pageCount} page${result.pageCount === 1 ? '' : 's'} · ${Math.max(1, Math.round(result.byteLength / 1024))} KB`
-    : 'Runs locally via Pyodide';
+  const sizeLabel = cachedMeta
+    ? `${cachedMeta.pageCount} page${cachedMeta.pageCount === 1 ? '' : 's'} · ${Math.max(1, Math.round(cachedMeta.sizeBytes / 1024))} KB · Saved on device`
+    : 'Builds locally · cached for 30 days';
 
   return (
     <div className="lp-ai-genui lp-ai-pdf-card" data-testid="ai-pdf-generator-card">
@@ -655,28 +714,28 @@ function AiPdfGeneratorCard({ code }: { code: string }) {
         <div className="min-w-0 flex-1">
           <p className="truncate text-xs font-bold text-foreground">{meta.title}</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {loading && status ? status : `${meta.filename} · ${sizeLabel}`}
+            {loading && status ? status : `${cachedMeta?.filename ?? meta.filename} · ${sizeLabel}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={loading}
-            onClick={() => void handleGenerate()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:opacity-90 disabled:opacity-60"
+            onClick={() => void handleOpenOrGenerate()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:opacity-90 disabled:opacity-60"
           >
             {loading ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
-            {result ? 'Open PDF' : loading ? 'Building…' : 'Open PDF'}
+            {loading ? 'Building…' : 'Open PDF'}
           </button>
-          {result && (
-            <a
-              href={result.blobUrl}
-              download={result.filename}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground transition hover:bg-muted"
+          {cachedMeta && (
+            <button
+              type="button"
+              onClick={handleOpenFullLibrary}
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-semibold text-foreground transition hover:bg-muted"
             >
               <Download size={12} />
-              Download
-            </a>
+              Saved PDFs
+            </button>
           )}
         </div>
       </div>
@@ -693,55 +752,19 @@ function AiPdfGeneratorCard({ code }: { code: string }) {
         </pre>
       )}
 
-      {modalOpen &&
-        result &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-3 backdrop-blur-xs sm:p-6"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Preview ${result.filename}`}
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setModalOpen(false);
-            }}
-          >
-            <div className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-2.5">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-foreground">{meta.title}</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    {result.filename} · {sizeLabel}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={result.blobUrl}
-                    download={result.filename}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:opacity-90"
-                  >
-                    <Download size={13} />
-                    Download PDF
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-foreground transition hover:bg-muted"
-                    aria-label="Close PDF preview"
-                  >
-                    <X size={15} />
-                  </button>
-                </div>
-              </div>
-              <iframe
-                src={result.blobUrl}
-                title={meta.title}
-                className="min-h-0 w-full flex-1 bg-muted/40"
-              />
-            </div>
-          </div>,
-          document.body,
-        )}
+      {modalOpen && cachedMeta && previewBytes && (
+        <MinimalPdfPreviewModal
+          open={modalOpen}
+          filename={cachedMeta.filename}
+          title={cachedMeta.title}
+          bytes={previewBytes}
+          pageCountHint={cachedMeta.pageCount}
+          byteLength={cachedMeta.sizeBytes}
+          onClose={() => setModalOpen(false)}
+          onDelete={handleDeleteCached}
+          onOpenFull={handleOpenFullLibrary}
+        />
+      )}
     </div>
   );
 }
@@ -764,9 +787,10 @@ const markdownComponents: Components = {
         href={safe}
         target={isExternal ? '_blank' : undefined}
         rel={isExternal ? 'noopener noreferrer' : undefined}
-        className="lp-ai-link"
+        className="lp-ai-link-btn is-external"
       >
-        {children}
+        <span>{children}</span>
+        {isExternal && <ExternalLink size={11.5} className="shrink-0 opacity-75" aria-hidden="true" />}
       </a>
     );
   },
@@ -822,10 +846,12 @@ export const AiMarkdown = memo(function AiMarkdown({
   content: string;
   compact?: boolean;
 }) {
-  const normalized = useMemo(
-    () => normalizeAssistantMarkdown(wrapBareActionJsonBlocks(content)),
-    [content],
-  );
+  const normalized = useMemo(() => {
+    const cleaned = isPdfGeneratorReplyContent(content)
+      ? stripAiActionBlocks(content)
+      : content;
+    return normalizeAssistantMarkdown(wrapBareActionJsonBlocks(cleaned));
+  }, [content]);
   return (
     <div className={`lp-ai-md${compact ? ' is-compact' : ''}`}>
       <ReactMarkdown

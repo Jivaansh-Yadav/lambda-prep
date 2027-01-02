@@ -6,7 +6,7 @@ import {
   setCachedStudentAnswer,
 } from './ai-answer-cache';
 import { buildFlickySystemPrompt } from './ai-context-server';
-import { buildFlikyLibrarySteps } from './ai-web-search-server';
+import { buildFlikyLibrarySteps, isCasualOrSiteControlQuery } from './ai-web-search-server';
 import { searchAndReadCisceLibrary } from './cisce-rag-server';
 import { selectPublicWikiContext } from './fliky-public-wiki-server';
 import type { AiPageContextPayload } from './active-pdf-context';
@@ -361,20 +361,25 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           emit({ type: 'sources', items: internalSources });
         }
 
-        const cisceRag = await searchAndReadCisceLibrary({
-          query: lastQuery,
-          activeClassSlug: pageContext?.activePdf?.classSlug ?? null,
-          activeSubject: pageContext?.activePdf?.subject ?? null,
-          onStatus: (message) => emit({ type: 'status', step: 'cisce_pdf', message }),
-          signal,
-        }).catch(() => ({ matches: [], sources: [], contextText: '', extractedCount: 0 }));
+        const skipHeavyLookup = isCasualOrSiteControlQuery(lastQuery);
+        const cisceRag = skipHeavyLookup
+          ? { matches: [], sources: [], contextText: '', extractedCount: 0 }
+          : await searchAndReadCisceLibrary({
+              query: lastQuery,
+              activeClassSlug: pageContext?.activePdf?.classSlug ?? null,
+              activeSubject: pageContext?.activePdf?.subject ?? null,
+              onStatus: (message) => emit({ type: 'status', step: 'cisce_pdf', message }),
+              signal,
+            }).catch(() => ({ matches: [], sources: [], contextText: '', extractedCount: 0 }));
 
         if (cisceRag.sources.length > 0) {
           collectedSources.push(...cisceRag.sources);
           emit({ type: 'sources', items: cisceRag.sources });
         }
 
-        const publicWikiContext = selectPublicWikiContext(lastQuery, pageContext?.pathname);
+        const publicWikiContext = skipHeavyLookup
+          ? ''
+          : selectPublicWikiContext(lastQuery, pageContext?.pathname);
         const groundedSystemPrompt = `${buildFlickySystemPrompt(pageContext)}${doxxmarksContext}${cisceRag.contextText}${publicWikiContext}`;
 
         const prepared = prepareNemotronRequest({
@@ -397,7 +402,9 @@ export async function handleFlickyStream(request: Request): Promise<Response> {
           return;
         }
 
-        emit({ type: 'status', step: 'writing', message: 'Writing answer…' });
+        if (!skipHeavyLookup) {
+          emit({ type: 'status', step: 'writing', message: 'Writing answer…' });
+        }
 
         const effectiveRouteMode: RouteMode = prepared.turnHasImages ? 'vision' : routeMode;
         const { upstreamResponse, modelUsed } = await fetchUpstreamStreamWithFallback({

@@ -1,5 +1,5 @@
 /**
- * Curated pool of 20 Fliky Talkie prompt suggestions spanning PDF generation,
+ * Curated pool of 28 Fliky Talkie prompt suggestions spanning PDF generation,
  * flowcharts, definitions, site navigation/control (e.g. personalized timetable
  * PDF), resource search, Doxxmarks quizzes/notes, flashcards, and CISCE papers.
  *
@@ -121,6 +121,46 @@ export const FLIKY_PROMPT_STARTERS: readonly FlikyPromptStarter[] = [
     category: 'pdf',
     label: 'Formula & checklist sprint PDF',
     prompt: 'Build a downloadable pdf-py last-week board exam sprint checklist covering Maths, Physics, and Chemistry high-yield revision tasks.',
+  },
+  {
+    category: 'site',
+    label: 'Open my personalized timetable',
+    prompt: 'Open my personalized 2027 ICSE/ISC exam timetable.',
+  },
+  {
+    category: 'site',
+    label: 'Switch to dark mode',
+    prompt: 'Switch to dark mode',
+  },
+  {
+    category: 'site',
+    label: 'Switch to light mode',
+    prompt: 'Switch to light mode',
+  },
+  {
+    category: 'site',
+    label: 'Open my bookmarks',
+    prompt: 'Open my saved bookmarks page.',
+  },
+  {
+    category: 'site',
+    label: 'Open offline library',
+    prompt: 'Open my offline library of saved PDFs.',
+  },
+  {
+    category: 'site',
+    label: 'Start a 25-min focus timer',
+    prompt: 'Start a 25-minute Pomodoro focus timer.',
+  },
+  {
+    category: 'resources',
+    label: 'Open a Class 10 Physics PDF',
+    prompt: 'Find and give me a direct link to open an ICSE Class 10 Physics specimen paper PDF in Lambda Prep.',
+  },
+  {
+    category: 'site',
+    label: 'Turn off footer doodles',
+    prompt: 'Turn doodles off',
   },
 ];
 

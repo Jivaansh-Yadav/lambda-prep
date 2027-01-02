@@ -483,9 +483,12 @@ export function Footer() {
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
   const showStatement = !isAdminRoute;
 
-  // Reset elastic cover whenever leaving or returning to `/`.
+  // Reset cover state whenever leaving or returning to `/admin`.
   useEffect(() => {
     setStatementCovered(false);
+    pullStateRef.current.dragging = false;
+    pullStateRef.current.pointerId = -1;
+    pullStateRef.current.currentOffset = 0;
     const contentEl = document.querySelector<HTMLElement>('.site-content');
     if (contentEl) {
       contentEl.style.removeProperty('transform');
@@ -521,44 +524,62 @@ export function Footer() {
     };
   }, [showStatement]);
 
-  // Apply elastic offset directly on `.site-content` (GPU transform only).
+  // Drag-only curtain over `.footer-statement` (never transforms or shifts `.site-content`,
+  // so pages never scroll out of bounds or leave blank/black space above).
   useEffect(() => {
     if (!showStatement) return;
     const contentEl = document.querySelector<HTMLElement>('.site-content');
-    if (!contentEl) return;
+    const statementEl = statementRef.current;
+    if (!contentEl || !statementEl) return;
 
     const getStatementHeight = () => {
-      const h = statementRef.current?.getBoundingClientRect().height ?? 0;
-      return Math.max(120, Math.round(h));
+      const h = statementEl.getBoundingClientRect().height;
+      return Math.max(80, Math.round(h));
     };
 
-    // Mount a generous bottom drag grip right on the lower border of `.site-content`.
+    const clampOffset = (y: number, maxCover: number) => Math.max(0, Math.min(maxCover, y));
+
+    // Create the opaque page-matched curtain inside `.footer-statement` (strictly clipped).
+    const curtain = document.createElement('div');
+    curtain.className = 'footer-statement-curtain';
+    curtain.setAttribute('aria-hidden', 'true');
+    statementEl.appendChild(curtain);
+
+    // Mount the drag-only handle along the lower border of `.site-content`.
     const handle = document.createElement('button');
     handle.type = 'button';
     handle.className = 'site-content-elastic-handle';
-    handle.setAttribute('aria-label', 'Pull down to cover or reveal closing statement');
+    handle.setAttribute('aria-label', 'Drag down to cover or up to reveal closing statement');
     handle.setAttribute('aria-pressed', 'false');
     handle.innerHTML = '<span class="site-content-elastic-grip" aria-hidden="true"></span>';
     contentEl.appendChild(handle);
 
-    const setCoveredState = (covered: boolean) => {
-      const targetY = covered ? getStatementHeight() : 0;
-      pullStateRef.current.currentOffset = targetY;
+    const applyOffset = (y: number, animate: boolean) => {
+      const maxCover = getStatementHeight();
+      const clamped = clampOffset(y, maxCover);
+      pullStateRef.current.currentOffset = clamped;
+      curtain.classList.toggle('is-snap', animate);
+      handle.classList.toggle('is-snap', animate);
+      // Slide curtain strictly within [0, maxCover] over the banner (never outside).
+      curtain.style.transform = `translate3d(0, ${(clamped - maxCover).toFixed(1)}px, 0)`;
+      // Track handle gently along the curtain edge without touching `.site-content`.
+      handle.style.transform = `translate3d(-50%, ${clamped.toFixed(1)}px, 0)`;
+    };
+
+    const setCoveredState = (covered: boolean, animate = true) => {
+      const maxCover = getStatementHeight();
+      const targetY = covered ? maxCover : 0;
       pullStateRef.current.dragging = false;
       pullStateRef.current.pointerId = -1;
-      contentEl.classList.remove('is-elastic-dragging');
-      contentEl.classList.add('is-elastic-snap');
-      contentEl.classList.toggle('is-statement-covered', covered);
+      document.body.classList.remove('is-statement-dragging');
+      handle.classList.remove('is-dragging');
       handle.setAttribute('aria-pressed', covered ? 'true' : 'false');
-      contentEl.style.transform = targetY === 0 ? 'translate3d(0, 0, 0)' : `translate3d(0, ${targetY}px, 0)`;
+      applyOffset(targetY, animate);
       setStatementCovered(covered);
     };
 
-    const rubberBand = (delta: number, maxStretch: number) => {
-      const sign = delta < 0 ? -1 : 1;
-      const abs = Math.abs(delta);
-      return sign * (abs / (1 + abs / maxStretch));
-    };
+    // Start cleanly tucked above the banner (fully revealed).
+    applyOffset(0, false);
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -569,11 +590,18 @@ export function Footer() {
       st.lastY = e.clientY;
       st.lastT = performance.now();
       st.velocityY = 0;
-      st.baseOffset = contentEl.classList.contains('is-statement-covered') ? getStatementHeight() : 0;
-      st.currentOffset = st.baseOffset;
-      contentEl.classList.remove('is-elastic-snap');
-      contentEl.classList.add('is-elastic-dragging');
+      st.baseOffset = st.currentOffset;
+      try {
+        handle.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+      curtain.classList.remove('is-snap');
+      handle.classList.remove('is-snap');
+      handle.classList.add('is-dragging');
+      document.body.classList.add('is-statement-dragging');
       e.preventDefault();
+      e.stopPropagation();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -594,76 +622,67 @@ export function Footer() {
 
       const rawDelta = e.clientY - st.startY;
       const maxCover = getStatementHeight();
-      // Crisp 1:1 tracking inside [0, maxCover]; rubber-band only past the bounds.
-      let nextY = st.baseOffset + rawDelta;
-      if (nextY < 0) {
-        nextY = rubberBand(nextY, 44);
-      } else if (nextY > maxCover) {
-        nextY = maxCover + rubberBand(nextY - maxCover, 44);
-      }
-
-      st.currentOffset = nextY;
-      contentEl.style.transform = `translate3d(0, ${nextY.toFixed(1)}px, 0)`;
+      // Strictly clamped 1:1 tracking inside [0, maxCover] — zero overflow or rubber-band stretch.
+      const nextY = clampOffset(st.baseOffset + rawDelta, maxCover);
+      applyOffset(nextY, false);
     };
 
     const finishDrag = (e: PointerEvent) => {
       const st = pullStateRef.current;
       if (!st.dragging || e.pointerId !== st.pointerId) return;
+      try {
+        if (handle.hasPointerCapture(e.pointerId)) {
+          handle.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
       const rawDelta = e.clientY - st.startY;
       const velocityY = performance.now() - st.lastT > 110 ? 0 : st.velocityY;
       const maxCover = getStatementHeight();
-      const coverThreshold = Math.min(64, Math.max(36, maxCover * 0.24));
-      const revealThreshold = Math.min(50, Math.max(28, maxCover * 0.2));
+      const coverThreshold = Math.min(64, Math.max(36, maxCover * 0.28));
+      const revealThreshold = Math.min(50, Math.max(28, maxCover * 0.24));
+      const wasCovered = st.baseOffset >= maxCover * 0.5;
 
-      // Click/tap without significant drag toggles covered state directly.
-      if (Math.abs(rawDelta) < 8 && Math.abs(velocityY) < 0.25) {
-        setCoveredState(st.baseOffset === 0);
+      // Drag-only: simple clicks/taps never jump or scroll the page.
+      if (Math.abs(rawDelta) < 12 && Math.abs(velocityY) < 0.28) {
+        setCoveredState(wasCovered, true);
         return;
       }
 
-      if (st.baseOffset === 0) {
-        const pullDownToCover = rawDelta >= coverThreshold || (velocityY > 0.28 && rawDelta > 16);
-        setCoveredState(pullDownToCover);
+      if (!wasCovered) {
+        const pullDownToCover = rawDelta >= coverThreshold || (velocityY > 0.3 && rawDelta > 20);
+        setCoveredState(pullDownToCover, true);
       } else {
-        const pullUpToReveal = rawDelta <= -revealThreshold || (velocityY < -0.26 && rawDelta < -14);
-        setCoveredState(!pullUpToReveal);
+        const pullUpToReveal = rawDelta <= -revealThreshold || (velocityY < -0.3 && rawDelta < -20);
+        setCoveredState(!pullUpToReveal, true);
       }
     };
 
     const cancelActiveDrag = () => {
       const st = pullStateRef.current;
       if (!st.dragging) return;
-      setCoveredState(st.baseOffset > 0);
-    };
-
-    const onKeyToggle = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        setCoveredState(!contentEl.classList.contains('is-statement-covered'));
-      }
+      const maxCover = getStatementHeight();
+      setCoveredState(st.baseOffset >= maxCover * 0.5, true);
     };
 
     const onScrollReset = () => {
-      if (!contentEl.classList.contains('is-statement-covered') || pullStateRef.current.dragging) return;
+      if (pullStateRef.current.dragging || pullStateRef.current.currentOffset <= 0) return;
       const docHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
       const distFromBottom = docHeight - (window.scrollY + window.innerHeight);
       const threshold = Math.max(260, getStatementHeight() + 140);
       if (distFromBottom > threshold) {
-        setCoveredState(false);
+        setCoveredState(false, true);
       }
     };
 
     const onResizeSync = () => {
       if (pullStateRef.current.dragging) return;
-      if (contentEl.classList.contains('is-statement-covered')) {
-        const targetY = getStatementHeight();
-        pullStateRef.current.currentOffset = targetY;
-        contentEl.style.transform = `translate3d(0, ${targetY}px, 0)`;
-      }
+      const isCovered = handle.getAttribute('aria-pressed') === 'true';
+      applyOffset(isCovered ? getStatementHeight() : 0, false);
     };
 
     handle.addEventListener('pointerdown', onPointerDown);
-    handle.addEventListener('keydown', onKeyToggle);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', finishDrag);
     window.addEventListener('pointercancel', cancelActiveDrag);
@@ -673,14 +692,15 @@ export function Footer() {
 
     return () => {
       handle.removeEventListener('pointerdown', onPointerDown);
-      handle.removeEventListener('keydown', onKeyToggle);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', finishDrag);
       window.removeEventListener('pointercancel', cancelActiveDrag);
       window.removeEventListener('blur', cancelActiveDrag);
       window.removeEventListener('resize', onResizeSync);
       window.removeEventListener('scroll', onScrollReset);
+      document.body.classList.remove('is-statement-dragging');
       handle.remove();
+      curtain.remove();
       contentEl.style.removeProperty('transform');
       contentEl.classList.remove('is-elastic-dragging', 'is-elastic-snap', 'is-statement-covered');
     };

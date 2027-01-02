@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractAiActionsFromContent,
+  isPdfGeneratorReplyContent,
   parseAiActionBlock,
   parseAiFlashcardBlock,
   parseAiQuizBlock,
   resolveDirectSiteControlIntent,
+  stripAiActionBlocks,
   wrapBareActionJsonBlocks,
 } from './ai-genui';
 
@@ -98,6 +100,29 @@ describe('ai-genui parsers', () => {
     expect(parseAiActionBlock('{"action":"navigate","to":"/classes/icse-10/physics"}')?.to).toBe(
       '/classes/icse-10/physics',
     );
+  });
+
+  it('detects PDF-generator replies and strips action payloads cleanly', () => {
+    const pdfReply = [
+      'Here is your Optics sheet!',
+      '```pdf-py',
+      'doc = PdfDoc("Optics Notes")',
+      'doc.save("output.pdf")',
+      '```',
+      '```action',
+      '{"action":"navigate","to":"/resources"}',
+      '```',
+      '{"action":"open_fliky_tab","value":"countdown"}',
+    ].join('\n');
+
+    expect(isPdfGeneratorReplyContent(pdfReply)).toBe(true);
+    expect(isPdfGeneratorReplyContent('Here is how Snell law works.')).toBe(false);
+
+    const stripped = stripAiActionBlocks(pdfReply);
+    expect(stripped).toContain('```pdf-py');
+    expect(stripped).not.toContain('```action');
+    expect(stripped).not.toContain('"action":"navigate"');
+    expect(stripped).not.toContain('"open_fliky_tab"');
   });
 });
 

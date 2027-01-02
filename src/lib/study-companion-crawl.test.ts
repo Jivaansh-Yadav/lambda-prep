@@ -19,8 +19,10 @@ describe('groupRecentCrawlUpdates', () => {
     expect(groups[0]?.dayKey).toBe('2026-12-27');
     expect(groups[0]?.totalCount).toBe(3);
     expect(groups[0]?.items.map((x) => x.id)).toEqual(['1', '2']);
+    expect(groups[0]?.allItems.map((x) => x.id)).toEqual(['1', '2', '3']);
     expect(groups[1]?.dayKey).toBe('2026-12-18');
     expect(groups[1]?.totalCount).toBe(2);
     expect(groups[1]?.items.map((x) => x.id)).toEqual(['4', '5']);
+    expect(groups[1]?.allItems.map((x) => x.id)).toEqual(['4', '5']);
   });
 });

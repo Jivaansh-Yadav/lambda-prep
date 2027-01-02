@@ -143,8 +143,31 @@ export function detectStudySubject(query: string): { label: string; route: strin
 const LIVE_WEB_SEARCH_RE =
   /\b(search (?:the )?web|look up|google|latest|recent|news|update|updates|circular|announcement|official notice|date ?sheet|results?|current affairs|today|yesterday|tomorrow|this week|this year|who won|when is|cutoff|changed in 202[6-9]|202[7-9] exam)\b/i;
 
-const CASUAL_OR_UI_RE =
-  /^(?:hi|hello|hey|yo|sup|hola|namaste|thanks|thank you|thx|ok|okay|cool|nice|great|bye|good (?:morning|afternoon|evening|night)|(?:turn|switch|toggle|set|enable|disable|mute|unmute|pause|resume|start|stop|reset)\b.{0,40}(?:dark|light|system|theme|mode|doodle|doodles|timer|focus|pomodoro|invert|fliky|quiet|shut up))/i;
+const GREETING_RE =
+  /^(?:hi+|hello+|hey+|hii+|heyy+|yo+|sup|hola|namaste|greetings|howdy|gm|gn|good\s+(?:morning|afternoon|evening|night)|thanks?|thank\s+you|thx|ty|ok+|okay+|cool|nice|great|awesome|bye+|see\s+ya|how\s+are\s+you|who\s+are\s+you|what\s+can\s+you\s+do|what'?s\s+up|help(?:\s+me)?)[!.?\s]*$/i;
+
+const SITE_CONTROL_RE =
+  /\b(?:turn|switch|toggle|set|change|enable|disable|mute|unmute|pause|resume|start|stop|reset|make|go\s+to|take\s+me\s+to|navigate\s+to|open|show)\b[\s\S]{0,45}\b(?:dark(?:\s+mode|\s+theme)?|light(?:\s+mode|\s+theme)?|system\s+theme|auto\s+theme|theme|doodles?|timer|focus\s+timer|pomodoro|invert(?:ed)?\s+pdf|pdf\s+dark|quiet|shut\s+up|fliky\s+off|bookmarks?|offline(?:\s+library)?|timetables?|personalized\s+timetable|exam\s+countdown|countdown\s+tab|updates?\s+tab|notifications?\s+tab|contribute|upload|fliky\s+pdfs?|saved\s+pdfs?)\b/i;
+
+const STANDALONE_SHORT_CONTROL_RE =
+  /^(?:dark\s*mode|light\s*mode|dark\s*theme|light\s*theme|toggle\s*theme|switch\s*theme|shut\s*up|be\s*quiet|quiet|mute\s*doodles?|doodles?\s*(?:on|off)|start\s*timer|pause\s*timer|reset\s*timer|my\s*bookmarks?|open\s*bookmarks?|my\s*timetable|open\s*timetable|offline\s*library)[!.?\s]*$/i;
+
+/**
+ * True for casual greetings, small talk, or direct Lambda Prep UI/navigation controls
+ * (theme toggle, doodles, focus timer, bookmarks, offline, timetable). These never need
+ * library PDF lookups, Doxxmarks matching, or web search steps.
+ */
+export function isCasualOrSiteControlQuery(query: string): boolean {
+  const clean = query.trim();
+  if (!clean) return true;
+  if (GREETING_RE.test(clean)) return true;
+  if (STANDALONE_SHORT_CONTROL_RE.test(clean)) return true;
+  // Don't classify a PDF-generation prompt or academic explanation as a simple UI control.
+  if (/\b(?:generate|create|make|build|export|explain|derive|solve|define|compare|difference|what\s+is|why\s+is|how\s+does|pdf-py|notes|numerical|formula|equation|chapter|quiz|flashcard)\b/i.test(clean)) {
+    return false;
+  }
+  return clean.length <= 90 && SITE_CONTROL_RE.test(clean);
+}
 
 /**
  * True ONLY when a student question genuinely needs live web search (current news,
@@ -154,13 +177,14 @@ const CASUAL_OR_UI_RE =
 export function shouldOfferWebSearch(query: string): boolean {
   const clean = query.trim();
   if (clean.length < 12) return false;
-  if (CASUAL_OR_UI_RE.test(clean)) return false;
+  if (isCasualOrSiteControlQuery(clean)) return false;
   return LIVE_WEB_SEARCH_RE.test(clean);
 }
 
 /**
  * Generates authentic, lightweight Fliky library status steps & optional internal
  * Lambda Prep / Doxxmarks reference pills with zero D1 reads.
+ * Never emits unnecessary "Going to the library…" steps for greetings or UI controls.
  */
 export function buildFlikyLibrarySteps(
   query: string,
@@ -169,15 +193,28 @@ export function buildFlikyLibrarySteps(
   activeSubject?: string | null,
 ): { steps: AiStatusEventPayload[]; internalSources: AiSourceItem[]; doxxmarksContext: string } {
   const cleanQuery = query.trim();
-  const isCasualOrUi = CASUAL_OR_UI_RE.test(cleanQuery) && !activePdfName;
-  const subject = isCasualOrUi ? null : detectStudySubject(cleanQuery);
-  const doxxMatches = isCasualOrUi
-    ? []
-    : matchDoxxmarksTopics(cleanQuery, activeClassSlug, 4, activeSubject);
+  const isCasualOrUi = isCasualOrSiteControlQuery(cleanQuery);
+
+  // Casual greetings and direct site controls (theme, timer, timetable, bookmarks) need zero library lookups.
+  if (isCasualOrUi) {
+    return {
+      steps: [],
+      internalSources: [],
+      doxxmarksContext: '',
+    };
+  }
+
+  const subject = detectStudySubject(cleanQuery);
+  const doxxMatches = matchDoxxmarksTopics(cleanQuery, activeClassSlug, 4, activeSubject);
+  const mentionsPdfOrResource =
+    Boolean(activePdfName) ||
+    /\b(pdf|notes?|paper|papers|pyq|prelim|specimen|textbook|workbook|syllabus|resources?|library|cisce)\b/i.test(
+      cleanQuery,
+    );
   const steps: AiStatusEventPayload[] = [];
   const internalSources: AiSourceItem[] = [];
 
-  if (!isCasualOrUi) {
+  if (mentionsPdfOrResource || subject) {
     steps.push({ step: 'library', message: 'Going to the library…' });
   }
 
@@ -211,7 +248,9 @@ export function buildFlikyLibrarySteps(
     });
   }
 
-  steps.push({ step: 'understanding', message: 'Understanding your question…' });
+  if (steps.length > 0) {
+    steps.push({ step: 'understanding', message: 'Understanding your question…' });
+  }
   return { steps, internalSources, doxxmarksContext: formatDoxxmarksContext(doxxMatches) };
 }
 

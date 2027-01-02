@@ -51,8 +51,10 @@ import { executeFrontendAction } from '@/lib/ai-action-executor';
 import {
   extractAiActionsFromContent,
   extractAndStripSiteActions,
+  isPdfGeneratorReplyContent,
   resolveDirectSiteControlIntent,
   sanitizeStreamingText,
+  stripAiActionBlocks,
 } from '@/lib/ai-genui';
 import { formatClientAiError, formatExactAdminAiError } from '@/lib/ai-error-format';
 import {
@@ -966,9 +968,11 @@ export function AiChatPanel({
 
       const capturedLog =
         streamingStatusLogRef.current.length > 0 ? [...streamingStatusLogRef.current] : undefined;
-      const replyText = response.ok && response.reply
+      const rawReplyText = response.ok && response.reply
         ? response.reply
         : formatErr(response.errorMessage ?? 'Could not get a response right now. Please try again.');
+      const isPdfGeneratorReply = response.ok && isPdfGeneratorReplyContent(rawReplyText);
+      const replyText = isPdfGeneratorReply ? stripAiActionBlocks(rawReplyText) : rawReplyText;
       const assistantMsg: AiMessage = {
         id: assistantMsgId,
         role: 'assistant',
@@ -995,20 +999,15 @@ export function AiChatPanel({
       if (response.ok) {
         if (scope === 'flicky' && !executedActionMsgIdsRef.current.has(assistantMsgId)) {
           executedActionMsgIdsRef.current.add(assistantMsgId);
-          const isPdfGeneratorReply =
-            /```(?:python|py|latex|tex|html)\b[\s\S]*(?:fpdf|reportlab|weasyprint|pypdf|document\.pdf|pdfkit)/i.test(
-              replyText,
-            );
-          const parsedActions = extractAiActionsFromContent(replyText);
-          const toRun =
-            parsedActions.length > 0 ? parsedActions : resolveDirectSiteControlIntent(trimmed);
-          // Never auto-execute navigate actions (especially during PDF generation
-          // or for hallucinated paths) — users click rendered action chips/links instead.
-          const safeAutoActions = isPdfGeneratorReply
-            ? []
-            : toRun.filter((act) => act.action !== 'navigate');
-          for (const act of safeAutoActions) {
-            executeFrontendAction(act, { setTheme, toggleTheme, navigate });
+          if (!isPdfGeneratorReply) {
+            const parsedActions = extractAiActionsFromContent(replyText);
+            const toRun =
+              parsedActions.length > 0 ? parsedActions : resolveDirectSiteControlIntent(trimmed);
+            // Never auto-execute navigate actions — users click rendered action chips/links instead.
+            const safeAutoActions = toRun.filter((act) => act.action !== 'navigate');
+            for (const act of safeAutoActions) {
+              executeFrontendAction(act, { setTheme, toggleTheme, navigate });
+            }
           }
         }
         if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
@@ -1724,13 +1723,13 @@ export function AiChatPanel({
           </div>
         )}
         <div className="lp-ai-compact-bar">
-          {configured !== null && (
+          {configured === false && (
             <span
-              className={`lp-fliky-ready-badge is-compact${configured ? ' is-ready' : ' is-offline'}`}
+              className="lp-fliky-ready-badge is-compact is-offline"
               data-testid="fliky-compact-status-badge"
             >
               <span className="lp-fliky-ready-dot" aria-hidden="true" />
-              {configured ? 'Ready' : 'Setup'}
+              Setup
             </span>
           )}
           <button
