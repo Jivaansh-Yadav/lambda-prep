@@ -1148,7 +1148,9 @@
 /* File rows now carry their own click target (name/open) plus a
    dedicated actions cluster (rename/delete/open), since the whole row
    can no longer be one <button> once it needs independent controls. */
-.manage-resources-row-editable { cursor: default; }
+.manage-resources-row-editable { cursor: default; grid-template-columns: 24px minmax(0, 1fr) 118px 86px 104px auto; gap: 12px; }
+.manage-resources-row-editable.manage-resources-row-renaming { grid-template-columns: 24px minmax(0, 1fr) auto; }
+.manage-resources-row-editable .content-row-meta { justify-content: flex-end; }
 .manage-resources-row-open { display: flex; align-items: center; gap: 10px; min-width: 0; background: none; border: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .manage-resources-row-open .content-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .manage-resources-row-actions { display: flex; align-items: center; gap: 4px; justify-self: end; }
@@ -1158,6 +1160,7 @@
 .manage-resources-icon-btn-danger:hover { color: var(--destructive, oklch(0.58 0.22 27)); }
 @media (max-width: 560px) {
   .manage-resources-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 10px 12px; }
+  .manage-resources-row-editable { grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; padding: 10px 12px; }
   .manage-resources-row-meta { display: none; }
 }
 .content-disclaimer { margin-top: 56px; padding: 18px 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--muted); }

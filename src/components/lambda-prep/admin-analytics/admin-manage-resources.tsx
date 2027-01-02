@@ -945,14 +945,14 @@ export function ManageResourcesCard({
                   return (
                     <div
                       key={f.id}
-                      className={`content-row manage-resources-row manage-resources-row-editable${isChecked ? ' bg-primary/5' : ''}`}
+                      className={`content-row manage-resources-row manage-resources-row-editable${isRenaming ? ' manage-resources-row-renaming' : ''}${isChecked ? ' bg-primary/5' : ''}`}
                     >
                       <input
                         type="checkbox"
                         checked={isChecked}
                         onChange={() => toggleRowSelected(f.id)}
                         aria-label={`Select ${f.name}`}
-                        className="mr-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-primary"
+                        className="h-3.5 w-3.5 shrink-0 cursor-pointer justify-self-center accent-primary"
                       />
                       {isRenaming ? (
                         <span className="manage-resources-row-main">
